@@ -5,8 +5,8 @@ import type { Doc } from "./_generated/dataModel";
 import { requireAdmin, requireStaff } from "./lib/access";
 import { userError } from "./lib/errors";
 import { audit } from "./lib/store";
-import { adoptMetaBody, adoptMetaButtons, applyTemplateStatus } from "./lib/templateContent";
-import { buildCreatePayload, mapMetaTemplateStatus, parseQuickReplies, validateTemplate } from "./lib/templates";
+import { applyRead, applyTemplateStatus, contentAckPending, normalizeBody, readComponents, sendBlockedReason, type ReadComponents } from "./lib/templateContent";
+import { buildCreatePayload, mapMetaTemplateStatus, validateTemplate } from "./lib/templates";
 import { createOrEditTemplate, GraphError, listMetaTemplates } from "./whatsapp/graph";
 import { vMetaCategory, vTemplateButton, vTemplatePurpose } from "./schema";
 
@@ -35,6 +35,7 @@ export const acknowledgeContentChange = mutation({
     if ((t.contentRevision ?? 0) !== revision) throw userError("تغيّر القالب مرة أخرى؛ راجعه من جديد");
     const pending = t.buttonsPending;
     if (pending?.reason === "unreadable") throw userError("تعذّرت قراءة أزرار القالب من واتساب؛ اضغط «تحديث» أولاً");
+    if (pending?.reason === "verify") throw userError("القالب قيد التحقق من واتساب؛ انتظر قليلاً أو اضغط «تحديث»");
     const now = Date.now();
     if (pending?.reason === "changed") {
       const labels = pending.labels ?? [];
@@ -64,7 +65,9 @@ function withViews(t: Doc<"templates">) {
   return {
     ...t,
     ...categoryView(t),
-    contentChangePending: t.contentChangedAt !== undefined && (t.contentChangeAcknowledgedAt ?? 0) < t.contentChangedAt,
+    contentChangePending: contentAckPending(t),
+    // Why an otherwise APPROVED template cannot be sent now (null = nothing blocks it).
+    sendBlocked: { reason: sendBlockedReason(t) },
   };
 }
 
@@ -219,6 +222,29 @@ export const submit = action({
   },
 });
 
+/** The read for an item: the parser result, or (internal/test callers) one built from bodyText + buttonLabels. */
+function readFor(
+  m: { read?: ReadComponents; bodyText?: string; buttonLabels?: string[] | null },
+  t: Doc<"templates">,
+): ReadComponents | undefined {
+  if (m.read) return m.read;
+  if (m.buttonLabels === null) return { ok: false };
+  if (m.bodyText === undefined) return undefined;
+  return { ok: true, body: normalizeBody(m.bodyText), labels: m.buttonLabels ?? t.buttons.map((b) => b.text) };
+}
+
+/** Persist "unreadable" blocks FIRST, in their own transaction, before anything else in a refresh can fail. */
+export const blockUnreadable = internalMutation({
+  args: { items: v.array(v.object({ id: v.string(), name: v.string(), language: v.string() })), startedAt: v.number() },
+  handler: async (ctx, { items, startedAt }) => {
+    for (const t of await ctx.db.query("templates").collect()) {
+      if (t.status === "draft" && !t.metaTemplateId) continue;
+      const m = items.find((i) => (t.metaTemplateId && i.id === t.metaTemplateId) || (i.name === t.name && i.language === t.language));
+      if (m) await applyRead(ctx, t, { ok: false }, startedAt);
+    }
+  },
+});
+
 export const applyMetaStatuses = internalMutation({
   args: {
     items: v.array(
@@ -233,6 +259,8 @@ export const applyMetaStatuses = internalMutation({
         bodyText: v.optional(v.string()),
         /** Ordered quick-reply labels; null = unreadable/unsupported; omitted = not provided. */
         buttonLabels: v.optional(v.union(v.array(v.string()), v.null())),
+        /** The single parser's result for this template's components (refreshFromMeta always sends it). */
+        read: v.optional(v.union(v.object({ ok: v.literal(true), body: v.string(), labels: v.array(v.string()) }), v.object({ ok: v.literal(false) }))),
       }),
     ),
     /** When the refresh STARTED its Graph request (our clock). Defaults to now (tests, old callers). */
@@ -266,15 +294,12 @@ export const applyMetaStatuses = internalMutation({
       }
       await ctx.db.patch(t._id, patch);
       // What Meta has approved is what we show and send.
+      // Content: one read per template, applied by the strict rules in lib/templateContent.ts.
       const fresh = (await ctx.db.get(t._id))!;
-      if ((fresh.contentRevisionAt ?? 0) > startedAt) {
-        // The body changed (e.g. a webhook) after this refresh started: its body may be older. Discard it
-        // for this template (statuses above still apply) and fetch again once.
-        if (m.bodyText) refetch = true;
-      } else {
-        await adoptMetaBody(ctx, fresh, m.bodyText, "refresh", startedAt);
-        // Buttons: Meta's ordered quick-reply labels must equal ours, else every send waits for the admin.
-        if (m.buttonLabels !== undefined) await adoptMetaButtons(ctx, (await ctx.db.get(t._id))!, m.buttonLabels, startedAt);
+      const read = readFor(m, fresh);
+      if (read) {
+        const r = await applyRead(ctx, fresh, read, startedAt);
+        if (r.reread) refetch = true;
       }
       updated++;
     }
@@ -297,12 +322,10 @@ export const refreshFromMeta = internalAction({
       category: r.category ? String(r.category) : undefined,
       rejectedReason: r.rejected_reason ? String(r.rejected_reason) : undefined,
       qualityScore: r.quality_score?.score ? String(r.quality_score.score) : undefined,
-      bodyText: (() => {
-        const body = ((r.components as { type?: string; text?: string }[] | undefined) ?? []).find((c) => String(c.type).toUpperCase() === "BODY");
-        return body?.text ? String(body.text) : undefined;
-      })(),
-      buttonLabels: parseQuickReplies(r.components),
+      read: readComponents(r.components), // the single tolerant parser
     }));
+    const unreadable = items.filter((i) => !i.read.ok).map((i) => ({ id: i.id, name: i.name, language: i.language }));
+    if (unreadable.length) await ctx.runMutation(internal.templates.blockUnreadable, { items: unreadable, startedAt });
     const updated: number = await ctx.runMutation(internal.templates.applyMetaStatuses, { items, startedAt });
     return { updated, atMeta: items.length };
   },

@@ -43,6 +43,7 @@ function toTemplate(t: ServerTemplate): Template {
     contentChangedAt: t.contentChangedAt,
     contentRevision: "contentRevision" in t ? (t.contentRevision as number) : undefined,
     buttonsPending: "buttonsPending" in t ? (t.buttonsPending as Template["buttonsPending"]) : undefined,
+    sendBlocked: "sendBlocked" in t ? (t.sendBlocked as Template["sendBlocked"]) : undefined,
   };
 }
 

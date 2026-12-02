@@ -1,11 +1,12 @@
 import { Link } from "react-router-dom";
-import { AlertTriangle, ChevronLeft, FileText, Plus, RefreshCw } from "lucide-react";
+import { AlertTriangle, ChevronLeft, FileText, Loader2, OctagonAlert, Plus, RefreshCw } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import { Badge, Button, EmptyState, ListSkeleton, PageHeader } from "../components/ui";
 import { useRun } from "../components/toast";
 import { BodyWithName } from "../components/WaBubble";
 import { formatAgo, formatDate } from "../lib/format";
-import { TEMPLATE_STATUS_LABEL, TEMPLATE_STATUS_TONE, templateTitle, type Tone } from "../lib/labels";
+import { TEMPLATE_STATUS_LABEL, TEMPLATE_STATUS_TONE, templateBlocked, templateTitle, type Tone } from "../lib/labels";
+import { cx } from "../lib/format";
 import type { Template } from "../lib/types";
 
 export const META_CATEGORY_LABEL: Record<string, string> = {
@@ -63,6 +64,24 @@ export function TemplateMeta({ t }: { t: Template }) {
       {q && t.status !== "draft" && <Badge tone={q.tone}>{q.label}</Badge>}
       {t.metaStatusRaw && META_RAW[t.metaStatusRaw] && <Badge tone="warn">{META_RAW[t.metaStatusRaw]}</Badge>}
     </div>
+  );
+}
+
+/** An approved template that cannot be sent right now says so, plainly, above everything else. */
+export function BlockedLine({ t, className }: { t: Template; className?: string }) {
+  const b = templateBlocked(t);
+  if (!b) return null;
+  return (
+    <p
+      className={cx(
+        "flex items-start gap-1.5 text-[14px] leading-5 font-semibold",
+        b.tone === "no" ? "text-no" : "text-warn",
+        className,
+      )}
+    >
+      {b.tone === "no" ? <OctagonAlert className="mt-px size-4 shrink-0" aria-hidden /> : <Loader2 className="mt-px size-4 shrink-0 animate-spin" aria-hidden />}
+      {b.text}
+    </p>
   );
 }
 
@@ -146,6 +165,7 @@ export function TemplatesScreen() {
                   {t.status === "REJECTED" && t.rejectedReason && (
                     <p className="text-[13px] leading-5 text-no">سبب الرفض: {rejectReasonArabic(t.rejectedReason)}</p>
                   )}
+                  <BlockedLine t={t} />
                   <CategoryChangeNote t={t} />
                 </div>
                 <ChevronLeft className="size-5 shrink-0 text-muted" aria-hidden />

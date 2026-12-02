@@ -171,7 +171,7 @@ describe("4. retry never releases a paused queue", () => {
 });
 
 describe("5. the approved text is what we show and send", () => {
-  it("a newer components update adopts Meta's body (history kept, flagged); an older one is ignored", async () => {
+  it("a components webhook only blocks for verification; a later read adopts the body (history kept, acknowledgement needed)", async () => {
     const t = newT();
     await settingsRow(t, true);
     const { as: admin } = await signIn(t, ADMIN);
@@ -182,25 +182,23 @@ describe("5. the approved text is what we show and send", () => {
         object: "whatsapp_business_account",
         entry: [{ id: "200000000000002", time, changes: [{ field: "message_template_components_update", value: { message_template_id: 555, message_template_name: "demo_tpl", message_template_language: "ar", message_template_element: text } }] }],
       });
-    await t.mutation(internal.whatsapp.webhook.ingest, { body: ev("نص واتساب الجديد يا {{1}} حياكم.", 1_750_000_200) });
-    await t.mutation(internal.whatsapp.webhook.ingest, { body: ev("نص أقدم يا {{1}} حياكم.", 1_750_000_100) });
-    const row = await admin.query(api.templates.get, { id: tpl });
-    expect(row).toMatchObject({ bodyText: "نص واتساب الجديد يا {{1}} حياكم.", contentChangePending: true });
-    expect(row!.bodyHistory![0].bodyText).toContain("نرجو تأكيد الحضور");
-    // The components webhook cannot show quick replies: sends wait until a refresh reads the same labels.
-    expect(row!.buttonsPending).toMatchObject({ reason: "unreadable" });
+    await t.mutation(internal.whatsapp.webhook.ingest, { body: ev("نص واتساب الجديد يا {{1}} حياكم.", Math.floor(Date.now() / 1000)) });
+    let row = (await admin.query(api.templates.get, { id: tpl }))!;
+    expect(row.bodyText).toContain("نرجو تأكيد الحضور"); // webhooks never change content
+    expect(row.sendBlocked.reason).toBe("verifying");
     vi.setSystemTime(Date.now() + 60_000);
     await t.mutation(internal.templates.applyMetaStatuses, {
       items: [{ id: "555", name: "demo_tpl", language: "ar", status: "APPROVED", bodyText: "نص واتساب الجديد يا {{1}} حياكم.", buttonLabels: ["تأكيد الحضور", "اعتذار"] }],
       startedAt: Date.now(),
     });
-    const lifted = (await admin.query(api.templates.get, { id: tpl }))!;
-    expect(lifted.buttonsPending).toBeNull();
-    await admin.mutation(api.templates.acknowledgeContentChange, { templateId: tpl, revision: lifted.contentRevision ?? 0 });
-    expect((await admin.query(api.templates.get, { id: tpl }))!.contentChangePending).toBe(false);
+    row = (await admin.query(api.templates.get, { id: tpl }))!;
+    expect(row).toMatchObject({ bodyText: "نص واتساب الجديد يا {{1}} حياكم.", contentChangePending: true, buttonsPending: null });
+    expect(row.sendBlocked.reason).toBe("content_ack");
+    expect(row.bodyHistory![0].bodyText).toContain("نرجو تأكيد الحضور");
+    await admin.mutation(api.templates.acknowledgeContentChange, { templateId: tpl, revision: row.contentRevision ?? 0 });
+    expect((await admin.query(api.templates.get, { id: tpl }))!).toMatchObject({ contentChangePending: false, sendBlocked: { reason: null } });
   });
-
-  it("refresh adopts Meta's body too, and the preview shows it", async () => {
+  it("refresh adopts Meta's body; sends wait for the admin's acknowledgement; then the preview shows it", async () => {
     const t = newT();
     await settingsRow(t, false);
     const { as: admin } = await signIn(t, ADMIN);
@@ -210,6 +208,9 @@ describe("5. the approved text is what we show and send", () => {
     await t.mutation(internal.templates.applyMetaStatuses, {
       items: [{ id: "556", name: "demo_tpl", language: "ar", status: "APPROVED", bodyText: "مرحباً {{1}}، النص المعتمد." }],
     });
+    await expect(admin.query(api.campaigns.preview, { templateId: tpl, audience: ALL })).rejects.toThrow();
+    const row = (await admin.query(api.templates.get, { id: tpl }))!;
+    await admin.mutation(api.templates.acknowledgeContentChange, { templateId: tpl, revision: row.contentRevision ?? 0 });
     const p = await admin.query(api.campaigns.preview, { templateId: tpl, audience: ALL });
     expect(p.samples[0].body).toBe("مرحباً ضيف 1، النص المعتمد.");
   });

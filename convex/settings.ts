@@ -202,6 +202,12 @@ export const setTestMode = mutation({
       throw userError(`لإيقاف وضع التجربة اكتب العبارة بالضبط: ${TEST_MODE_OFF_PHRASE}`);
     }
     await ctx.db.patch(s._id, { testMode: false });
+    // Same mutation: running test campaigns stop for good (they can never be resumed outside test mode).
+    for (const c of await ctx.db.query("campaigns").collect()) {
+      if (c.testMode && (c.status === "running" || c.status === "queued")) {
+        await ctx.db.patch(c._id, { status: "paused", pausedReason: "أُوقفت حملة التجربة لأن وضع التجربة أُطفئ؛ ابدأ إرسالاً جديداً" });
+      }
+    }
     await audit(ctx, me.email, "testMode.off", "إيقاف وضع التجربة: الإرسال للضيوف الحقيقيين صار ممكناً");
     return { testMode: false };
   },

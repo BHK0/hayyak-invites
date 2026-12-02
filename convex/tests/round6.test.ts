@@ -169,7 +169,7 @@ describe("4. template content ordering", () => {
       }),
     });
 
-  it("a refresh that started before a webhook changed the body discards its body and schedules a re-fetch", async () => {
+  it("a read that started before a components webhook cannot clear or change it; statuses still apply; a re-read is scheduled", async () => {
     const t = newT();
     await settingsRow(t, true);
     const tpl = await approvedTemplate(t);
@@ -182,14 +182,13 @@ describe("4. template content ordering", () => {
       startedAt: refreshStarted,
     });
     const row = (await t.run(async (ctx) => ctx.db.get(tpl)))!;
-    expect(row.bodyText).toBe("نص من الويبهوك يا {{1}} أهلاً.");
+    expect(row.bodyText).toContain("نرجو تأكيد الحضور"); // neither the webhook nor the early read changed content
     expect(row.status).toBe("PAUSED"); // statuses still apply
-    expect(row.contentRevision).toBe(2); // body adopted (+1) and quick replies unreadable until a refresh (+1)
-    // re-fetches are scheduled (one for the discarded body, one for the unreadable quick replies)
+    expect(row.buttonsPending).toMatchObject({ reason: "verify" });
+    expect(row.contentRevision ?? 0).toBe(0);
     const jobs = await t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((j) => j.name.includes("refreshFromMeta")));
     expect(jobs.length).toBeGreaterThanOrEqual(1);
   });
-
   it("a webhook older than the latest applied observation is history only", async () => {
     const t = newT();
     await settingsRow(t, true);

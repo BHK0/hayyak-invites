@@ -29,7 +29,16 @@ import { conversationInScope, grantForEmail } from "../lib/access";
 import { assigneeForEmail } from "../lib/assignees";
 import { errorArabic } from "../lib/metaErrors";
 import { classifySendResponse } from "../lib/sendOutcome";
-import { TEMPLATE_CHANGED_REASON, TEMPLATE_UNCONFIRMED, templateStillReviewed } from "../lib/templateContent";
+import {
+  contentHash,
+  needsAcceptance,
+  sendBlockedReason,
+  TEMPLATE_CHANGED_REASON,
+  TEMPLATE_UNCONFIRMED,
+  TEMPLATE_VERIFYING_REASON,
+  templateSendable,
+  templateStillReviewed,
+} from "../lib/templateContent";
 import { vRsvp } from "../schema";
 
 const GRAPH = "https://graph.facebook.com/v25.0";
@@ -158,13 +167,14 @@ async function requeueClaim(ctx: MutationCtx, r: Doc<"campaignRecipients">) {
 }
 
 /** The template changed (text revision or approval) after review: stop the campaign until an admin accepts it. */
-async function pauseForTemplateChange(ctx: MutationCtx, c: Doc<"campaigns">) {
-  if (c.status === "running" || c.status === "queued") {
-    await ctx.db.patch(c._id, { status: "paused", pausedReason: TEMPLATE_CHANGED_REASON, templateChangePending: true });
-  } else if (!c.templateChangePending) {
-    await ctx.db.patch(c._id, { templateChangePending: true });
-  }
+async function pauseForTemplateChange(ctx: MutationCtx, c: Doc<"campaigns">, t: Doc<"templates"> | null) {
+  // Acceptance is computed (needsAcceptance); a template that is only being verified needs none.
+  const reason = needsAcceptance(c, t) ? TEMPLATE_CHANGED_REASON : TEMPLATE_VERIFYING_REASON;
+  if (c.status === "running" || c.status === "queued") await ctx.db.patch(c._id, { status: "paused", pausedReason: reason });
 }
+
+export const TEST_SEND_OUTSIDE_TEST_MODE = "رسالة تجربة بعد إيقاف وضع التجربة أو تغيّر رقم التجربة؛ لم تُرسل";
+export const TEMPLATE_CHANGED_SINCE_PREPARE = "تغيّر القالب بين التحضير والإرسال؛ لم تُرسل الرسالة";
 
 /** Step 1: authorise, guard, duplicate rule, message row. Nothing is written for a refused caller. */
 export const prepare = internalMutation({
@@ -189,10 +199,11 @@ export const prepare = internalMutation({
         await requeueClaim(ctx, recipient!);
         return refusedEarly("campaign_paused", errorArabic("campaign_paused")!);
       }
-      if (!templateStillReviewed(campaign, await ctx.db.get(campaign.templateId))) {
-        await pauseForTemplateChange(ctx, campaign);
+      const tNow = await ctx.db.get(campaign.templateId);
+      if (!templateStillReviewed(campaign, tNow)) {
+        await pauseForTemplateChange(ctx, campaign, tNow);
         await requeueClaim(ctx, recipient!);
-        return refusedEarly("template_changed", TEMPLATE_CHANGED_REASON);
+        return refusedEarly("template_changed", needsAcceptance(campaign, tNow) ? TEMPLATE_CHANGED_REASON : TEMPLATE_VERIFYING_REASON);
       }
     }
 
@@ -240,7 +251,7 @@ export const prepare = internalMutation({
         buttons = templateDoc.buttons.length ? templateDoc.buttons.map((b) => b.text) : undefined;
         if (templateDoc.status !== "APPROVED") {
           problem = { code: "template_not_approved", message: "القالب غير معتمد من واتساب بعد", status: "failed" };
-        } else if (templateDoc.buttonsPending) {
+        } else if (sendBlockedReason(templateDoc) !== null) {
           problem = { code: "template_unconfirmed", message: TEMPLATE_UNCONFIRMED, status: "blocked" };
         }
       }
@@ -290,6 +301,8 @@ export const prepare = internalMutation({
       actorUserId: args.actorUserId,
       autoReplyFor: args.autoReplyFor,
       templateId: templateDoc?._id,
+      preparedContentHash: templateDoc ? contentHash(templateDoc) : undefined,
+      greetingName: args.content.type === "template" ? args.content.greetingName : undefined,
       sentByEmail: args.sentByEmail,
       createdAt: now,
       statusAt: now,
@@ -316,16 +329,18 @@ export const prepare = internalMutation({
     if (status !== "queued") {
       return { ok: false as const, result: { status: status as "blocked" | "failed", messageId, errorCode, errorMessage } };
     }
-    const payload =
-      args.content.type === "text" ? buildTextSendPayload(to, body) : buildTemplateSendPayload(templateDoc!, to, args.content.greetingName);
-    return { ok: true as const, messageId, to, payload };
+    // No payload here: it is built at dispatch from the template as it is then.
+    return { ok: true as const, messageId, to };
   },
 });
 
 /** Step 2: the atomic gate immediately before fetch. */
 export const beginDispatch = internalMutation({
   args: { messageId: v.id("messages"), to: v.string() },
-  handler: async (ctx, { messageId, to }): Promise<{ ok: true } | { ok: false; code: string; message: string }> => {
+  handler: async (
+    ctx,
+    { messageId, to },
+  ): Promise<{ ok: true; payload: Record<string, unknown> } | { ok: false; code: string; message: string }> => {
     const now = Date.now();
     const msg = await ctx.db.get(messageId);
     if (!msg || msg.direction !== "out") return { ok: false, code: "attempt_mismatch", message: "message not found" };
@@ -384,8 +399,8 @@ export const beginDispatch = internalMutation({
       if (!claimHolds(recipient, msg.attemptId, messageId)) return await refuse("attempt_mismatch", errorArabic("attempt_mismatch")!, "untouched");
       if (!campaign || campaign.status !== "running") return await refuse("campaign_paused", errorArabic("campaign_paused")!, "queued");
       if (!templateStillReviewed(campaign, tpl)) {
-        await pauseForTemplateChange(ctx, campaign);
-        return await refuse("template_changed", TEMPLATE_CHANGED_REASON, "queued");
+        await pauseForTemplateChange(ctx, campaign, tpl);
+        return await refuse("template_changed", needsAcceptance(campaign, tpl) ? TEMPLATE_CHANGED_REASON : TEMPLATE_VERIFYING_REASON, "queued");
       }
       guest = await guestStillMatches(ctx, recipient!);
       if (!guest) return await refuse("guest_changed", GUEST_CHANGED, "blocked");
@@ -399,7 +414,23 @@ export const beginDispatch = internalMutation({
     if (msg.kind === "template" && (!tpl || tpl.status !== "APPROVED")) {
       return await refuse("template_not_approved", "القالب غير معتمد من واتساب الآن", "blocked");
     }
-    if (msg.kind === "template" && tpl?.buttonsPending) return await refuse("template_unconfirmed", TEMPLATE_UNCONFIRMED, "blocked");
+    if (msg.kind === "template" && !templateSendable(tpl)) return await refuse("template_unconfirmed", TEMPLATE_UNCONFIRMED, "blocked");
+    // The template must be exactly what was prepared; the payload is rebuilt from it below.
+    if (msg.kind === "template" && (!msg.preparedContentHash || contentHash(tpl!) !== msg.preparedContentHash)) {
+      if (msg.recipientId) {
+        if (!templateStillReviewed(campaign!, tpl)) await pauseForTemplateChange(ctx, campaign!, tpl);
+        return await refuse("template_changed", TEMPLATE_CHANGED_SINCE_PREPARE, "queued");
+      }
+      return await refuse("template_changed", TEMPLATE_CHANGED_SINCE_PREPARE, "blocked");
+    }
+    // Test messages (test-mode campaign, single test send, or a send made under test mode) need test mode ON
+    // now and the CURRENT test number.
+    if (msg.isTest) {
+      const tm = await readTestMode(ctx);
+      if (tm.error || tm.raw === false || msg.phone !== normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT)) {
+        return await refuse("test_send_outside_test_mode", TEST_SEND_OUTSIDE_TEST_MODE, "blocked");
+      }
+    }
     if (msg.templateId && tpl && !msg.isTest && !(campaign?.testMode ?? false) && !msg.duplicateConfirmed) {
       const el = await sendEligibility(ctx, {
         phone: msg.phone,
@@ -426,7 +457,13 @@ export const beginDispatch = internalMutation({
       await ctx.db.patch(recipient._id, { resendWaiverAttempt: msg.attemptId });
     }
     await addEvent(ctx, messageId, "dispatching", "local");
-    return { ok: true };
+    // Build the payload NOW, from the template as it is in this transaction (body parameter, ordered buttons
+    // and their confirmed actions). Nothing prepared earlier is trusted for it.
+    const payload =
+      msg.kind === "template"
+        ? buildTemplateSendPayload(tpl!, msg.phone, msg.greetingName ?? "")
+        : buildTextSendPayload(msg.phone, msg.body);
+    return { ok: true, payload };
   },
 });
 
@@ -530,12 +567,12 @@ export const send = internalAction({
   handler: async (ctx, args): Promise<SendResult> => {
     const prepared = await ctx.runMutation(internal.whatsapp.send.prepare, args);
     if (!prepared.ok) return prepared.result;
-    const { messageId, to, payload } = prepared;
+    const { messageId, to } = prepared;
 
     const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
     const token = process.env.WHATSAPP_ACCESS_TOKEN;
     // Cheap local re-check (the authoritative one is beginDispatch).
-    if (!normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT) || (payload as { to?: unknown }).to !== to) {
+    if (!normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT)) {
       const gate = await ctx.runMutation(internal.whatsapp.send.beginDispatch, { messageId, to: "" });
       return { status: "blocked", messageId, errorCode: gate.ok ? "blocked" : gate.code, errorMessage: GUARD_REASONS.noTestRecipient };
     }
@@ -547,6 +584,12 @@ export const send = internalAction({
     // The atomic gate. No fetch unless it says yes.
     const gate = await ctx.runMutation(internal.whatsapp.send.beginDispatch, { messageId, to });
     if (!gate.ok) return { status: "blocked", messageId, errorCode: gate.code, errorMessage: gate.message };
+    const payload = gate.payload;
+    if ((payload as { to?: unknown }).to !== to) {
+      // Cannot happen (the gate checked the number); fail closed without calling Meta.
+      await ctx.runMutation(internal.whatsapp.send.record, { messageId, isTestSend: args.isTestSend, outcome: "rejected", errorCode: "blocked", errorMessage: GUARD_REASONS.badRecipient });
+      return { status: "blocked", messageId, errorCode: "blocked", errorMessage: GUARD_REASONS.badRecipient };
+    }
 
     let outcome;
     try {

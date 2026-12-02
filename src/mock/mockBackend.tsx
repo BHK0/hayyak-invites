@@ -269,6 +269,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
           t.buttonsPending = null;
         }
         t.contentChangePending = false;
+        t.sendBlocked = null;
         bump();
       },
     }),

@@ -220,7 +220,12 @@ export default defineSchema({
     buttonsPending: v.optional(
       v.union(
         v.null(),
-        v.object({ labels: v.union(v.array(v.string()), v.null()), reason: v.union(v.literal("changed"), v.literal("unreadable")) }),
+        v.object({
+          labels: v.union(v.array(v.string()), v.null()),
+          reason: v.union(v.literal("changed"), v.literal("unreadable"), v.literal("verify")),
+          /** OUR server clock when the block was set. */
+          at: v.optional(v.number()),
+        }),
       ),
     ),
     /** Earlier bodies replaced by Meta's approved text. */
@@ -253,6 +258,9 @@ export default defineSchema({
     templateApprovalRevision: v.optional(v.number()),
     templateBodyHash: v.optional(v.string()),
     templateButtonsHash: v.optional(v.string()),
+    /** The version shown at review time (for before/after). */
+    templateReviewedBody: v.optional(v.string()),
+    templateReviewedButtons: v.optional(v.array(vTemplateButton)),
     templateChangePending: v.optional(v.boolean()),
   }).index("by_createdAt", ["createdAt"]),
 
@@ -337,6 +345,9 @@ export default defineSchema({
     guestId: v.optional(v.id("guests")),
     /** Manual sends: who asked for it (re-authorised at dispatch). */
     actorUserId: v.optional(v.id("users")),
+    /** Template sends: content hash and greeting at prepare; the payload is rebuilt at dispatch and must match. */
+    preparedContentHash: v.optional(v.string()),
+    greetingName: v.optional(v.string()),
     /** Auto-replies: the guest answer that triggered it (re-checked at dispatch). */
     autoReplyFor: v.optional(v.object({ guestId: v.id("guests"), rsvp: vRsvp, rsvpAt: v.optional(v.number()) })),
     dispatchAt: v.optional(v.number()),

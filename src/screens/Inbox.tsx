@@ -12,7 +12,7 @@ import { cx, formatStamp, formatTime, toLocalPhone, windowHoursLeft, windowOpen 
 import { hoursText } from "../lib/arabic";
 import { ConvexError } from "convex/values";
 import { errorText } from "../lib/errors";
-import { STATE_LABEL, templateBlockedReason, templateTitle } from "../lib/labels";
+import { STATE_LABEL, templateBlocked, templateBlockedReason, templateTitle } from "../lib/labels";
 import { arabicError } from "../lib/metaErrors";
 import type { Conversation, InboxFilter, Message } from "../lib/types";
 
@@ -319,7 +319,6 @@ function ChatView({ c }: { c: Conversation }) {
   const [text, setText] = useState("");
   const [tplOpen, setTplOpen] = useState(false);
   const [inspect, setInspect] = useState<Message | null>(null);
-  const [fullName, setFullName] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -379,15 +378,10 @@ function ChatView({ c }: { c: Conversation }) {
         </button>
         <Avatar name={titleOf(c)} className="size-9 text-[14px]" />
         <div className="min-w-0 flex-1">
-          <button
-            type="button"
-            onClick={() => setFullName((v) => !v)}
-            aria-expanded={fullName}
-            className={cx("block max-w-full text-start text-[16px] leading-6 font-semibold", fullName ? "[overflow-wrap:anywhere]" : "truncate")}
-            title={titleOf(c)}
-          >
+          {/* long names wrap to two lines so similar names can be told apart at a glance */}
+          <p className="line-clamp-2 text-[16px] leading-6 font-semibold [overflow-wrap:anywhere]" title={titleOf(c)}>
             {titleOf(c)}
-          </button>
+          </p>
           <p className="flex flex-wrap items-center gap-x-2 text-[12px] text-muted">
             <span className="tabular-nums">{toLocalPhone(c.phone)}</span>
             {c.guestIsTest && (
@@ -633,7 +627,11 @@ function SendTemplateSheet({ open, onClose, c }: { open: boolean; onClose: () =>
                     <span className="mt-0.5 line-clamp-2 block text-[13px] leading-6 text-muted">
                       <BodyWithName body={t.bodyText} />
                     </span>
-                    {blocked && <span className="mt-1 block text-[13px] leading-5 font-medium text-no">غير متاح الآن: {blocked}</span>}
+                    {blocked && (
+                      <span className={cx("mt-1 block text-[13px] leading-5 font-medium", templateBlocked(t)?.tone === "warn" ? "text-warn" : "text-no")}>
+                        غير متاح الآن: {blocked}
+                      </span>
+                    )}
                   </button>
                 );
               })}

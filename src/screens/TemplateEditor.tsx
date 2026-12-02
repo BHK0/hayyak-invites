@@ -29,7 +29,7 @@ const toEditor = (body: string) => body.split(NAME_TOKEN).join(EDIT_TOKEN);
 const fromEditor = (text: string) => text.split(EDIT_TOKEN).join(NAME_TOKEN);
 import { BUTTON_ACTION_LABEL, PURPOSE_LABEL, templateTitle } from "../lib/labels";
 import type { ButtonAction, MetaCategory, Template, TemplateInput, TemplatePurpose } from "../lib/types";
-import { CategoryChangeNote, META_CATEGORY_LABEL, TemplateMeta, effectiveCategory, rejectReasonArabic } from "./Templates";
+import { BlockedLine, CategoryChangeNote, META_CATEGORY_LABEL, TemplateMeta, effectiveCategory, rejectReasonArabic } from "./Templates";
 
 const BLANK: TemplateInput = {
   title: "",
@@ -106,7 +106,7 @@ function StatusBlock({ t }: { t: Template }) {
       <TemplateMeta t={t} />
       {bp && (
         <div role="alert" className="rounded-lg border border-no/30 bg-no-soft px-3 py-2.5 text-[14px] leading-6 text-no">
-          <p className="font-semibold">غيّرت واتساب أزرار هذا القالب، ولن يُرسل حتى تؤكد وظيفة كل زر.</p>
+          <p className="text-balance font-semibold">تغيّرت أزرار القالب؛ أكّد وظيفة كل زر قبل الإرسال</p>
           {bp.reason === "unreadable" ? (
             <p className="mt-1 text-ink-2">
               تعذّرت قراءة الأزرار الجديدة من واتساب. حدّث حالة القوالب أولًا، ثم أكّد وظيفة كل زر.
@@ -128,6 +128,9 @@ function StatusBlock({ t }: { t: Template }) {
       )}
       {bp && bp.reason === "changed" && (
         <ButtonsSheet t={t} open={confirmButtons} onClose={() => setConfirmButtons(false)} />
+      )}
+      {t.sendBlocked?.reason === "verifying" && (
+        <BlockedLine t={t} className="rounded-lg bg-warn-soft px-3 py-2.5" />
       )}
       {t.contentChangePending && !bp && (
         <div className="rounded-lg bg-info-soft px-3 py-2.5 text-[14px] leading-6 text-info">

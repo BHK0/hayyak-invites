@@ -119,8 +119,12 @@ export interface Template {
   contentChangedAt?: number;
   contentRevision?: number;
   /** WhatsApp changed the quick-reply buttons: nothing is sent with this template until an admin confirms each one */
-  buttonsPending?: { labels: string[] | null; reason: "changed" | "unreadable" } | null;
+  buttonsPending?: { labels: string[] | null; reason: "changed" | "unreadable" | "verify" } | null;
+  /** any non-null reason: the template cannot be sent right now (campaign, manual or test) */
+  sendBlocked?: { reason: SendBlockedReason | null } | null;
 }
+
+export type SendBlockedReason = "buttons_changed" | "buttons_unreadable" | "verifying" | "content_ack";
 
 export interface TemplateInput {
   id?: string;
@@ -208,6 +212,8 @@ export interface PendingTemplate {
   bodyText: string;
   buttons: TemplateButton[];
   cause: TemplateChangeCause[];
+  /** the version the admin reviewed before (null for older campaigns) */
+  reviewed?: { bodyText: string; buttons: TemplateButton[] } | null;
 }
 
 export interface Recipient {

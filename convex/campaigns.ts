@@ -15,7 +15,15 @@ import { audit, recountCampaign } from "./lib/store";
 import { renderBody } from "./lib/templates";
 import { vAudience, vRecipientStatus } from "./schema";
 import type { SendResult } from "./whatsapp/send";
-import { changeCause, contentHash, reviewSnapshot, TEMPLATE_UNCONFIRMED, templateStillReviewed } from "./lib/templateContent";
+import {
+  changeCause,
+  contentHash,
+  needsAcceptance,
+  reviewSnapshot,
+  sendBlockedReason,
+  TEMPLATE_UNCONFIRMED,
+  templateSendable,
+} from "./lib/templateContent";
 
 /** Recipients sent per worker run (each one claimed right before its own send). */
 const PER_RUN = 10;
@@ -27,16 +35,9 @@ export const STALE_PREVIEW = "تغيّرت البيانات منذ المعاي�
 export const TEST_MODE_BLOCKS_LIVE = "وضع التجربة مفعّل؛ أوقفه أولاً لاستئناف حملة حقيقية";
 export const TEMPLATE_CHANGE_PENDING = "تغيّر القالب بعد المراجعة؛ راجعه واقبل التغيير أولاً";
 export const TEMPLATE_CHANGED_AGAIN = "تغيّر القالب مرة أخرى؛ راجعه من جديد";
+export const TEMPLATE_VERIFYING = "القالب قيد التحقق من واتساب؛ أعد المحاولة بعد قليل";
 export const TEST_CAMPAIGN_ONLY_IN_TEST_MODE = "حملة التجربة تُستأنف فقط في وضع التجربة وإلى رقم التجربة الحالي؛ ابدأ إرسالاً جديداً";
 
-/**
- * Does this campaign need an admin to accept the template's current content before sending again?
- * True when flagged, when the template no longer matches what was reviewed (content, buttons or an
- * approval interruption), or when the campaign predates stored review data.
- */
-function needsAcceptance(c: Doc<"campaigns">, t: Doc<"templates"> | null): boolean {
-  return !!c.templateChangePending || !templateStillReviewed(c, t);
-}
 
 function greeting(g: Doc<"guests">) {
   return g.greetingName?.trim() || g.name;
@@ -88,7 +89,7 @@ async function loadTemplate(ctx: QueryCtx, templateId: Id<"templates">) {
   const t = await ctx.db.get(templateId);
   if (!t) throw userError("القالب غير موجود");
   if (t.status !== "APPROVED") throw userError("لا يمكن الإرسال إلا بقالب معتمد من واتساب");
-  if (t.buttonsPending) throw userError(TEMPLATE_UNCONFIRMED);
+  if (!templateSendable(t)) throw userError(sendBlockedReason(t) === "verifying" ? TEMPLATE_VERIFYING : TEMPLATE_UNCONFIRMED);
   return t;
 }
 
@@ -151,8 +152,11 @@ export const get = query({
               bodyText: t.bodyText,
               buttons: t.buttons,
               cause: changeCause(c, t),
+              reviewed:
+                c.templateReviewedBody !== undefined ? { bodyText: c.templateReviewedBody, buttons: c.templateReviewedButtons ?? [] } : null,
             }
           : null,
+      templateVerifying: !!t && sendBlockedReason(t) === "verifying",
     };
   },
 });
@@ -342,13 +346,13 @@ export const acceptTemplateChange = mutation({
     if (!t) throw userError("القالب غير موجود");
     if (c.status !== "paused" || !needsAcceptance(c, t)) throw userError("الحملة لا تنتظر قبول تغيير في القالب");
     if (t.status !== "APPROVED") throw userError("القالب غير معتمد من واتساب الآن؛ لا يمكن قبول التغيير");
-    if (t.buttonsPending) throw userError(TEMPLATE_UNCONFIRMED);
+    if (!templateSendable(t)) throw userError(sendBlockedReason(t) === "verifying" ? TEMPLATE_VERIFYING : TEMPLATE_UNCONFIRMED);
     if ((t.contentRevision ?? 0) !== revision || (t.approvalRevision ?? 0) !== approvalRevision || contentHash(t) !== shownHash) {
       throw userError(TEMPLATE_CHANGED_AGAIN);
     }
     await ctx.db.patch(campaignId, {
       ...reviewSnapshot(t),
-      templateChangePending: false,
+      templateChangePending: undefined,
       pausedReason: c.status === "paused" ? "قُبل التغيير؛ اضغط استئناف للإرسال" : c.pausedReason,
     });
     await audit(ctx, me.email, "campaign.acceptTemplateChange", c.templateName);
@@ -362,7 +366,9 @@ export const resume = mutation({
     const me = await requireAdmin(ctx);
     const c = await getCampaignOrThrow(ctx, campaignId);
     if (c.status !== "paused") throw userError("الحملة ليست متوقفة");
-    if (needsAcceptance(c, await ctx.db.get(c.templateId))) throw userError(TEMPLATE_CHANGE_PENDING);
+    const tNow = await ctx.db.get(c.templateId);
+    if (needsAcceptance(c, tNow)) throw userError(TEMPLATE_CHANGE_PENDING);
+    if (!templateSendable(tNow)) throw userError(TEMPLATE_VERIFYING);
     await refuseLiveInTestMode(ctx, c);
     await ctx.db.patch(campaignId, { status: "running", pausedReason: undefined, finishedAt: undefined });
     await audit(ctx, me.email, "campaign.resume", c.templateName);

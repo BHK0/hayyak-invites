@@ -14,7 +14,31 @@ Conventions
 - `(admin)` = admin only. Everything else = any allowed user (admin or member).
 - "query" = reactive (`useQuery`); "mutation" = `useMutation`; "action" = `useAction`.
 
-## Round 8 changes (safety review 5) — READ FIRST
+## Round 9 changes (safety review 6) — READ FIRST
+
+Status: **implemented and deployed to dev.** Design rule: when unsure, block and ask.
+
+**Templates**
+- `templates.list` / `templates.get` rows add `sendBlocked: { reason: "buttons_changed" | "buttons_unreadable" | "verifying" | "content_ack" | null }`.
+  Any non-null reason means the template cannot be sent now (campaign, manual or test):
+  - `buttons_changed` — Meta's button labels differ: the admin must confirm each label's action (`acknowledgeContentChange` with `buttons`).
+  - `buttons_unreadable` — Meta's components could not be read: press "تحديث"; once readable, the admin confirms the buttons as above.
+  - `verifying` — a Meta update arrived and is being checked (clears by itself within about a minute if nothing changed).
+  - `content_ack` — Meta's text changed: the admin acknowledges it (`acknowledgeContentChange({ templateId, revision })`).
+- `buttonsPending.reason` gains `"verify"`.
+
+**Campaigns**
+- `campaigns.get` `pendingTemplate` adds `reviewed: { bodyText, buttons } | null` (the version previously reviewed; `null` for
+  campaigns older than this version) so you can show before/after.
+- A campaign paused only because its template is being verified (`sendBlocked.reason === "verifying"`) does NOT need acceptance:
+  `pausedReason` says "القالب قيد التحقق من واتساب…"; `campaigns.resume` is refused while verifying and allowed once it clears.
+- Turning test mode OFF pauses every running test-mode campaign (they cannot be resumed afterwards; start a new send).
+- `templateChangePending` is computed (a stored flag is no longer written).
+
+**New refusal codes**: `template_changed` now also covers "the template changed between preparing and sending" for manual and
+test sends; `test_send_outside_test_mode` (a test message after test mode was switched off or the test number changed).
+
+## Round 8 changes (safety review 5)
 
 Status: **implemented and deployed to dev.** (Dev's seeded paused campaign predates review data, so it shows the
 acceptance screen — useful for building it.)

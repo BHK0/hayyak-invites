@@ -9,7 +9,7 @@ import { parseWebhook, rsvpFromButton, type InboundMessage, type StatusEvent, ty
 import { nextStatus, normalizeWebhookStatus } from "../lib/status";
 import { mapMetaTemplateStatus } from "../lib/templates";
 import { audit, ensureSettings, markMirrorDirty, preview, recountCampaign } from "../lib/store";
-import { adoptMetaBody, adoptMetaButtons, applyTemplateStatus } from "../lib/templateContent";
+import { applyTemplateStatus, blockForVerification } from "../lib/templateContent";
 
 export const ingest = internalMutation({
   args: { body: v.string() },
@@ -329,23 +329,15 @@ async function handleTemplateEvent(ctx: MutationCtx, e: TemplateEvent) {
   } else if (e.type === "components") {
     summary = `تعديل مكوّنات القالب ${label}`;
     if (t) {
-      // Adopt Meta's approved body (ordered by provider time against every earlier observation,
-      // webhook or refresh). An older observation is kept in history only.
-      const r = await adoptMetaBody(ctx, t, e.bodyText, "webhook", e.at);
-      if (r === "stale") stale = true;
+      // Webhooks never change content. Strictly older (by a full second) than the last applied observation:
+      // history only. Otherwise (newer, or the same second = ambiguous): block the template for verification
+      // and read Meta's components; the read decides (and lifts the block if nothing changed).
+      const r = await blockForVerification(ctx, t, e.at);
+      if (r === "history") stale = true;
       else {
         await ctx.db.patch(t._id, { componentsEventAt: Math.max(t.componentsEventAt ?? 0, e.at), updatedAt: now });
-        // Meta's components webhook does not list quick-reply buttons, so their labels are unknown now:
-        // block sends with this template and read them with a refresh (which lifts the block if unchanged).
-        {
-          await adoptMetaButtons(ctx, (await ctx.db.get(t._id))!, null, e.at);
-          await ctx.scheduler.runAfter(5_000, internal.templates.refreshFromMeta, {});
-          summary += " — الأزرار بانتظار التحقق";
-          severity = "warning";
-        }
-      }
-      if (r === "adopted") {
-        summary += " — اعتُمد نص واتساب الجديد";
+        await ctx.scheduler.runAfter(5_000, internal.templates.refreshFromMeta, {});
+        summary += " — القالب قيد التحقق";
         severity = "warning";
       }
     }

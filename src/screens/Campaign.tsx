@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowRight, ChevronLeft, HelpCircle, Pause, Play, RotateCcw, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, ChevronLeft, HelpCircle, Pause, Play, RotateCcw, X } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
-import { Badge, Button, ConfirmSheet, EmptyState, ErrorNote, ListSkeleton, Panel, Sheet, Spinner } from "../components/ui";
-import { ConvexError } from "convex/values";
+import { Badge, Button, ConfirmSheet, EmptyState, ErrorNote, ListSkeleton, Panel, Segmented, Sheet, Spinner } from "../components/ui";
 import { errorText } from "../lib/errors";
 import { useRun, useToast } from "../components/toast";
 import { StateIcon, StatePill } from "../components/status";
@@ -17,6 +16,41 @@ import type { Campaign, PendingTemplate, Recipient, RecipientStatus } from "../l
 import { audienceText } from "./Send";
 
 export const RESEND_PHRASE = "إعادة الإرسال";
+
+/** Blocked and uncertain rows share their explanation: group them so it is written once. */
+function sharedNotes(rows: Recipient[]) {
+  const groups = new Map<string, { key: string; status: "blocked" | "uncertain"; text: string; count: number }>();
+  for (const r of rows) {
+    if (r.closedUncertain || (r.status !== "blocked" && r.status !== "uncertain")) continue;
+    const text = r.errorArabic ?? arabicError(r.errorCode, r.errorMessage, r.status);
+    const key = `${r.status}|${text}`;
+    const g = groups.get(key);
+    if (g) g.count++;
+    else groups.set(key, { key, status: r.status, text, count: 1 });
+  }
+  return [...groups.values()];
+}
+
+/** Says what actually changed; never claims the text changed when only the buttons or the approval did. */
+function ChangeSummary({ snap }: { snap: PendingTemplate }) {
+  const text = snap.cause.includes("content");
+  const buttons = snap.cause.includes("buttons");
+  const approval = snap.cause.includes("approval");
+  const line =
+    text && buttons
+      ? "تغيّر نص القالب وأزراره."
+      : text
+        ? "تغيّر نص القالب، والأزرار كما هي."
+        : buttons
+          ? "لم يتغيّر النص؛ تغيّرت الأزرار فقط."
+          : "لم يتغيّر النص ولا الأزرار؛ انقطع اعتماد القالب ثم عاد.";
+  return (
+    <p className="text-[14px] font-medium text-ink">
+      {line}
+      {approval && (text || buttons) ? " وانقطع اعتماده ثم عاد." : ""}
+    </p>
+  );
+}
 
 export function campaignTitle(c: Pick<Campaign, "templateTitle" | "purpose">) {
   return c.templateTitle ?? PURPOSE_LABEL[c.purpose];
@@ -38,15 +72,19 @@ export function CampaignScreen() {
   // the accept sheet shows (and sends back) the snapshot it was opened with, never a later one
   const [acceptSnap, setAcceptSnap] = useState<PendingTemplate | null>(null);
   const [changedAgain, setChangedAgain] = useState(false);
-  // after "changed again", reopen the review as soon as the newer snapshot arrives
-  const [reopenAfter, setReopenAfter] = useState<string | null>(null);
+  // "changed again": the sheet stays open, says so under its title, and swaps in the newer snapshot when it arrives
+  const [awaitingNew, setAwaitingNew] = useState<string | null>(null);
+  const [view, setView] = useState<"after" | "before">("after");
+  const [sheetTop, setSheetTop] = useState(0);
   const latest = c?.pendingTemplate ?? null;
   useEffect(() => {
-    if (reopenAfter && latest && `${latest.revision}:${latest.approvalRevision}:${latest.contentHash}` !== reopenAfter) {
+    if (awaitingNew && latest && `${latest.revision}:${latest.approvalRevision}:${latest.contentHash}` !== awaitingNew) {
       setAcceptSnap(latest);
-      setReopenAfter(null);
+      setAwaitingNew(null);
+      setView("after");
+      setSheetTop((n) => n + 1);
     }
-  }, [latest, reopenAfter]);
+  }, [latest, awaitingNew]);
   const templates = b.useTemplates();
   const [timeline, setTimeline] = useState<Recipient | null>(null);
 
@@ -105,7 +143,13 @@ export function CampaignScreen() {
   };
   const openAccept = () => {
     setChangedAgain(false);
+    setAwaitingNew(null);
+    setView("after");
     setAcceptSnap(pt);
+  };
+  const closeAccept = () => {
+    setAcceptSnap(null);
+    setAwaitingNew(null);
   };
   const accept = async () => {
     if (!acceptSnap) return;
@@ -116,14 +160,14 @@ export function CampaignScreen() {
         contentHash: acceptSnap.contentHash,
       });
       toast.ok("اعتُمد النص الجديد. يمكنك الاستئناف الآن.");
-      setAcceptSnap(null);
+      closeAccept();
     } catch (e) {
       if (/مرة أخرى/.test(errorText(e))) {
-        // the template moved on while the sheet was open: close, say so, and review the new snapshot
-        setReopenAfter(`${acceptSnap.revision}:${acceptSnap.approvalRevision}:${acceptSnap.contentHash}`);
-        setAcceptSnap(null);
+        // the template moved on while the sheet was open: keep it open, say so inside, and wait for the new version.
+        // the confirm button stays off until it arrives, so the second review is an explicit new press
+        setAwaitingNew(`${acceptSnap.revision}:${acceptSnap.approvalRevision}:${acceptSnap.contentHash}`);
         setChangedAgain(true);
-        toast.error(new ConvexError("تغيّر القالب مرة أخرى، راجعه من جديد"));
+        setSheetTop((n) => n + 1);
         return;
       }
       toast.error(e);
@@ -370,6 +414,14 @@ export function CampaignScreen() {
               لا أحد في هذه الحالة.
             </p>
           ) : (
+            <>
+            {/* the same long explanation is shown once per group here, not repeated under every row */}
+            {sharedNotes(recipients).map((g) => (
+              <div key={g.key} className="mb-2 flex items-start gap-2 rounded-lg bg-sunk px-3 py-2.5 text-[13px] leading-5 text-ink-2">
+                <StatePill state={g.status} label={`${RECIPIENT_STATUS_LABEL[g.status]} ${g.count}`} className="text-[12px]" />
+                <span className="min-w-0 pt-0.5">{g.text}</span>
+              </div>
+            ))}
             <ul className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface">
               {recipients.map((r) => (
                 <li key={r._id} className="px-4 py-3">
@@ -390,7 +442,7 @@ export function CampaignScreen() {
                     <p className="mt-2 rounded-lg bg-sunk px-3 py-2 text-[13px] leading-5 text-ink-2">
                       لم يُعرف إن وصلت، وأُغلقت دون إعادة إرسال.
                     </p>
-                  ) : (r.status === "failed" || r.status === "blocked" || r.status === "uncertain") && (
+                  ) : r.status === "failed" && (
                     <ErrorNote
                       className="mt-2"
                       tone={r.status === "failed" ? "no" : r.status === "uncertain" ? "warn" : "wait"}
@@ -402,6 +454,7 @@ export function CampaignScreen() {
                 </li>
               ))}
             </ul>
+            </>
           )}
         </section>
       </div>
@@ -415,14 +468,20 @@ export function CampaignScreen() {
       />
       <Sheet
         open={!!acceptSnap}
-        onClose={() => setAcceptSnap(null)}
+        onClose={closeAccept}
         title="اعتماد النص الجديد لهذه الحملة؟"
+        scrollKey={sheetTop}
         footer={
           <div className="flex gap-2">
-            <Button className="flex-1" disabled={!acceptSnap} busy={busy === "accept"} onClick={() => void run("accept", accept).catch(() => {})}>
-              اعتماد هذا النص
+            <Button
+              className="flex-1"
+              disabled={!acceptSnap || !!awaitingNew}
+              busy={busy === "accept"}
+              onClick={() => void run("accept", accept).catch(() => {})}
+            >
+              {changedAgain ? "اعتماد النسخة الجديدة" : "اعتماد هذا النص"}
             </Button>
-            <Button variant="secondary" onClick={() => setAcceptSnap(null)}>
+            <Button variant="secondary" onClick={closeAccept}>
               إلغاء
             </Button>
           </div>
@@ -430,19 +489,44 @@ export function CampaignScreen() {
       >
         {acceptSnap ? (
           <div className="space-y-3 text-[15px] leading-7 text-ink-2">
-            <p>تُرسل بقية رسائل الحملة بهذا النص بعد الاستئناف. ما أُرسل من قبل يبقى كما هو.</p>
-            <ChatBackdrop>
-              <WaBubble body={acceptSnap.bodyText} name={tpl?.exampleName || "اسم الضيف"} buttons={acceptSnap.buttons.map((x) => x.text)} />
-            </ChatBackdrop>
-            {acceptSnap.buttons.length > 0 && (
-              <ul className="space-y-1 text-[14px]">
-                {acceptSnap.buttons.map((x) => (
-                  <li key={x.text}>
-                    زر «{x.text}»: {x.action === "confirm" ? "يسجّل تأكيد الحضور" : x.action === "decline" ? "يسجّل الاعتذار" : "بلا تسجيل"}
-                  </li>
-                ))}
-              </ul>
+            {changedAgain && (
+              <p role="alert" className="flex items-start gap-2 rounded-lg bg-no-soft px-3 py-2.5 text-[14px] leading-6 font-semibold text-no">
+                {awaitingNew ? <Spinner className="mt-1 size-4 shrink-0 text-no" /> : <AlertTriangle className="mt-1 size-4 shrink-0" aria-hidden />}
+                {awaitingNew ? "تغيّر القالب مرة أخرى؛ نجلب النسخة الجديدة…" : "تغيّر القالب مرة أخرى؛ راجع النسخة الجديدة"}
+              </p>
             )}
+            <ChangeSummary snap={acceptSnap} />
+            {acceptSnap.reviewed && acceptSnap.cause.some((x) => x === "content" || x === "buttons") && (
+              <Segmented<"after" | "before">
+                label="أي نسخة"
+                value={view}
+                onChange={setView}
+                options={[
+                  { value: "after", label: "النص الجديد" },
+                  { value: "before", label: "النص الذي راجعته" },
+                ]}
+              />
+            )}
+            {(() => {
+              const shown = view === "before" && acceptSnap.reviewed ? acceptSnap.reviewed : acceptSnap;
+              return (
+                <>
+                  <ChatBackdrop>
+                    <WaBubble body={shown.bodyText} name={tpl?.exampleName || "اسم الضيف"} buttons={shown.buttons.map((x) => x.text)} />
+                  </ChatBackdrop>
+                  {shown.buttons.length > 0 && (
+                    <ul className="space-y-1 text-[14px]">
+                      {shown.buttons.map((x) => (
+                        <li key={x.text}>
+                          زر «{x.text}»: {x.action === "confirm" ? "يسجّل تأكيد الحضور" : x.action === "decline" ? "يسجّل الاعتذار" : "بلا تسجيل"}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              );
+            })()}
+            <p className="text-[14px]">تُرسل بقية رسائل الحملة بالنسخة الجديدة بعد الاستئناف. ما أُرسل من قبل يبقى كما هو.</p>
           </div>
         ) : (
           <Spinner />

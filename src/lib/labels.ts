@@ -134,10 +134,28 @@ export const TONE_DOT: Record<Tone, string> = {
   brass: "bg-brass",
 };
 
-/** Why a template cannot be used to send right now (null when it can). */
-export function templateBlockedReason(t: { buttonsPending?: { reason: string } | null }): string | null {
-  if (t.buttonsPending) return "غيّرت واتساب أزرار هذا القالب، ولن يُرسل حتى يؤكد المشرف وظيفة كل زر.";
-  return null;
+const BLOCKED_TEXT: Record<string, string> = {
+  buttons_changed: "الإرسال متوقف حتى تأكيد الأزرار",
+  buttons_unreadable: "تعذّرت قراءة أزرار القالب، حدّث الحالات",
+  verifying: "جارٍ التحقق من القالب…",
+  content_ack: "راجع النص الجديد للقالب",
+};
+
+/** Why a template cannot be used to send right now, and how loud to say it (null when it can be sent). */
+export function templateBlocked(t: {
+  sendBlocked?: { reason: string | null } | null;
+  buttonsPending?: { reason: string } | null;
+}): { text: string; tone: "no" | "warn" } | null {
+  const reason =
+    t.sendBlocked?.reason ??
+    (t.buttonsPending ? (t.buttonsPending.reason === "unreadable" ? "buttons_unreadable" : t.buttonsPending.reason === "verify" ? "verifying" : "buttons_changed") : null);
+  if (!reason) return null;
+  return { text: BLOCKED_TEXT[reason] ?? "الإرسال بهذا القالب متوقف الآن", tone: reason === "verifying" ? "warn" : "no" };
+}
+
+/** Same as templateBlocked, as plain text. */
+export function templateBlockedReason(t: Parameters<typeof templateBlocked>[0]): string | null {
+  return templateBlocked(t)?.text ?? null;
 }
 
 /** The Arabic name to show for a template: its title, or its purpose when it has none. */

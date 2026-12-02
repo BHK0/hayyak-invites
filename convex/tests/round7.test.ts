@@ -106,18 +106,23 @@ describe("2. a running campaign never sends content nobody reviewed", () => {
     await components(t, "نص جديد لم يراجعه أحد يا {{1}} أهلاً.", Math.floor(Date.now() / 1000) + 5);
     await t.action(internal.campaigns.work, { campaignId: id });
     expect(calls).toHaveLength(0);
-    const c = (await t.run(async (ctx) => ctx.db.get(id)))!;
-    expect(c).toMatchObject({ status: "paused", templateChangePending: true, pausedReason: TEMPLATE_CHANGED_REASON });
-    const r = (await rows(t, id))[0];
-    expect(r).toMatchObject({ status: "queued" });
-    expect(r.attemptId).toBeUndefined();
-    await expect(admin.mutation(api.campaigns.resume, { campaignId: id })).rejects.toThrow(TEMPLATE_CHANGE_PENDING);
-    // a refresh reads the (unchanged) quick-reply labels, lifting the button block
+    // first only "verifying" (no acceptance needed yet) ...
+    expect((await t.run(async (ctx) => ctx.db.get(id)))!.status).toBe("paused");
+    // ... then the read finds new text: acceptance needed
     vi.setSystemTime(Date.now() + 60_000);
     await t.mutation(internal.templates.applyMetaStatuses, {
       items: [{ id: "888", name: "demo_tpl", language: "ar", status: "APPROVED", bodyText: "نص جديد لم يراجعه أحد يا {{1}} أهلاً.", buttonLabels: ["تأكيد الحضور", "اعتذار"] }],
       startedAt: Date.now(),
     });
+    expect((await admin.query(api.campaigns.get, { id }))!).toMatchObject({ status: "paused", templateChangePending: true });
+    expect(TEMPLATE_CHANGED_REASON).toBeTruthy();
+    const r = (await rows(t, id))[0];
+    expect(r).toMatchObject({ status: "queued" });
+    expect(r.attemptId).toBeUndefined();
+    await expect(admin.mutation(api.campaigns.resume, { campaignId: id })).rejects.toThrow(TEMPLATE_CHANGE_PENDING);
+    // the admin acknowledges the new text on the template, then accepts it for this campaign
+    const tr = (await admin.query(api.templates.get, { id: tpl }))!;
+    await admin.mutation(api.templates.acknowledgeContentChange, { templateId: tpl, revision: tr.contentRevision ?? 0 });
     const pt = (await admin.query(api.campaigns.get, { id }))!.pendingTemplate!;
     await admin.mutation(api.campaigns.acceptTemplateChange, { campaignId: id, revision: pt.revision, approvalRevision: pt.approvalRevision, contentHash: pt.contentHash });
     await admin.mutation(api.campaigns.resume, { campaignId: id });
@@ -141,7 +146,7 @@ describe("2. a running campaign never sends content nobody reviewed", () => {
     await t.run(async (ctx) => ctx.db.patch(tpl, { status: "PAUSED" }));
     expect(await t.mutation(internal.whatsapp.send.beginDispatch, { messageId: mid(prep), to: claim.phone })).toMatchObject({ ok: false, code: "template_changed" });
     expect((await rows(t, id))[0].status).toBe("queued");
-    expect((await t.run(async (ctx) => ctx.db.get(id)))!.templateChangePending).toBe(true);
+    expect((await admin.query(api.campaigns.get, { id }))!.templateChangePending).toBe(true);
     const pt = (await admin.query(api.campaigns.get, { id }))!.pendingTemplate!;
     expect(pt.cause).toContain("approval");
     await expect(

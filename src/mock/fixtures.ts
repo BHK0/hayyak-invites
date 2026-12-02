@@ -402,6 +402,11 @@ function buildCampaigns(guests: Guest[]): { campaigns: Campaign[]; recipients: R
             "السلام عليكم {{1}}،\n\nيسعدنا دعوتكم لحضور حفل تكريم والدنا بمناسبة تقاعده، مساء الجمعة 18 ديسمبر 2026 بعد صلاة المغرب، في قاعة الفرح.\n\nحضوركم يسعدنا ويشرّفنا.",
           buttons: [],
           cause: ["content"],
+          reviewed: {
+            bodyText:
+              "السلام عليكم {{1}}،\n\nيسعدنا دعوتكم لحضور حفل تكريم والدنا بمناسبة تقاعده، وذلك مساء يوم الجمعة 18 ديسمبر 2026 بعد صلاة المغرب.\n\nحضوركم يسعدنا ويشرّفنا.",
+            buttons: [],
+          },
         },
       },
     ],
@@ -557,7 +562,7 @@ export function buildFixtures() {
     g.assigneeId = a._id;
     g.assigneeName = a.name;
   });
-  templates[0].contentChangePending = true;
+  // (the "WhatsApp changed the text" example is t6 below, blocked until acknowledged)
   // WhatsApp changed this template's quick-reply buttons: it cannot be sent until an admin confirms each one
   templates[1].contentRevision = 4;
   templates[1].buttons = [
@@ -565,7 +570,40 @@ export function buildFixtures() {
     { text: "أعتذر", action: "none" },
   ];
   templates[1].buttonsPending = { labels: ["سأحضر", "أعتذر"], reason: "changed" };
-  templates[0].contentChangedAt = MOCK_NOW - 3 * H;
+  templates[1].sendBlocked = { reason: "buttons_changed" };
+  // two more approved templates that cannot be sent right now, for the other reasons
+  templates.push(
+    {
+      _id: "t6",
+      title: "تذكير بالموقع",
+      name: "venue_reminder",
+      language: "ar",
+      metaCategory: "UTILITY",
+      purpose: "reminder",
+      bodyText: "تذكير {{1}}: الحفل في قاعة الفرح، حي الياسمين، بعد صلاة المغرب.",
+      exampleName: "أبو محمد",
+      buttons: [],
+      status: "APPROVED",
+      contentChangePending: true,
+      contentRevision: 2,
+      sendBlocked: { reason: "content_ack" },
+      lastSyncedAt: MOCK_NOW - 40 * 60_000,
+    },
+    {
+      _id: "t7",
+      title: "شكر على الرد",
+      name: "thanks_reply",
+      language: "ar",
+      metaCategory: "UTILITY",
+      purpose: "custom",
+      bodyText: "شكرًا {{1}} على ردك، وصلنا.",
+      exampleName: "أبو محمد",
+      buttons: [],
+      status: "APPROVED",
+      sendBlocked: { reason: "verifying" },
+      lastSyncedAt: MOCK_NOW - 2 * 60_000,
+    },
+  );
   return { guests, templates, conversations, messages, campaigns, recipients, settings, allowed, audit, sheet, accountEvents, events, assignees };
 }
 export type Fixtures = ReturnType<typeof buildFixtures>;

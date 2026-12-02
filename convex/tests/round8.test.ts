@@ -53,10 +53,14 @@ describe("1. acceptance is bound to the version shown", () => {
     vi.setSystemTime(Date.now() + 1000);
     await refresh(t, [{ id: "901", name: "demo_tpl", language: "ar", status: "APPROVED", bodyText: "نص أول جديد يا {{1}} أهلاً.", buttonLabels: BTN }]);
     await admin.mutation(api.campaigns.pause, { campaignId: id });
+    const tr1 = (await admin.query(api.templates.get, { id: tpl }))!;
+    await admin.mutation(api.templates.acknowledgeContentChange, { templateId: tpl, revision: tr1.contentRevision ?? 0 });
     const shown = (await admin.query(api.campaigns.get, { id }))!.pendingTemplate!;
     expect(shown).toMatchObject({ bodyText: "نص أول جديد يا {{1}} أهلاً.", status: "APPROVED", cause: ["content"] });
     vi.setSystemTime(Date.now() + 1000);
     await refresh(t, [{ id: "901", name: "demo_tpl", language: "ar", status: "APPROVED", bodyText: "نص ثانٍ يا {{1}} أهلاً.", buttonLabels: BTN }]);
+    const tr = (await admin.query(api.templates.get, { id: tpl }))!;
+    await admin.mutation(api.templates.acknowledgeContentChange, { templateId: tpl, revision: tr.contentRevision ?? 0 });
     await expect(
       admin.mutation(api.campaigns.acceptTemplateChange, { campaignId: id, revision: shown.revision, approvalRevision: shown.approvalRevision, contentHash: shown.contentHash }),
     ).rejects.toThrow(TEMPLATE_CHANGED_AGAIN);
@@ -80,7 +84,8 @@ describe("2. buttons are reconciled with Meta", () => {
     vi.setSystemTime(Date.now() + 1000);
     await refresh(t, [{ id: "902", name: "demo_tpl", language: "ar", status: "APPROVED", bodyText: "حيّاكم الله {{1}}، نرجو تأكيد الحضور.", buttonLabels: ["اعتذار", "تأكيد الحضور"] }]);
     const row = (await admin.query(api.templates.get, { id: tpl }))!;
-    expect(row.buttonsPending).toEqual({ labels: ["اعتذار", "تأكيد الحضور"], reason: "changed" });
+    expect(row.buttonsPending).toMatchObject({ labels: ["اعتذار", "تأكيد الحضور"], reason: "changed" });
+    expect(row.sendBlocked.reason).toBe("buttons_changed");
     expect(row.buttons.map((b) => b.text)).toEqual(BTN); // the old mapping is NOT carried over positionally
     // every kind of send refuses
     await expect(admin.query(api.campaigns.preview, { templateId: tpl, audience: ALL })).rejects.toThrow(TEMPLATE_UNCONFIRMED);
@@ -114,10 +119,19 @@ describe("2. buttons are reconciled with Meta", () => {
     vi.setSystemTime(Date.now() + 1000);
     await refresh(t, [{ id: "903", name: "demo_tpl", language: "ar", status: "APPROVED", bodyText: "حيّاكم الله {{1}}، نرجو تأكيد الحضور.", buttonLabels: null }]);
     const row = (await admin.query(api.templates.get, { id: tpl }))!;
-    expect(row.buttonsPending).toEqual({ labels: null, reason: "unreadable" });
+    expect(row.buttonsPending).toMatchObject({ labels: null, reason: "unreadable" });
+    expect(row.sendBlocked.reason).toBe("buttons_unreadable");
     await expect(admin.mutation(api.templates.acknowledgeContentChange, { templateId: tpl, revision: row.contentRevision ?? 0 })).rejects.toThrow("تحديث");
     vi.setSystemTime(Date.now() + 1000);
     await refresh(t, [{ id: "903", name: "demo_tpl", language: "ar", status: "APPROVED", bodyText: "حيّاكم الله {{1}}، نرجو تأكيد الحضور.", buttonLabels: BTN }]);
+    // unreadable is a persistent block: a later readable read only fills the confirmation sheet
+    const sheet = (await admin.query(api.templates.get, { id: tpl }))!;
+    expect(sheet.buttonsPending).toMatchObject({ labels: BTN, reason: "changed" });
+    await admin.mutation(api.templates.acknowledgeContentChange, {
+      templateId: tpl,
+      revision: sheet.contentRevision ?? 0,
+      buttons: [{ text: BTN[0], action: "confirm" }, { text: BTN[1], action: "decline" }],
+    });
     expect((await admin.query(api.templates.get, { id: tpl }))!.buttonsPending).toBeNull();
   });
 

@@ -379,6 +379,7 @@ export function Sheet({
   footer,
   wide,
   subtitle,
+  scrollKey,
 }: {
   open: boolean;
   onClose: () => void;
@@ -388,6 +389,8 @@ export function Sheet({
   wide?: boolean;
   /** a second line in the fixed header, e.g. a phone number under a name */
   subtitle?: ReactNode;
+  /** change it to scroll the body back to the top (e.g. when new content replaces old) */
+  scrollKey?: number;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -405,6 +408,9 @@ export function Sheet({
       window.removeEventListener("keydown", onKey);
     };
   }, [open, onClose]);
+  useEffect(() => {
+    if (body.current) body.current.scrollTo({ top: 0, behavior: "smooth" });
+  }, [scrollKey]);
   if (!open) return null;
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-end justify-center md:items-center md:p-6">

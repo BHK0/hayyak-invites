@@ -9,7 +9,7 @@ import { CATEGORIES } from "../lib/categories";
 import { cx, formatStamp, toLocalPhone } from "../lib/format";
 import { guestsText } from "../lib/arabic";
 import { errorText } from "../lib/errors";
-import { AUDIENCE_LABEL, CAMPAIGN_STATUS_LABEL, CAMPAIGN_STATUS_TONE, templateBlockedReason, templateTitle } from "../lib/labels";
+import { AUDIENCE_LABEL, CAMPAIGN_STATUS_LABEL, CAMPAIGN_STATUS_TONE, templateBlocked, templateBlockedReason, templateTitle } from "../lib/labels";
 import { BodyWithName } from "../components/WaBubble";
 import { campaignTitle } from "./Campaign";
 import type { Audience, AudienceKind, Campaign, CampaignPreview, Dashboard, Template } from "../lib/types";
@@ -414,7 +414,11 @@ function TemplateOption({ t, selected, onSelect }: { t: Template; selected: bool
         {t.buttons.length > 0 && (
           <span className="mt-1 block text-[13px] text-muted">أزرار: {t.buttons.map((x) => x.text).join("، ")}</span>
         )}
-        {blocked && <span className="mt-1.5 block text-[13px] leading-5 font-medium text-no">غير متاح الآن: {blocked}</span>}
+        {blocked && (
+          <span className={cx("mt-1.5 block text-[13px] leading-5 font-medium", templateBlocked(t)?.tone === "warn" ? "text-warn" : "text-no")}>
+            غير متاح الآن: {blocked}
+          </span>
+        )}
       </span>
     </button>
   );
@@ -546,7 +550,7 @@ function TestSendSheet({ open, onClose }: { open: boolean; onClose: () => void }
                   {approved.map((t) => (
                     <option key={t._id} value={t._id} disabled={!!templateBlockedReason(t)}>
                       {templateTitle(t)}
-                      {templateBlockedReason(t) ? " (غير متاح الآن)" : ""}
+                      {templateBlockedReason(t) ? ` (غير متاح الآن: ${templateBlockedReason(t)})` : ""}
                     </option>
                   ))}
                 </select>
