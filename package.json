@@ -1,0 +1,26 @@
+{
+  "name": "hayyak-invites",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.0"
+  },
+  "dependencies": {
+    "@auth/core": "^0.41.3",
+    "@convex-dev/auth": "^2.1.0",
+    "convex": "^1.51.0",
+    "react-router-dom": "^7.18.7"
+  },
+  "allowScripts": {
+    "esbuild@0.27.0": true
+  }
+}
