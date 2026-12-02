@@ -1,0 +1,305 @@
+import { defineSchema, defineTable } from "convex/server";
+import { v } from "convex/values";
+
+export const vRole = v.union(v.literal("admin"), v.literal("member"));
+export const vRsvp = v.union(v.literal("none"), v.literal("confirmed"), v.literal("declined"));
+export const vRsvpSource = v.union(v.literal("button"), v.literal("manual"), v.literal("import"));
+export const vTemplatePurpose = v.union(
+  v.literal("invitation"),
+  v.literal("rsvp"),
+  v.literal("reminder"),
+  v.literal("custom"),
+);
+export const vMetaCategory = v.union(v.literal("MARKETING"), v.literal("UTILITY"));
+export const vTemplateStatus = v.union(
+  v.literal("draft"),
+  v.literal("PENDING"),
+  v.literal("APPROVED"),
+  v.literal("REJECTED"),
+  v.literal("PAUSED"),
+  v.literal("DISABLED"),
+);
+export const vButtonAction = v.union(v.literal("confirm"), v.literal("decline"), v.literal("none"));
+export const vTemplateButton = v.object({ text: v.string(), action: vButtonAction });
+export const vAudienceKind = v.union(
+  v.literal("all"),
+  v.literal("category"),
+  v.literal("notSent"),
+  v.literal("noAnswer"),
+  v.literal("confirmed"),
+  v.literal("declined"),
+);
+export const vAudience = v.object({ kind: vAudienceKind, category: v.optional(v.string()) });
+export const vCampaignStatus = v.union(
+  v.literal("queued"),
+  v.literal("running"),
+  v.literal("paused"),
+  v.literal("done"),
+);
+export const vRecipientStatus = v.union(
+  v.literal("queued"),
+  v.literal("sending"),
+  v.literal("sent"),
+  v.literal("delivered"),
+  v.literal("read"),
+  v.literal("failed"),
+  v.literal("blocked"),
+);
+export const vCampaignCounts = v.object({
+  total: v.number(),
+  queued: v.number(),
+  sending: v.number(),
+  sent: v.number(),
+  delivered: v.number(),
+  read: v.number(),
+  failed: v.number(),
+  blocked: v.number(),
+});
+export const vMessageKind = v.union(
+  v.literal("text"),
+  v.literal("template"),
+  v.literal("button"),
+  v.literal("interactive"),
+  v.literal("media"),
+  v.literal("other"),
+);
+export const vMessageStatus = v.union(
+  v.literal("queued"),
+  v.literal("sent"),
+  v.literal("delivered"),
+  v.literal("read"),
+  v.literal("failed"),
+  v.literal("blocked"),
+  v.literal("received"),
+);
+export const vGuestSource = v.union(v.literal("import"), v.literal("seed"), v.literal("manual"));
+
+export default defineSchema({
+  // The app's users. Convex Auth 2.x keeps sessions and Google accounts inside its
+  // components; the app owns this table (one row per signed-in Google email).
+  users: defineTable({
+    email: v.string(),
+    name: v.optional(v.string()),
+    image: v.optional(v.string()),
+    createdAt: v.number(),
+    lastSignInAt: v.optional(v.number()),
+  }).index("by_email", ["email"]),
+
+  allowedEmails: defineTable({
+    email: v.string(), // lower-case
+    role: vRole,
+    addedBy: v.string(),
+    addedAt: v.number(),
+  }).index("by_email", ["email"]),
+
+  settings: defineTable({
+    testMode: v.boolean(),
+    autoReplyEnabled: v.boolean(),
+    autoReplyConfirmText: v.string(),
+    autoReplyDeclineText: v.string(),
+    mirrorEnabled: v.boolean(),
+    mirrorDirty: v.boolean(),
+    mirrorScheduledFor: v.optional(v.number()),
+    lastMirrorAt: v.optional(v.number()),
+    lastMirrorError: v.optional(v.string()),
+    lastMirrorChangedCells: v.optional(v.number()),
+    importedAt: v.optional(v.number()),
+    /** Last read-only poll of the phone number at Meta (fallback: account webhooks may not reach us). */
+    metaPhone: v.optional(
+      v.object({
+        verifiedName: v.optional(v.string()),
+        nameStatus: v.optional(v.string()),
+        newNameStatus: v.optional(v.string()),
+        qualityRating: v.optional(v.string()),
+        throughputLevel: v.optional(v.string()),
+        checkedAt: v.number(),
+        error: v.optional(v.string()),
+      }),
+    ),
+    /** Set only by the dev seed; the dev clean-up helper refuses to run without it. */
+    devSeededAt: v.optional(v.number()),
+  }),
+
+  auditLog: defineTable({
+    at: v.number(),
+    actorEmail: v.string(),
+    action: v.string(),
+    detail: v.string(),
+  }).index("by_at", ["at"]),
+
+  guests: defineTable({
+    name: v.string(),
+    phone: v.string(), // 9665XXXXXXXX, unique (enforced in mutations via by_phone)
+    category: v.string(),
+    greetingName: v.optional(v.string()),
+    notes: v.optional(v.string()),
+    rsvp: vRsvp,
+    rsvpAt: v.optional(v.number()),
+    rsvpSource: v.optional(vRsvpSource),
+    invitationSentAt: v.optional(v.number()),
+    order: v.number(),
+    isTest: v.boolean(),
+    source: v.optional(vGuestSource),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_phone", ["phone"])
+    .index("by_category_order", ["category", "order"])
+    .index("by_isTest", ["isTest"]),
+
+  templates: defineTable({
+    name: v.string(),
+    language: v.string(),
+    metaCategory: vMetaCategory,
+    purpose: vTemplatePurpose,
+    bodyText: v.string(),
+    exampleName: v.string(),
+    buttons: v.array(vTemplateButton),
+    status: vTemplateStatus,
+    metaTemplateId: v.optional(v.string()),
+    rejectedReason: v.optional(v.string()),
+    lastSyncedAt: v.optional(v.number()),
+    submittedAt: v.optional(v.number()),
+    /** The last raw status/event string Meta sent (e.g. FLAGGED, IN_APPEAL), kept even when mapped. */
+    metaStatusRaw: v.optional(v.string()),
+    /** GREEN | YELLOW | RED | UNKNOWN from message_template_quality_update. */
+    qualityScore: v.optional(v.string()),
+    qualityUpdatedAt: v.optional(v.number()),
+    /** Category change reported by Meta (template_category_update). Changes the price. */
+    categoryChange: v.optional(
+      v.object({
+        kind: v.union(v.literal("impending"), v.literal("completed")),
+        previousCategory: v.optional(v.string()),
+        newCategory: v.string(),
+        correctCategory: v.optional(v.string()),
+        effectiveAt: v.optional(v.number()),
+        at: v.number(),
+      }),
+    ),
+    /** Body text Meta reports after a components update (message_template_components_update). */
+    metaBodyText: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_name", ["name"])
+    .index("by_status", ["status"]),
+
+  campaigns: defineTable({
+    templateId: v.id("templates"),
+    templateName: v.string(),
+    purpose: vTemplatePurpose,
+    audience: vAudience,
+    status: vCampaignStatus,
+    counts: vCampaignCounts,
+    skippedAlreadySent: v.number(),
+    createdBy: v.string(),
+    createdAt: v.number(),
+    startedAt: v.optional(v.number()),
+    finishedAt: v.optional(v.number()),
+    pausedReason: v.optional(v.string()),
+    testMode: v.boolean(),
+  }).index("by_createdAt", ["createdAt"]),
+
+  campaignRecipients: defineTable({
+    campaignId: v.id("campaigns"),
+    guestId: v.id("guests"),
+    phone: v.string(),
+    renderedName: v.string(),
+    status: vRecipientStatus,
+    waMessageId: v.optional(v.string()),
+    messageId: v.optional(v.id("messages")),
+    errorCode: v.optional(v.string()),
+    errorMessage: v.optional(v.string()),
+    queuedAt: v.number(),
+    claimedAt: v.optional(v.number()),
+    sentAt: v.optional(v.number()),
+    deliveredAt: v.optional(v.number()),
+    readAt: v.optional(v.number()),
+    failedAt: v.optional(v.number()),
+    updatedAt: v.number(),
+  })
+    .index("by_campaign_status", ["campaignId", "status"])
+    .index("by_campaign_guest", ["campaignId", "guestId"])
+    .index("by_guest", ["guestId"])
+    .index("by_phone", ["phone"])
+    .index("by_waMessageId", ["waMessageId"]),
+
+  conversations: defineTable({
+    phone: v.string(), // digits; unique (enforced via by_phone)
+    guestId: v.optional(v.id("guests")),
+    profileName: v.optional(v.string()),
+    lastInboundAt: v.optional(v.number()),
+    lastMessageAt: v.number(),
+    lastPreview: v.string(),
+    unreadCount: v.number(),
+  })
+    .index("by_phone", ["phone"])
+    .index("by_lastMessageAt", ["lastMessageAt"]),
+
+  messages: defineTable({
+    conversationId: v.id("conversations"),
+    phone: v.string(),
+    direction: v.union(v.literal("in"), v.literal("out")),
+    kind: vMessageKind,
+    body: v.string(),
+    buttons: v.optional(v.array(v.string())),
+    buttonPayload: v.optional(v.string()),
+    waMessageId: v.optional(v.string()),
+    status: vMessageStatus,
+    errorCode: v.optional(v.string()),
+    errorMessage: v.optional(v.string()),
+    campaignId: v.optional(v.id("campaigns")),
+    recipientId: v.optional(v.id("campaignRecipients")),
+    templateId: v.optional(v.id("templates")),
+    sentByEmail: v.optional(v.string()),
+    /** `message_status` from the send API response for paced templates (accepted, held_for_quality_assessment, paused). */
+    sendState: v.optional(v.string()),
+    pricingCategory: v.optional(v.string()),
+    billable: v.optional(v.boolean()),
+    createdAt: v.number(),
+    statusAt: v.optional(v.number()),
+  })
+    .index("by_conversation", ["conversationId", "createdAt"])
+    .index("by_waMessageId", ["waMessageId"]),
+
+  // Full per-message history: local steps (queued, blocked, api_accepted, api_error) and
+  // every status webhook (sent, delivered, read, failed, played...). Statuses for unknown
+  // waMessageIds are kept with matched=false.
+  messageEvents: defineTable({
+    messageId: v.optional(v.id("messages")),
+    waMessageId: v.optional(v.string()),
+    status: v.string(),
+    source: v.union(v.literal("local"), v.literal("api"), v.literal("webhook")),
+    at: v.number(), // Meta's own timestamp for webhooks, our clock otherwise
+    receivedAt: v.number(),
+    matched: v.boolean(),
+    errorCode: v.optional(v.string()),
+    errorTitle: v.optional(v.string()),
+    errorMessage: v.optional(v.string()),
+    errorDetails: v.optional(v.string()),
+    pricingCategory: v.optional(v.string()),
+    pricingModel: v.optional(v.string()),
+    pricingType: v.optional(v.string()),
+    billable: v.optional(v.boolean()),
+    conversationOriginType: v.optional(v.string()),
+    metaConversationId: v.optional(v.string()),
+    sendState: v.optional(v.string()),
+  })
+    .index("by_message", ["messageId", "at"])
+    .index("by_waMessageId", ["waMessageId"])
+    .index("by_matched", ["matched", "receivedAt"]),
+
+  // Account-level webhooks (display name, quality/limits, account updates, alerts,
+  // capabilities), template webhooks (as history) and any unhandled field.
+  accountEvents: defineTable({
+    at: v.number(), // Meta's entry.time when present, else receipt time
+    receivedAt: v.number(),
+    field: v.string(),
+    summary: v.string(), // short Arabic summary for the UI
+    severity: v.union(v.literal("info"), v.literal("warning"), v.literal("critical")),
+    handled: v.boolean(),
+    raw: v.string(), // JSON of change.value (truncated to 8 KB)
+  })
+    .index("by_receivedAt", ["receivedAt"])
+    .index("by_field", ["field", "receivedAt"]),
+});

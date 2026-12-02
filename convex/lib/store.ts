@@ -1,0 +1,106 @@
+// Small database helpers shared by many modules.
+import type { Doc, Id } from "../_generated/dataModel";
+import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { internal } from "../_generated/api";
+
+export const DEFAULT_CONFIRM_TEXT = "شكراً لتأكيد حضوركم، يسعدنا لقاؤكم يوم الجمعة 18 ديسمبر بإذن الله.";
+export const DEFAULT_DECLINE_TEXT = "نشكر لكم ردّكم الكريم، ونتمنى لكم دوام التوفيق.";
+
+/** Defaults for a missing settings row. Test mode is ON. */
+export function defaultSettings(): Omit<Doc<"settings">, "_id" | "_creationTime"> {
+  return {
+    testMode: true,
+    autoReplyEnabled: false,
+    autoReplyConfirmText: DEFAULT_CONFIRM_TEXT,
+    autoReplyDeclineText: DEFAULT_DECLINE_TEXT,
+    mirrorEnabled: false,
+    mirrorDirty: false,
+  };
+}
+
+export async function readSettings(ctx: QueryCtx): Promise<Doc<"settings"> | null> {
+  return await ctx.db.query("settings").first();
+}
+
+/** Get the settings row, creating it (test mode ON) if missing. */
+export async function ensureSettings(ctx: MutationCtx): Promise<Doc<"settings">> {
+  const existing = await ctx.db.query("settings").first();
+  if (existing) return existing;
+  const id = await ctx.db.insert("settings", defaultSettings());
+  return (await ctx.db.get(id))!;
+}
+
+export async function audit(ctx: MutationCtx, actorEmail: string, action: string, detail: string) {
+  await ctx.db.insert("auditLog", { at: Date.now(), actorEmail, action, detail });
+}
+
+export const MIRROR_DEBOUNCE_MS = 10_000;
+
+/** Mark the sheet mirror dirty and schedule one coalesced run ~10s later (only when enabled). */
+export async function markMirrorDirty(ctx: MutationCtx) {
+  const s = await ensureSettings(ctx);
+  const now = Date.now();
+  const patch: Partial<Doc<"settings">> = {};
+  if (!s.mirrorDirty) patch.mirrorDirty = true;
+  if (s.mirrorEnabled && !(s.mirrorScheduledFor && s.mirrorScheduledFor > now)) {
+    patch.mirrorScheduledFor = now + MIRROR_DEBOUNCE_MS;
+    await ctx.scheduler.runAfter(MIRROR_DEBOUNCE_MS, internal.sheet.runMirror, {});
+  }
+  if (Object.keys(patch).length > 0) await ctx.db.patch(s._id, patch);
+}
+
+export async function guestByPhone(ctx: QueryCtx, phone: string) {
+  return await ctx.db
+    .query("guests")
+    .withIndex("by_phone", (q) => q.eq("phone", phone))
+    .unique();
+}
+
+export async function conversationByPhone(ctx: QueryCtx, phone: string) {
+  return await ctx.db
+    .query("conversations")
+    .withIndex("by_phone", (q) => q.eq("phone", phone))
+    .unique();
+}
+
+/** Find or create the conversation for a number (one per number). */
+export async function ensureConversation(
+  ctx: MutationCtx,
+  phone: string,
+  init: { guestId?: Id<"guests">; profileName?: string; at: number; preview: string },
+): Promise<Doc<"conversations">> {
+  const existing = await conversationByPhone(ctx, phone);
+  if (existing) return existing;
+  const guestId = init.guestId ?? (await guestByPhone(ctx, phone))?._id;
+  const id = await ctx.db.insert("conversations", {
+    phone,
+    guestId,
+    profileName: init.profileName,
+    lastMessageAt: init.at,
+    lastPreview: init.preview,
+    unreadCount: 0,
+  });
+  return (await ctx.db.get(id))!;
+}
+
+export function preview(text: string): string {
+  const t = text.replace(/\s+/g, " ").trim();
+  return t.length > 80 ? t.slice(0, 80) + "…" : t;
+}
+
+export const WINDOW_MS = 24 * 60 * 60 * 1000;
+export function windowOpen(lastInboundAt: number | undefined, now: number): boolean {
+  return lastInboundAt !== undefined && now - lastInboundAt < WINDOW_MS;
+}
+
+/** Recompute a campaign's counts from its recipients (small campaigns: a few hundred rows). */
+export async function recountCampaign(ctx: MutationCtx, campaignId: Id<"campaigns">) {
+  const rows = await ctx.db
+    .query("campaignRecipients")
+    .withIndex("by_campaign_status", (q) => q.eq("campaignId", campaignId))
+    .collect();
+  const counts = { total: rows.length, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0 };
+  for (const r of rows) counts[r.status]++;
+  await ctx.db.patch(campaignId, { counts });
+  return counts;
+}

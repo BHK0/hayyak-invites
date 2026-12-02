@@ -1,0 +1,337 @@
+// Pure parsing of WhatsApp Business Account webhooks into plain records.
+// Shapes follow https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/
+// (messages, messages/status, messages/button, messages/interactive, message_template_status_update,
+// message_template_quality_update, message_template_components_update, template_category_update,
+// phone_number_name_update, phone_number_quality_update, account_update, account_alerts,
+// business_capability_update).
+import { digitsOnly } from "./phone";
+import { RSVP_CONFIRM, RSVP_DECLINE } from "./templates";
+
+export type InboundMessage = {
+  waMessageId: string;
+  phone: string; // digits, or "bsuid:<id>" when Meta hides the number
+  profileName?: string;
+  at: number; // ms
+  kind: "text" | "button" | "interactive" | "media" | "other";
+  body: string;
+  buttonPayload?: string;
+  contextWaMessageId?: string;
+};
+
+export type StatusEvent = {
+  waMessageId: string;
+  status: string; // raw: sent, delivered, read, failed, played...
+  at: number;
+  recipient?: string;
+  errorCode?: string;
+  errorTitle?: string;
+  errorMessage?: string;
+  errorDetails?: string;
+  pricingCategory?: string;
+  pricingModel?: string;
+  pricingType?: string;
+  billable?: boolean;
+  conversationOriginType?: string;
+  metaConversationId?: string;
+};
+
+export type TemplateEvent =
+  | { type: "status"; templateId?: string; name?: string; language?: string; event: string; reason?: string; category?: string; detail?: string; at: number; raw: string }
+  | { type: "quality"; templateId?: string; name?: string; language?: string; previous?: string; next: string; at: number; raw: string }
+  | { type: "components"; templateId?: string; name?: string; language?: string; bodyText?: string; at: number; raw: string }
+  | { type: "category"; templateId?: string; name?: string; language?: string; previous?: string; next: string; correct?: string; effectiveAt?: number; at: number; raw: string };
+
+export type AccountEvent = {
+  field: string;
+  at: number;
+  summary: string;
+  severity: "info" | "warning" | "critical";
+  handled: boolean;
+  raw: string;
+};
+
+export type ParsedWebhook = {
+  messages: InboundMessage[];
+  statuses: StatusEvent[];
+  templateEvents: TemplateEvent[];
+  accountEvents: AccountEvent[];
+  ignored: number; // changes for another phone number / WABA
+};
+
+type Any = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+const MAX_RAW = 8000;
+function rawJson(value: unknown): string {
+  const s = JSON.stringify(value ?? null);
+  return s.length > MAX_RAW ? s.slice(0, MAX_RAW) + "…" : s;
+}
+
+function str(v: unknown): string | undefined {
+  if (v === null || v === undefined) return undefined;
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  return undefined;
+}
+
+/** Meta timestamps are unix seconds (string or number). */
+export function metaTime(v: unknown, fallback: number): number {
+  const n = typeof v === "string" ? Number(v) : typeof v === "number" ? v : NaN;
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return n < 1e12 ? Math.round(n * 1000) : Math.round(n);
+}
+
+const MEDIA_LABEL: Record<string, string> = {
+  image: "[صورة]",
+  video: "[فيديو]",
+  audio: "[مقطع صوتي]",
+  voice: "[رسالة صوتية]",
+  document: "[مستند]",
+  sticker: "[ملصق]",
+};
+
+function parseInbound(m: Any, contacts: Any[], now: number): InboundMessage | null {
+  const id = str(m.id);
+  if (!id) return null;
+  const fromDigits = digitsOnly(str(m.from));
+  const bsuid = str(m.from_user_id);
+  const phone = fromDigits || (bsuid ? `bsuid:${bsuid}` : "");
+  if (!phone) return null;
+  const contact =
+    contacts.find((c) => digitsOnly(str(c?.wa_id)) === fromDigits && fromDigits) ??
+    contacts.find((c) => bsuid && str(c?.user_id) === bsuid) ??
+    contacts[0];
+  const base = {
+    waMessageId: id,
+    phone,
+    profileName: str(contact?.profile?.name),
+    at: metaTime(m.timestamp, now),
+    contextWaMessageId: str(m.context?.id),
+  };
+  const type = str(m.type) ?? "unknown";
+  switch (type) {
+    case "text":
+      return { ...base, kind: "text", body: str(m.text?.body) ?? "" };
+    case "button":
+      return {
+        ...base,
+        kind: "button",
+        body: str(m.button?.text) ?? str(m.button?.payload) ?? "",
+        buttonPayload: str(m.button?.payload),
+      };
+    case "interactive": {
+      const it = m.interactive ?? {};
+      const reply = it.button_reply ?? it.list_reply;
+      if (reply) {
+        return { ...base, kind: "interactive", body: str(reply.title) ?? "", buttonPayload: str(reply.id) };
+      }
+      if (it.nfm_reply) return { ...base, kind: "interactive", body: "[رد على نموذج]" };
+      return { ...base, kind: "interactive", body: "[رد تفاعلي]" };
+    }
+    case "image":
+    case "video":
+    case "audio":
+    case "voice":
+    case "document":
+    case "sticker": {
+      const caption = str(m[type]?.caption);
+      const label = MEDIA_LABEL[type];
+      return { ...base, kind: "media", body: caption ? `${label} ${caption}` : label };
+    }
+    case "location":
+      return { ...base, kind: "other", body: "[موقع]" };
+    case "contacts":
+      return { ...base, kind: "other", body: "[جهة اتصال]" };
+    case "reaction":
+      return { ...base, kind: "other", body: `[تفاعل ${str(m.reaction?.emoji) ?? ""}]`.replace(" ]", "]") };
+    default:
+      return { ...base, kind: "other", body: "[رسالة غير مدعومة]" };
+  }
+}
+
+function parseStatus(s: Any, now: number): StatusEvent | null {
+  const id = str(s.id);
+  const status = str(s.status);
+  if (!id || !status) return null;
+  const err = Array.isArray(s.errors) ? s.errors[0] : undefined;
+  return {
+    waMessageId: id,
+    status: status.toLowerCase(),
+    at: metaTime(s.timestamp, now),
+    recipient: str(s.recipient_id),
+    errorCode: str(err?.code),
+    errorTitle: str(err?.title),
+    errorMessage: str(err?.message),
+    errorDetails: str(err?.error_data?.details),
+    pricingCategory: str(s.pricing?.category),
+    pricingModel: str(s.pricing?.pricing_model),
+    pricingType: str(s.pricing?.type),
+    billable: typeof s.pricing?.billable === "boolean" ? s.pricing.billable : undefined,
+    conversationOriginType: str(s.conversation?.origin?.type),
+    metaConversationId: str(s.conversation?.id),
+  };
+}
+
+function templateRef(v: Any) {
+  return {
+    templateId: str(v.message_template_id),
+    name: str(v.message_template_name),
+    language: str(v.message_template_language),
+  };
+}
+
+const DECISION_AR: Record<string, string> = {
+  APPROVED: "تمت الموافقة على اسم العرض",
+  REJECTED: "رُفض اسم العرض",
+  DEFERRED: "تأجّل قرار اسم العرض",
+  PENDING: "اسم العرض قيد المراجعة",
+};
+
+function accountSummary(field: string, v: Any): { summary: string; severity: AccountEvent["severity"]; handled: boolean } {
+  switch (field) {
+    case "phone_number_name_update": {
+      const decision = str(v.decision) ?? "?";
+      const reason = str(v.rejection_reason);
+      const name = str(v.requested_verified_name);
+      const text = `${DECISION_AR[decision] ?? `اسم العرض: ${decision}`}${name ? ` (${name})` : ""}${reason && reason !== "NONE" ? ` — السبب: ${reason}` : ""}`;
+      return { summary: text, severity: decision === "REJECTED" ? "critical" : decision === "APPROVED" ? "info" : "warning", handled: true };
+    }
+    case "phone_number_quality_update": {
+      const event = str(v.event) ?? "?";
+      const limit = str(v.max_daily_conversations_per_business) ?? str(v.current_limit);
+      const bad = /DOWNGRADE|FLAG/i.test(event);
+      return { summary: `جودة الرقم/الحدود: ${event}${limit ? ` — الحد اليومي: ${limit}` : ""}`, severity: bad ? "warning" : "info", handled: true };
+    }
+    case "account_update": {
+      const event = str(v.event) ?? "?";
+      const critical = /RESTRICTION|VIOLATION|DISABLED|DELETED|BAN/i.test(event);
+      return { summary: `تحديث الحساب: ${event}`, severity: critical ? "critical" : "info", handled: true };
+    }
+    case "account_alerts": {
+      const a = v.alert_info ?? {};
+      const sev = (str(a.alert_severity) ?? "").toUpperCase();
+      const desc = str(a.alert_description) ?? str(a.alert_type) ?? "تنبيه";
+      return {
+        summary: `تنبيه الحساب (${str(a.alert_status) ?? "?"}): ${desc}`,
+        severity: sev === "CRITICAL" ? "critical" : sev === "WARNING" ? "warning" : "info",
+        handled: true,
+      };
+    }
+    case "business_capability_update": {
+      const lim = str(v.max_daily_conversations_per_business) ?? str(v.max_daily_conversation_per_phone);
+      return { summary: `تحديث قدرات الحساب${lim ? ` — الحد اليومي: ${lim}` : ""}`, severity: "info", handled: true };
+    }
+    default:
+      return { summary: `حدث غير معالج: ${field}`, severity: "info", handled: false };
+  }
+}
+
+const TEMPLATE_FIELDS = new Set([
+  "message_template_status_update",
+  "message_template_quality_update",
+  "message_template_components_update",
+  "template_category_update",
+]);
+
+export function parseWebhook(
+  body: unknown,
+  ours: { phoneNumberId: string | undefined; wabaId: string | undefined },
+  now: number = Date.now(),
+): ParsedWebhook {
+  const out: ParsedWebhook = { messages: [], statuses: [], templateEvents: [], accountEvents: [], ignored: 0 };
+  const root = (body ?? {}) as Any;
+  const entries: Any[] = Array.isArray(root.entry) ? root.entry : [];
+  for (const entry of entries) {
+    const changes: Any[] = Array.isArray(entry?.changes) ? entry.changes : [];
+    const entryAt = metaTime(entry?.time, now);
+    for (const change of changes) {
+      const field = str(change?.field) ?? "unknown";
+      const value: Any = change?.value ?? {};
+      const phoneId = str(value?.metadata?.phone_number_id);
+      if (phoneId !== undefined) {
+        // Shared Meta app: only our phone number.
+        if (!ours.phoneNumberId || phoneId !== ours.phoneNumberId) {
+          out.ignored++;
+          continue;
+        }
+      } else if (!ours.wabaId || str(entry?.id) !== ours.wabaId) {
+        out.ignored++;
+        continue;
+      }
+
+      if (field === "messages") {
+        const contacts: Any[] = Array.isArray(value.contacts) ? value.contacts : [];
+        for (const m of Array.isArray(value.messages) ? value.messages : []) {
+          const p = parseInbound(m, contacts, now);
+          if (p) out.messages.push(p);
+        }
+        for (const s of Array.isArray(value.statuses) ? value.statuses : []) {
+          const p = parseStatus(s, now);
+          if (p) out.statuses.push(p);
+        }
+        continue;
+      }
+
+      if (TEMPLATE_FIELDS.has(field)) {
+        const ref = templateRef(value);
+        const raw = rawJson(value);
+        if (field === "message_template_status_update") {
+          const detail = [str(value.other_info?.title), str(value.rejection_info?.reason), str(value.rejection_info?.recommendation)]
+            .filter(Boolean)
+            .join(" — ");
+          out.templateEvents.push({
+            type: "status",
+            ...ref,
+            event: (str(value.event) ?? "UNKNOWN").toUpperCase(),
+            reason: str(value.reason),
+            category: str(value.message_template_category),
+            detail: detail || undefined,
+            at: entryAt,
+            raw,
+          });
+        } else if (field === "message_template_quality_update") {
+          out.templateEvents.push({
+            type: "quality",
+            ...ref,
+            previous: str(value.previous_quality_score),
+            next: str(value.new_quality_score) ?? "UNKNOWN",
+            at: entryAt,
+            raw,
+          });
+        } else if (field === "message_template_components_update") {
+          out.templateEvents.push({ type: "components", ...ref, bodyText: str(value.message_template_element), at: entryAt, raw });
+        } else {
+          out.templateEvents.push({
+            type: "category",
+            ...ref,
+            previous: str(value.previous_category),
+            next: str(value.new_category) ?? "UNKNOWN",
+            correct: str(value.correct_category),
+            effectiveAt: value.category_update_timestamp !== undefined ? metaTime(value.category_update_timestamp, now) : undefined,
+            at: entryAt,
+            raw,
+          });
+        }
+        continue;
+      }
+
+      const s = accountSummary(field, value);
+      out.accountEvents.push({ field, at: entryAt, raw: rawJson(value), ...s });
+    }
+  }
+  return out;
+}
+
+/** Which RSVP a button press means, or null. Payload first; label text as a fallback. */
+export function rsvpFromButton(
+  payload: string | undefined,
+  text: string | undefined,
+  knownButtons: { text: string; action: "confirm" | "decline" | "none" }[] = [],
+): "confirmed" | "declined" | null {
+  if (payload === RSVP_CONFIRM) return "confirmed";
+  if (payload === RSVP_DECLINE) return "declined";
+  const label = (text ?? payload ?? "").trim();
+  if (!label) return null;
+  const match = knownButtons.find((b) => b.text.trim() === label && b.action !== "none");
+  if (!match) return null;
+  return match.action === "confirm" ? "confirmed" : "declined";
+}

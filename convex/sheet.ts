@@ -1,0 +1,353 @@
+// Google Sheet import and mirror. Columns A, F and I hold array formulas and are
+// never written or cleared: every write targets B:E, G:H or J:K only.
+import { v } from "convex/values";
+import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
+import type { ActionCtx } from "./_generated/server";
+import { requireAdmin, requireUser } from "./lib/access";
+import { userError } from "./lib/errors";
+import { a1, appendRows, clearRanges, readValues, sheetsConfigured, tabProperties, writeValuesRaw } from "./lib/google";
+import { blocks, buildMirrorRows, categoriesAreBlocks, diffCells, FIRST_DATA_ROW, lastUsedRow, SHEET_TAB, type MirrorRow } from "./lib/mirror";
+import { parseImportRows } from "./lib/sheetImport";
+import { audit, defaultSettings, ensureSettings, markMirrorDirty, readSettings } from "./lib/store";
+
+function sheetId(): string {
+  const id = process.env.SHEET_ID;
+  if (!id) throw userError("معرّف الجدول غير مضبوط في الخادم");
+  return id;
+}
+
+export const status = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireUser(ctx);
+    const s = (await readSettings(ctx)) ?? defaultSettings();
+    const guests = await ctx.db
+      .query("guests")
+      .withIndex("by_isTest", (q) => q.eq("isTest", false))
+      .collect();
+    return {
+      configured: sheetsConfigured(),
+      mirrorEnabled: s.mirrorEnabled,
+      mirrorDirty: s.mirrorDirty,
+      mirrorScheduledFor: s.mirrorScheduledFor,
+      lastMirrorAt: s.lastMirrorAt,
+      lastMirrorError: s.lastMirrorError,
+      lastMirrorChangedCells: s.lastMirrorChangedCells,
+      importedAt: s.importedAt,
+      guestCount: guests.length,
+    };
+  },
+});
+
+export const setMirrorEnabled = mutation({
+  args: { on: v.boolean() },
+  handler: async (ctx, { on }) => {
+    const me = await requireAdmin(ctx);
+    const s = await ensureSettings(ctx);
+    await ctx.db.patch(s._id, { mirrorEnabled: on, mirrorScheduledFor: on ? s.mirrorScheduledFor : undefined });
+    await audit(ctx, me.email, on ? "mirror.on" : "mirror.off", on ? "تفعيل مزامنة الجدول" : "إيقاف مزامنة الجدول");
+    if (on) await markMirrorDirty(ctx);
+    return null;
+  },
+});
+
+// ---------------- mirror ----------------
+
+/** Snapshot the guests for a mirror run. A real run also clears the dirty flag first, so edits made during the run re-mark it. */
+export const beginMirror = internalMutation({
+  args: { dryRun: v.boolean() },
+  handler: async (ctx, { dryRun }) => {
+    const s = await ensureSettings(ctx);
+    if (!dryRun) await ctx.db.patch(s._id, { mirrorDirty: false, mirrorScheduledFor: undefined });
+    const guests = await ctx.db
+      .query("guests")
+      .withIndex("by_isTest", (q) => q.eq("isTest", false))
+      .collect();
+    return {
+      enabled: s.mirrorEnabled,
+      guests: guests.map((g) => ({
+        name: g.name,
+        phone: g.phone,
+        category: g.category,
+        greetingName: g.greetingName,
+        notes: g.notes,
+        rsvp: g.rsvp,
+        invitationSentAt: g.invitationSentAt,
+        order: g.order,
+        isTest: g.isTest,
+      })),
+    };
+  },
+});
+
+export const finishMirror = internalMutation({
+  args: { error: v.optional(v.string()), changedCells: v.optional(v.number()) },
+  handler: async (ctx, { error, changedCells }) => {
+    const s = await ensureSettings(ctx);
+    if (error) {
+      await ctx.db.patch(s._id, { lastMirrorError: error, mirrorDirty: true });
+    } else {
+      await ctx.db.patch(s._id, { lastMirrorAt: Date.now(), lastMirrorError: undefined, lastMirrorChangedCells: changedCells });
+    }
+  },
+});
+
+type MirrorOutcome = { changedCells: number; rows: number; written: boolean };
+
+async function mirrorCore(ctx: ActionCtx, opts: { dryRun: boolean; requireEnabled: boolean }): Promise<MirrorOutcome & { skipped?: string }> {
+  const snap = await ctx.runMutation(internal.sheet.beginMirror, { dryRun: opts.dryRun });
+  if (opts.requireEnabled && !snap.enabled) return { changedCells: 0, rows: 0, written: false, skipped: "disabled" };
+  const id = sheetId();
+  const desired: MirrorRow[] = buildMirrorRows(snap.guests);
+  const current = await readValues(id, a1(SHEET_TAB, `B${FIRST_DATA_ROW}:K`));
+  const changedCells = diffCells(current, desired);
+  if (opts.dryRun || changedCells === 0) {
+    return { changedCells, rows: desired.length, written: false };
+  }
+  const n = desired.length;
+  const lastNeededRow = FIRST_DATA_ROW + Math.max(n, 1) - 1;
+  const props = await tabProperties(id, SHEET_TAB);
+  if (props.rowCount < lastNeededRow) await appendRows(id, props.sheetId, lastNeededRow - props.rowCount);
+  if (n > 0) {
+    const b = blocks(desired);
+    const end = FIRST_DATA_ROW + n - 1;
+    await writeValuesRaw(id, [
+      { range: a1(SHEET_TAB, `B${FIRST_DATA_ROW}:E${end}`), values: b.BE },
+      { range: a1(SHEET_TAB, `G${FIRST_DATA_ROW}:H${end}`), values: b.GH },
+      { range: a1(SHEET_TAB, `J${FIRST_DATA_ROW}:K${end}`), values: b.JK },
+    ]);
+  }
+  // Clear leftovers below, in our columns only.
+  const lastUsed = lastUsedRow(current); // 0-based within data
+  if (lastUsed >= n) {
+    const from = FIRST_DATA_ROW + n;
+    const to = FIRST_DATA_ROW + lastUsed;
+    await clearRanges(id, [a1(SHEET_TAB, `B${from}:E${to}`), a1(SHEET_TAB, `G${from}:H${to}`), a1(SHEET_TAB, `J${from}:K${to}`)]);
+  }
+  return { changedCells, rows: n, written: true };
+}
+
+function errText(e: unknown): string {
+  return (e instanceof Error ? e.message : "خطأ غير معروف").slice(0, 300);
+}
+
+/** Scheduled (debounced) run. Only when the mirror is enabled. */
+export const runMirror = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    try {
+      const r = await mirrorCore(ctx, { dryRun: false, requireEnabled: true });
+      if (!r.skipped) await ctx.runMutation(internal.sheet.finishMirror, { changedCells: r.changedCells });
+      return r;
+    } catch (e) {
+      await ctx.runMutation(internal.sheet.finishMirror, { error: errText(e) });
+      return { error: errText(e) };
+    }
+  },
+});
+
+export const syncNow = action({
+  args: {},
+  handler: async (ctx): Promise<MirrorOutcome> => {
+    await requireAdmin(ctx);
+    const st = await ctx.runQuery(internal.sheet.mirrorEnabledInternal, {});
+    if (!st) throw userError("فعّل مزامنة الجدول أولاً");
+    try {
+      const r = await mirrorCore(ctx, { dryRun: false, requireEnabled: true });
+      await ctx.runMutation(internal.sheet.finishMirror, { changedCells: r.changedCells });
+      return { changedCells: r.changedCells, rows: r.rows, written: r.written };
+    } catch (e) {
+      await ctx.runMutation(internal.sheet.finishMirror, { error: errText(e) });
+      throw userError(`تعذّرت مزامنة الجدول: ${errText(e)}`);
+    }
+  },
+});
+
+export const dryRun = action({
+  args: {},
+  handler: async (ctx): Promise<MirrorOutcome> => {
+    await requireAdmin(ctx);
+    try {
+      const r = await mirrorCore(ctx, { dryRun: true, requireEnabled: false });
+      return { changedCells: r.changedCells, rows: r.rows, written: false };
+    } catch (e) {
+      throw userError(`تعذّرت قراءة الجدول: ${errText(e)}`);
+    }
+  },
+});
+
+export const mirrorEnabledInternal = internalQuery({
+  args: {},
+  handler: async (ctx) => (await readSettings(ctx))?.mirrorEnabled ?? false,
+});
+
+/**
+ * Dev/lead check, read-only: reads the sheet and compares it with the database
+ * (cells, category blocks, phone text, formulas in A2/F2/I2). Run: npx convex run sheet:verifyMirror
+ */
+export const verifyMirror = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    const snap = await ctx.runMutation(internal.sheet.beginMirror, { dryRun: true });
+    const id = sheetId();
+    const desired = buildMirrorRows(snap.guests);
+    const current = await readValues(id, a1(SHEET_TAB, `B${FIRST_DATA_ROW}:K`));
+    const formulas = await readValues(id, a1(SHEET_TAB, "A2:K2"), "FORMULA");
+    const row2 = formulas[0] ?? [];
+    const isFormula = (x: unknown) => typeof x === "string" && x.startsWith("=");
+    const categories = current.slice(0, desired.length).map((r) => String(r[6] ?? ""));
+    const gIsText = current.slice(0, desired.length).every((r) => typeof r[5] === "string" && /^05\d{8}$/.test(String(r[5])));
+    const booleansAreReal = current.slice(0, desired.length).every((r) => [r[1], r[2], r[3]].every((x) => typeof x === "boolean"));
+    const computed = await readValues(id, a1(SHEET_TAB, `A${FIRST_DATA_ROW}:I${FIRST_DATA_ROW + Math.max(desired.length, 1) - 1}`), "FORMATTED_VALUE");
+    const formulaColumnsFilled =
+      desired.length === 0 || computed.slice(0, desired.length).every((r) => String(r[0] ?? "") !== "" && String(r[5] ?? "") !== "" && String(r[8] ?? "") !== "");
+    const props = await tabProperties(id, SHEET_TAB);
+    return {
+      desiredRows: desired.length,
+      sheetRowsWithData: lastUsedRow(current) + 1,
+      differingCells: diffCells(current, desired),
+      categoriesAreBlocks: categoriesAreBlocks(categories),
+      phonesAreText05: gIsText,
+      booleansAreReal,
+      formulaColumnsFilled,
+      gridRowCount: props.rowCount,
+      formulaA2: isFormula(row2[0]),
+      formulaF2: isFormula(row2[5]),
+      formulaI2: isFormula(row2[8]),
+    };
+  },
+});
+
+/** Dev/lead helper: run a real mirror now even when the switch is off (writes only B:E, G:H, J:K). */
+export const mirrorOnceInternal = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    const r = await mirrorCore(ctx, { dryRun: false, requireEnabled: false });
+    await ctx.runMutation(internal.sheet.finishMirror, { changedCells: r.changedCells });
+    return r;
+  },
+});
+
+// ---------------- import ----------------
+
+export const applyImport = internalMutation({
+  args: {
+    replace: v.boolean(),
+    actorEmail: v.string(),
+    guests: v.array(
+      v.object({
+        row: v.number(),
+        name: v.string(),
+        phone: v.string(),
+        category: v.string(),
+        greetingName: v.optional(v.string()),
+        notes: v.optional(v.string()),
+        invitationSent: v.boolean(),
+        rsvp: v.union(v.literal("none"), v.literal("confirmed"), v.literal("declined")),
+        order: v.number(),
+      }),
+    ),
+  },
+  handler: async (ctx, { replace, actorEmail, guests }) => {
+    const existing = await ctx.db
+      .query("guests")
+      .withIndex("by_isTest", (q) => q.eq("isTest", false))
+      .collect();
+    if (existing.length > 0 && !replace) {
+      throw userError(`يوجد ${existing.length} ضيفاً في التطبيق؛ اختر الاستبدال للاستيراد من جديد`);
+    }
+    for (const g of existing) await ctx.db.delete(g._id);
+    const testPhones = new Set(
+      (await ctx.db.query("guests").withIndex("by_isTest", (q) => q.eq("isTest", true)).collect()).map((g) => g.phone),
+    );
+    const now = Date.now();
+    let created = 0;
+    const skippedRows: number[] = [];
+    for (const g of guests) {
+      if (testPhones.has(g.phone)) {
+        skippedRows.push(g.row);
+        continue;
+      }
+      const id = await ctx.db.insert("guests", {
+        name: g.name,
+        phone: g.phone,
+        category: g.category,
+        greetingName: g.greetingName,
+        notes: g.notes,
+        rsvp: g.rsvp,
+        rsvpAt: g.rsvp !== "none" ? now : undefined,
+        rsvpSource: g.rsvp !== "none" ? "import" : undefined,
+        invitationSentAt: g.invitationSent ? now : undefined,
+        order: g.order,
+        isTest: false,
+        source: "import",
+        createdAt: now,
+        updatedAt: now,
+      });
+      const conv = await ctx.db
+        .query("conversations")
+        .withIndex("by_phone", (q) => q.eq("phone", g.phone))
+        .unique();
+      if (conv) await ctx.db.patch(conv._id, { guestId: id });
+      created++;
+    }
+    const s = await ensureSettings(ctx);
+    await ctx.db.patch(s._id, { importedAt: now });
+    await audit(ctx, actorEmail, "sheet.import", `${created} ضيف${replace ? " (استبدال)" : ""}، تخطّي ${skippedRows.length}`);
+    return { created, replaced: existing.length, skippedRows };
+  },
+});
+
+type ImportResult = {
+  created: number;
+  replaced: number;
+  skippedRows: number[];
+  skipped: { row: number; reason: string }[];
+};
+
+async function importCore(ctx: ActionCtx, replace: boolean, actorEmail: string): Promise<ImportResult> {
+  const rows = await readValues(sheetId(), a1(SHEET_TAB, `B${FIRST_DATA_ROW}:K`));
+  const parsed = parseImportRows(rows);
+  const r = await ctx.runMutation(internal.sheet.applyImport, { replace, actorEmail, guests: parsed.guests });
+  const skipped = [...parsed.skipped, ...r.skippedRows.map((row: number) => ({ row, reason: "testNumber" }))].sort((a, b) => a.row - b.row);
+  return { created: r.created, replaced: r.replaced, skippedRows: skipped.map((s) => s.row), skipped };
+}
+
+export const importGuests = action({
+  args: { replace: v.boolean() },
+  handler: async (ctx, { replace }): Promise<ImportResult> => {
+    const me = await requireAdmin(ctx);
+    try {
+      return await importCore(ctx, replace, me.email);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "";
+      // ConvexError from applyImport keeps its Arabic text.
+      if ((e as { data?: unknown }).data) throw e;
+      throw userError(`تعذّر الاستيراد من الجدول: ${msg.slice(0, 200)}`);
+    }
+  },
+});
+
+/** Same import, runnable by the lead: npx convex run sheet:importGuestsInternal '{"replace":false}' */
+export const importGuestsInternal = internalAction({
+  args: { replace: v.boolean() },
+  handler: async (ctx, { replace }): Promise<ImportResult> => importCore(ctx, replace, "cli"),
+});
+
+export const dirtyAndEnabled = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const s = await readSettings(ctx);
+    return !!s && s.mirrorEnabled && s.mirrorDirty && !(s.mirrorScheduledFor && s.mirrorScheduledFor > Date.now());
+  },
+});
+
+export const mirrorIfDirty = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    if (!(await ctx.runQuery(internal.sheet.dirtyAndEnabled, {}))) return null;
+    await ctx.runAction(internal.sheet.runMirror, {});
+    return null;
+  },
+});

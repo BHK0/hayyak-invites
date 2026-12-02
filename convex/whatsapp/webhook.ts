@@ -1,0 +1,284 @@
+// Applies a verified webhook payload. Called by convex/http.ts only after the
+// X-Hub-Signature-256 check passed.
+import { v } from "convex/values";
+import { internalMutation } from "../_generated/server";
+import { internal } from "../_generated/api";
+import type { Doc, Id } from "../_generated/dataModel";
+import type { MutationCtx } from "../_generated/server";
+import { parseWebhook, rsvpFromButton, type InboundMessage, type StatusEvent, type TemplateEvent } from "../lib/webhookParse";
+import { nextStatus, normalizeWebhookStatus } from "../lib/status";
+import { mapMetaTemplateStatus } from "../lib/templates";
+import { audit, ensureSettings, markMirrorDirty, preview, recountCampaign } from "../lib/store";
+
+export const ingest = internalMutation({
+  args: { body: v.string() },
+  handler: async (ctx, { body }) => {
+    let json: unknown;
+    try {
+      json = JSON.parse(body);
+    } catch {
+      return { ok: false, reason: "bad json" };
+    }
+    return await applyWebhook(ctx, json);
+  },
+});
+
+/** Shared by ingest (signed HTTP) and the dev simulator. */
+export async function applyWebhook(ctx: MutationCtx, json: unknown) {
+  const parsed = parseWebhook(json, {
+    phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID,
+    wabaId: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID,
+  });
+  for (const m of parsed.messages) await handleInbound(ctx, m);
+  const touchedCampaigns = new Set<Id<"campaigns">>();
+  for (const s of parsed.statuses) await handleStatus(ctx, s, touchedCampaigns);
+  for (const c of touchedCampaigns) await recountCampaign(ctx, c);
+  for (const t of parsed.templateEvents) await handleTemplateEvent(ctx, t);
+  const now = Date.now();
+  for (const e of parsed.accountEvents) {
+    await ctx.db.insert("accountEvents", { ...e, receivedAt: now });
+  }
+  return {
+    ok: true,
+    messages: parsed.messages.length,
+    statuses: parsed.statuses.length,
+    templateEvents: parsed.templateEvents.length,
+    accountEvents: parsed.accountEvents.length,
+    ignored: parsed.ignored,
+  };
+}
+
+async function handleInbound(ctx: MutationCtx, m: InboundMessage) {
+  const dup = await ctx.db
+    .query("messages")
+    .withIndex("by_waMessageId", (q) => q.eq("waMessageId", m.waMessageId))
+    .first();
+  if (dup) return;
+
+  const guest = await ctx.db
+    .query("guests")
+    .withIndex("by_phone", (q) => q.eq("phone", m.phone))
+    .unique();
+  let conv = await ctx.db
+    .query("conversations")
+    .withIndex("by_phone", (q) => q.eq("phone", m.phone))
+    .unique();
+  if (!conv) {
+    const id = await ctx.db.insert("conversations", {
+      phone: m.phone,
+      guestId: guest?._id,
+      profileName: m.profileName,
+      lastInboundAt: m.at,
+      lastMessageAt: m.at,
+      lastPreview: preview(m.body),
+      unreadCount: 1,
+    });
+    conv = (await ctx.db.get(id))!;
+  } else {
+    await ctx.db.patch(conv._id, {
+      guestId: conv.guestId ?? guest?._id,
+      profileName: m.profileName ?? conv.profileName,
+      lastInboundAt: Math.max(conv.lastInboundAt ?? 0, m.at),
+      lastMessageAt: Math.max(conv.lastMessageAt, m.at),
+      lastPreview: m.at >= conv.lastMessageAt ? preview(m.body) : conv.lastPreview,
+      unreadCount: conv.unreadCount + 1,
+    });
+  }
+
+  await ctx.db.insert("messages", {
+    conversationId: conv._id,
+    phone: m.phone,
+    direction: "in",
+    kind: m.kind,
+    body: m.body,
+    buttonPayload: m.buttonPayload,
+    waMessageId: m.waMessageId,
+    status: "received",
+    createdAt: m.at,
+    statusAt: m.at,
+  });
+
+  if ((m.kind === "button" || m.kind === "interactive") && guest) {
+    await handleRsvpPress(ctx, guest, m);
+  }
+}
+
+async function handleRsvpPress(ctx: MutationCtx, guest: Doc<"guests">, m: InboundMessage) {
+  // Fallback match on label text: buttons of the template the guest replied to, else all templates.
+  let known: { text: string; action: "confirm" | "decline" | "none" }[] = [];
+  if (m.contextWaMessageId) {
+    const original = await ctx.db
+      .query("messages")
+      .withIndex("by_waMessageId", (q) => q.eq("waMessageId", m.contextWaMessageId))
+      .first();
+    if (original?.templateId) known = (await ctx.db.get(original.templateId))?.buttons ?? [];
+  }
+  if (known.length === 0) known = (await ctx.db.query("templates").collect()).flatMap((t) => t.buttons);
+  const rsvp = rsvpFromButton(m.buttonPayload, m.body, known);
+  if (!rsvp) return;
+
+  // Latest answer wins (ignore a press older than the stored answer).
+  if (guest.rsvpAt !== undefined && guest.rsvpAt > m.at) return;
+  const changed = guest.rsvp !== rsvp;
+  await ctx.db.patch(guest._id, { rsvp, rsvpAt: m.at, rsvpSource: "button", updatedAt: Date.now() });
+  if (!guest.isTest && changed) await markMirrorDirty(ctx);
+
+  // Auto-reply only when the answer changed (a second press of the same button gets no second thank-you).
+  const settings = await ensureSettings(ctx);
+  if (settings.autoReplyEnabled && changed) {
+    const text = rsvp === "confirmed" ? settings.autoReplyConfirmText : settings.autoReplyDeclineText;
+    if (text.trim()) {
+      await ctx.scheduler.runAfter(0, internal.whatsapp.send.send, {
+        to: guest.phone,
+        content: { type: "text", text },
+        sentByEmail: "auto-reply",
+      });
+    }
+  }
+}
+
+async function handleStatus(ctx: MutationCtx, s: StatusEvent, touched: Set<Id<"campaigns">>) {
+  const now = Date.now();
+  const msg = await ctx.db
+    .query("messages")
+    .withIndex("by_waMessageId", (q) => q.eq("waMessageId", s.waMessageId))
+    .first();
+  const { recipient: _recipient, ...eventFields } = s;
+  await ctx.db.insert("messageEvents", {
+    ...eventFields,
+    messageId: msg?._id,
+    source: "webhook",
+    receivedAt: now,
+    matched: !!msg,
+  });
+  const incoming = normalizeWebhookStatus(s.status);
+  if (!incoming) return;
+
+  if (msg) {
+    const ns = nextStatus(msg.status, incoming);
+    const patch: Partial<Doc<"messages">> = {};
+    if (ns) {
+      patch.status = ns;
+      patch.statusAt = s.at;
+    }
+    if (incoming === "failed" && ns) {
+      patch.errorCode = s.errorCode;
+      patch.errorMessage = s.errorDetails ?? s.errorMessage ?? s.errorTitle;
+    }
+    if (s.pricingCategory) patch.pricingCategory = s.pricingCategory;
+    if (s.billable !== undefined) patch.billable = s.billable;
+    if (Object.keys(patch).length) await ctx.db.patch(msg._id, patch);
+  }
+
+  const rec = await ctx.db
+    .query("campaignRecipients")
+    .withIndex("by_waMessageId", (q) => q.eq("waMessageId", s.waMessageId))
+    .first();
+  if (rec) {
+    const rs = nextStatus(rec.status, incoming);
+    if (rs) {
+      const patch: Partial<Doc<"campaignRecipients">> = { status: rs, updatedAt: now };
+      if (rs === "delivered") patch.deliveredAt = s.at;
+      if (rs === "read") patch.readAt = s.at;
+      if (rs === "failed") {
+        patch.failedAt = s.at;
+        patch.errorCode = s.errorCode;
+        patch.errorMessage = s.errorDetails ?? s.errorMessage ?? s.errorTitle;
+      }
+      await ctx.db.patch(rec._id, patch);
+      touched.add(rec.campaignId);
+    }
+  }
+}
+
+async function findTemplate(ctx: MutationCtx, e: TemplateEvent) {
+  if (e.templateId) {
+    const all = await ctx.db.query("templates").collect();
+    const byId = all.find((t) => t.metaTemplateId === e.templateId);
+    if (byId) return byId;
+  }
+  if (e.name) {
+    // A local draft that was never submitted from here is not touched by name.
+    const rows = (
+      await ctx.db
+        .query("templates")
+        .withIndex("by_name", (q) => q.eq("name", e.name!))
+        .collect()
+    ).filter((t) => !(t.status === "draft" && !t.metaTemplateId));
+    return rows.find((t) => !e.language || t.language === e.language) ?? null;
+  }
+  return null;
+}
+
+const SEVERITY_FOR_EVENT: Record<string, "info" | "warning" | "critical"> = {
+  REJECTED: "warning",
+  PAUSED: "warning",
+  FLAGGED: "warning",
+  DISABLED: "critical",
+  DELETED: "critical",
+  PENDING_DELETION: "critical",
+  LIMIT_EXCEEDED: "warning",
+};
+
+async function handleTemplateEvent(ctx: MutationCtx, e: TemplateEvent) {
+  const now = Date.now();
+  const t = await findTemplate(ctx, e);
+  const label = e.name ?? e.templateId ?? "?";
+  let summary = "";
+  let severity: "info" | "warning" | "critical" = "info";
+
+  if (e.type === "status") {
+    summary = `قالب ${label}: ${e.event}${e.reason && e.reason !== "NONE" ? ` — ${e.reason}` : ""}${e.detail ? ` (${e.detail})` : ""}`;
+    severity = SEVERITY_FOR_EVENT[e.event] ?? "info";
+    if (t) {
+      const status = mapMetaTemplateStatus(e.event, t.status);
+      await ctx.db.patch(t._id, {
+        status,
+        metaStatusRaw: e.event,
+        metaTemplateId: t.metaTemplateId ?? e.templateId,
+        rejectedReason: e.event === "REJECTED" ? [e.reason, e.detail].filter(Boolean).join(" — ") || undefined : status === "APPROVED" ? undefined : t.rejectedReason,
+        lastSyncedAt: now,
+        updatedAt: now,
+      });
+    }
+  } else if (e.type === "quality") {
+    summary = `جودة القالب ${label}: ${e.previous ?? "?"} ← ${e.next}`;
+    severity = e.next === "RED" ? "warning" : "info";
+    if (t) await ctx.db.patch(t._id, { qualityScore: e.next, qualityUpdatedAt: e.at, updatedAt: now });
+  } else if (e.type === "components") {
+    summary = `تعديل مكوّنات القالب ${label}`;
+    if (t) await ctx.db.patch(t._id, { metaBodyText: e.bodyText, updatedAt: now });
+  } else {
+    const impending = e.correct !== undefined || (e.previous === undefined && e.effectiveAt !== undefined);
+    summary = impending
+      ? `سيتغيّر تصنيف القالب ${label} إلى ${e.correct ?? e.next} (يغيّر السعر)`
+      : `تغيّر تصنيف القالب ${label}: ${e.previous ?? "?"} ← ${e.next} (يغيّر السعر)`;
+    severity = "warning";
+    if (t) {
+      const patch: Partial<Doc<"templates">> = {
+        categoryChange: {
+          kind: impending ? "impending" : "completed",
+          previousCategory: e.previous,
+          newCategory: impending ? (e.correct ?? e.next) : e.next,
+          correctCategory: e.correct,
+          effectiveAt: e.effectiveAt,
+          at: e.at,
+        },
+        updatedAt: now,
+      };
+      if (!impending && (e.next === "MARKETING" || e.next === "UTILITY")) patch.metaCategory = e.next;
+      await ctx.db.patch(t._id, patch);
+      await audit(ctx, "meta-webhook", "template.category", summary);
+    }
+  }
+  if (!t) summary += " (قالب غير معروف في التطبيق)";
+  const field =
+    e.type === "status"
+      ? "message_template_status_update"
+      : e.type === "quality"
+        ? "message_template_quality_update"
+        : e.type === "components"
+          ? "message_template_components_update"
+          : "template_category_update";
+  await ctx.db.insert("accountEvents", { at: e.at, receivedAt: now, field, summary, severity, handled: true, raw: e.raw });
+}

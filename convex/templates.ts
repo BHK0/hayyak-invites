@@ -1,0 +1,257 @@
+import { v } from "convex/values";
+import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
+import type { Doc } from "./_generated/dataModel";
+import { requireAdmin, requireUser } from "./lib/access";
+import { userError } from "./lib/errors";
+import { audit } from "./lib/store";
+import { buildCreatePayload, mapMetaTemplateStatus, validateTemplate } from "./lib/templates";
+import { createOrEditTemplate, GraphError, listMetaTemplates } from "./whatsapp/graph";
+import { vMetaCategory, vTemplateButton, vTemplatePurpose } from "./schema";
+
+export const list = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireUser(ctx);
+    const rows = await ctx.db.query("templates").collect();
+    return rows.sort((a, b) => b.updatedAt - a.updatedAt);
+  },
+});
+
+export const get = query({
+  args: { id: v.id("templates") },
+  handler: async (ctx, { id }) => {
+    await requireUser(ctx);
+    return await ctx.db.get(id);
+  },
+});
+
+const EDITABLE: Doc<"templates">["status"][] = ["draft", "REJECTED"];
+
+export const save = mutation({
+  args: {
+    id: v.optional(v.id("templates")),
+    name: v.string(),
+    metaCategory: vMetaCategory,
+    purpose: vTemplatePurpose,
+    bodyText: v.string(),
+    exampleName: v.string(),
+    buttons: v.array(vTemplateButton),
+  },
+  handler: async (ctx, a) => {
+    const me = await requireAdmin(ctx);
+    const t = {
+      name: a.name.trim(),
+      language: "ar",
+      metaCategory: a.metaCategory,
+      bodyText: a.bodyText.replace(/\r\n/g, "\n").trim(),
+      exampleName: a.exampleName.trim(),
+      buttons: a.buttons.map((b) => ({ text: b.text.trim(), action: b.action })),
+    };
+    const errors = validateTemplate(t);
+    if (errors.length) throw userError(errors.join("، "));
+    const sameName = await ctx.db
+      .query("templates")
+      .withIndex("by_name", (q) => q.eq("name", t.name))
+      .collect();
+    if (sameName.some((x) => x._id !== a.id)) throw userError("يوجد قالب بنفس الاسم");
+    const now = Date.now();
+    if (a.id) {
+      const existing = await ctx.db.get(a.id);
+      if (!existing) throw userError("القالب غير موجود");
+      if (!EDITABLE.includes(existing.status)) {
+        throw userError("لا يمكن تعديل قالب أُرسل إلى واتساب إلا إذا رُفض");
+      }
+      if (existing.metaTemplateId && existing.name !== t.name) {
+        throw userError("لا يمكن تغيير اسم قالب أُرسل إلى واتساب");
+      }
+      await ctx.db.patch(a.id, { ...t, purpose: a.purpose, updatedAt: now });
+      await audit(ctx, me.email, "template.save", t.name);
+      return a.id;
+    }
+    const id = await ctx.db.insert("templates", { ...t, purpose: a.purpose, status: "draft", createdAt: now, updatedAt: now });
+    await audit(ctx, me.email, "template.create", t.name);
+    return id;
+  },
+});
+
+export const remove = mutation({
+  args: { id: v.id("templates") },
+  handler: async (ctx, { id }) => {
+    const me = await requireAdmin(ctx);
+    const t = await ctx.db.get(id);
+    if (!t) throw userError("القالب غير موجود");
+    const used = (await ctx.db.query("campaigns").collect()).some((c) => c.templateId === id);
+    if (used) throw userError("القالب مستخدم في حملة، لا يمكن حذفه");
+    await ctx.db.delete(id);
+    // Only removed from the app. A template already at Meta stays there.
+    await audit(ctx, me.email, "template.remove", t.name);
+    return null;
+  },
+});
+
+export const getInternal = internalQuery({
+  args: { id: v.id("templates") },
+  handler: async (ctx, { id }) => await ctx.db.get(id),
+});
+
+export const markSubmitted = internalMutation({
+  args: {
+    id: v.id("templates"),
+    actorEmail: v.string(),
+    metaTemplateId: v.string(),
+    status: v.string(),
+    category: v.optional(v.string()),
+  },
+  handler: async (ctx, a) => {
+    const t = await ctx.db.get(a.id);
+    if (!t) return;
+    const now = Date.now();
+    const status = mapMetaTemplateStatus(a.status, "PENDING");
+    await ctx.db.patch(a.id, {
+      metaTemplateId: a.metaTemplateId,
+      status,
+      metaStatusRaw: a.status,
+      rejectedReason: undefined,
+      submittedAt: now,
+      lastSyncedAt: now,
+      updatedAt: now,
+      metaCategory: a.category === "MARKETING" || a.category === "UTILITY" ? a.category : t.metaCategory,
+    });
+    if (a.category && a.category !== t.metaCategory) {
+      await audit(ctx, "meta", "template.category", `${t.name}: صنّفه واتساب ${a.category} بدلاً من ${t.metaCategory}`);
+    }
+    await audit(ctx, a.actorEmail, "template.submit", `${t.name} → ${a.status}`);
+  },
+});
+
+/** Submit a draft (or a rejected template, as an edit) to Meta. Admin only. */
+export const submit = action({
+  args: { id: v.id("templates") },
+  handler: async (ctx, { id }): Promise<{ status: string }> => {
+    const me = await requireAdmin(ctx);
+    const t = await ctx.runQuery(internal.templates.getInternal, { id });
+    if (!t) throw userError("القالب غير موجود");
+    if (!EDITABLE.includes(t.status)) throw userError("القالب أُرسل إلى واتساب من قبل");
+    const errors = validateTemplate(t);
+    if (errors.length) throw userError(errors.join("، "));
+    let res: Record<string, unknown>;
+    try {
+      res = await createOrEditTemplate(buildCreatePayload(t), t.status === "REJECTED" ? t.metaTemplateId : undefined);
+    } catch (e) {
+      if (e instanceof GraphError) throw userError(`رفض واتساب الطلب: ${e.userMessage ?? e.message} (${e.code})`);
+      throw userError("تعذّر الاتصال بواتساب");
+    }
+    const metaId = String(res.id ?? t.metaTemplateId ?? "");
+    const status = String(res.status ?? "PENDING");
+    await ctx.runMutation(internal.templates.markSubmitted, {
+      id,
+      actorEmail: me.email,
+      metaTemplateId: metaId,
+      status,
+      category: res.category ? String(res.category) : undefined,
+    });
+    return { status };
+  },
+});
+
+export const applyMetaStatuses = internalMutation({
+  args: {
+    items: v.array(
+      v.object({
+        id: v.string(),
+        name: v.string(),
+        language: v.string(),
+        status: v.string(),
+        category: v.optional(v.string()),
+        rejectedReason: v.optional(v.string()),
+        qualityScore: v.optional(v.string()),
+      }),
+    ),
+  },
+  handler: async (ctx, { items }) => {
+    const now = Date.now();
+    let updated = 0;
+    const templates = await ctx.db.query("templates").collect();
+    for (const t of templates) {
+      if (t.status === "draft" && !t.metaTemplateId) continue; // never submitted from here
+      const m =
+        items.find((i) => t.metaTemplateId && i.id === t.metaTemplateId) ??
+        items.find((i) => i.name === t.name && i.language === t.language);
+      if (!m) continue;
+      const status = mapMetaTemplateStatus(m.status, t.status);
+      const patch: Partial<Doc<"templates">> = {
+        status,
+        metaStatusRaw: m.status,
+        metaTemplateId: t.metaTemplateId ?? m.id,
+        lastSyncedAt: now,
+        rejectedReason: status === "REJECTED" ? m.rejectedReason && m.rejectedReason !== "NONE" ? m.rejectedReason : t.rejectedReason : undefined,
+      };
+      if (m.qualityScore) patch.qualityScore = m.qualityScore;
+      if ((m.category === "MARKETING" || m.category === "UTILITY") && m.category !== t.metaCategory) {
+        patch.metaCategory = m.category;
+        patch.categoryChange = { kind: "completed", previousCategory: t.metaCategory, newCategory: m.category, at: now };
+        await audit(ctx, "meta", "template.category", `${t.name}: ${t.metaCategory} ← ${m.category}`);
+      }
+      await ctx.db.patch(t._id, patch);
+      updated++;
+    }
+    return updated;
+  },
+});
+
+/** Pull statuses from Meta (read-only GET). */
+export const refreshFromMeta = internalAction({
+  args: {},
+  handler: async (ctx): Promise<{ updated: number; atMeta: number }> => {
+    const rows = await listMetaTemplates();
+    const items = rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      language: String(r.language),
+      status: String(r.status),
+      category: r.category ? String(r.category) : undefined,
+      rejectedReason: r.rejected_reason ? String(r.rejected_reason) : undefined,
+      qualityScore: r.quality_score?.score ? String(r.quality_score.score) : undefined,
+    }));
+    const updated: number = await ctx.runMutation(internal.templates.applyMetaStatuses, { items });
+    return { updated, atMeta: items.length };
+  },
+});
+
+export const refresh = action({
+  args: {},
+  handler: async (ctx): Promise<{ updated: number; atMeta: number }> => {
+    await requireAdmin(ctx);
+    try {
+      return await ctx.runAction(internal.templates.refreshFromMeta, {});
+    } catch (e) {
+      if (e instanceof GraphError) throw userError(`تعذّر جلب حالة القوالب: ${e.userMessage ?? e.message}`);
+      throw userError("تعذّر جلب حالة القوالب من واتساب");
+    }
+  },
+});
+
+export const hasPending = internalQuery({
+  args: {},
+  handler: async (ctx) =>
+    (await ctx.db
+      .query("templates")
+      .withIndex("by_status", (q) => q.eq("status", "PENDING"))
+      .first()) !== null,
+});
+
+/** Cron fallback: refresh while any template is PENDING. */
+export const refreshPendingCron = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    const pending = await ctx.runQuery(internal.templates.hasPending, {});
+    if (!pending) return null;
+    try {
+      await ctx.runAction(internal.templates.refreshFromMeta, {});
+    } catch (e) {
+      console.warn("template refresh failed", e instanceof GraphError ? e.code : "error");
+    }
+    return null;
+  },
+});

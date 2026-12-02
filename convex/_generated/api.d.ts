@@ -8,13 +8,77 @@
  * @module
  */
 
+import type * as auth from "../auth.js";
+import type * as campaigns from "../campaigns.js";
+import type * as crons from "../crons.js";
+import type * as dashboard from "../dashboard.js";
+import type * as devWebhook from "../devWebhook.js";
+import type * as guests from "../guests.js";
+import type * as http from "../http.js";
+import type * as inbox from "../inbox.js";
+import type * as lib_access from "../lib/access.js";
+import type * as lib_audience from "../lib/audience.js";
+import type * as lib_categories from "../lib/categories.js";
+import type * as lib_errors from "../lib/errors.js";
+import type * as lib_google from "../lib/google.js";
+import type * as lib_mirror from "../lib/mirror.js";
+import type * as lib_phone from "../lib/phone.js";
+import type * as lib_sendGuard from "../lib/sendGuard.js";
+import type * as lib_sheetImport from "../lib/sheetImport.js";
+import type * as lib_signature from "../lib/signature.js";
+import type * as lib_status from "../lib/status.js";
+import type * as lib_store from "../lib/store.js";
+import type * as lib_templates from "../lib/templates.js";
+import type * as lib_webhookParse from "../lib/webhookParse.js";
+import type * as me from "../me.js";
+import type * as seed from "../seed.js";
+import type * as settings from "../settings.js";
+import type * as sheet from "../sheet.js";
+import type * as templates from "../templates.js";
+import type * as users from "../users.js";
+import type * as whatsapp_graph from "../whatsapp/graph.js";
+import type * as whatsapp_send from "../whatsapp/send.js";
+import type * as whatsapp_webhook from "../whatsapp/webhook.js";
+
 import type {
   ApiFromModules,
   FilterApi,
   FunctionReference,
 } from "convex/server";
 
-declare const fullApi: ApiFromModules<{}>;
+declare const fullApi: ApiFromModules<{
+  auth: typeof auth;
+  campaigns: typeof campaigns;
+  crons: typeof crons;
+  dashboard: typeof dashboard;
+  devWebhook: typeof devWebhook;
+  guests: typeof guests;
+  http: typeof http;
+  inbox: typeof inbox;
+  "lib/access": typeof lib_access;
+  "lib/audience": typeof lib_audience;
+  "lib/categories": typeof lib_categories;
+  "lib/errors": typeof lib_errors;
+  "lib/google": typeof lib_google;
+  "lib/mirror": typeof lib_mirror;
+  "lib/phone": typeof lib_phone;
+  "lib/sendGuard": typeof lib_sendGuard;
+  "lib/sheetImport": typeof lib_sheetImport;
+  "lib/signature": typeof lib_signature;
+  "lib/status": typeof lib_status;
+  "lib/store": typeof lib_store;
+  "lib/templates": typeof lib_templates;
+  "lib/webhookParse": typeof lib_webhookParse;
+  me: typeof me;
+  seed: typeof seed;
+  settings: typeof settings;
+  sheet: typeof sheet;
+  templates: typeof templates;
+  users: typeof users;
+  "whatsapp/graph": typeof whatsapp_graph;
+  "whatsapp/send": typeof whatsapp_send;
+  "whatsapp/webhook": typeof whatsapp_webhook;
+}>;
 
 /**
  * A utility for referencing Convex functions in your app's public API.
@@ -42,4 +106,7 @@ export declare const internal: FilterApi<
   FunctionReference<any, "internal">
 >;
 
-export declare const components: {};
+export declare const components: {
+  auth: import("@convex-dev/auth/_generated/component.js").ComponentApi<"auth">;
+  authGoogle: import("@convex-dev/auth/components/google/_generated/component.js").ComponentApi<"authGoogle">;
+};
