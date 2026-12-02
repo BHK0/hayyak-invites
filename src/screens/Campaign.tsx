@@ -6,6 +6,7 @@ import { Badge, Button, ConfirmSheet, EmptyState, ErrorNote, ListSkeleton, Panel
 import { useRun, useToast } from "../components/toast";
 import { StateIcon, StatePill } from "../components/status";
 import { MessageTimeline } from "../components/MessageTimeline";
+import { ChatBackdrop, WaBubble } from "../components/WaBubble";
 import { guestsText, messagesText } from "../lib/arabic";
 import { cx, formatDateTime, toLocalPhone } from "../lib/format";
 import { CAMPAIGN_STATUS_LABEL, CAMPAIGN_STATUS_TONE, PIPELINE, PURPOSE_LABEL, RECIPIENT_STATUS_LABEL, STATUS_BG } from "../lib/labels";
@@ -14,9 +15,6 @@ import type { Campaign, Recipient, RecipientStatus } from "../lib/types";
 import { audienceText } from "./Send";
 
 export const RESEND_PHRASE = "إعادة الإرسال";
-
-/** "رسالة واحدة" / "رسالتان" / "3 رسائل" for the not-retried line */
-const notResent = (n: number) => messagesText(n);
 
 export function campaignTitle(c: Pick<Campaign, "templateTitle" | "purpose">) {
   return c.templateTitle ?? PURPOSE_LABEL[c.purpose];
@@ -35,6 +33,8 @@ export function CampaignScreen() {
   const toast = useToast();
   const [askResend, setAskResend] = useState(false);
   const [askResume, setAskResume] = useState(false);
+  const [askAccept, setAskAccept] = useState(false);
+  const templates = b.useTemplates();
   const [timeline, setTimeline] = useState<Recipient | null>(null);
 
   if (c === undefined)
@@ -61,12 +61,26 @@ export function CampaignScreen() {
   const running = c.status === "running" || c.status === "queued";
   // only definite failures without a WhatsApp id can be retried; the button names that exact number
   const retryable = c.retryableFailed ?? k.failed;
-  const notRetried = [
-    c.failedClosedNoResend ? `لا تُعاد ${notResent(c.failedClosedNoResend)}: أُغلقت دون إعادة إرسال.` : "",
-    c.failedDuplicateBlocked ? `لا تُعاد ${notResent(c.failedDuplicateBlocked)}: سبق إرسالها إلى الرقم نفسه في حملة أخرى.` : "",
-  ].filter(Boolean);
-  // the server refuses to resume or retry a real campaign while test mode is on
+  // the server refuses to resume, retry or resend a real campaign while test mode is on
   const lockedByTestMode = !!settings?.testMode && !c.testMode;
+  // one line per reason a failed row is not retried; with the retry count they add up to the failed tile
+  const nr = c.notRetryable;
+  const notRetried: Array<[number, string]> = nr
+    ? [
+        [nr.closedNoResend, "أُغلقت دون إعادة إرسال"],
+        [nr.sentInOtherCampaign, "سبق إرسالها في حملة أخرى"],
+        [nr.mayHaveArrived, "ربما وصلت في محاولة سابقة"],
+        [nr.guestChanged, "تغيّر رقم الضيف أو حُذف"],
+        [nr.deliveryFailedAfterAccept, "قبلها واتساب ثم تعذّر توصيلها"],
+      ]
+    : [
+        [c.failedClosedNoResend ?? 0, "أُغلقت دون إعادة إرسال"],
+        [c.failedDuplicateBlocked ?? 0, "سبق إرسالها في حملة أخرى"],
+      ];
+  const notRetriedLines = notRetried.filter(([n]) => n > 0);
+  const showNotRetried = isAdmin && !lockedByTestMode && k.failed > 0 && notRetriedLines.length > 0;
+  const changePending = !!c.templateChangePending;
+  const tpl = templates?.find((t) => t._id === c.templateId);
   const resumeLabel = `استئناف الإرسال (${k.queued} في الانتظار)`;
   const resume = () => act("resume", () => actions.resume(c._id), "استُؤنف الإرسال");
   const retry = () =>
@@ -122,8 +136,30 @@ export function CampaignScreen() {
                   <div key={s} className={STATUS_BG[s]} style={{ width: `${(k[s] / k.total) * 100}%` }} />
                 ))}
             </div>
-            {c.status === "paused" && c.pausedReason && (
+            {c.status === "paused" && c.pausedReason && !changePending && (
               <p className="mt-3 text-[14px] leading-6 text-warn">سبب الإيقاف: {c.pausedReason}</p>
+            )}
+            {changePending && (
+              <div className="mt-4 rounded-xl border border-warn/40 bg-warn-soft p-3.5 text-[14px] leading-6">
+                <p className="font-semibold text-warn">تغيّر نص القالب بعد المراجعة</p>
+                <p className="mt-1 text-ink-2">
+                  أوقفنا الإرسال قبل الرسالة التالية، لأن نص القالب أو حالة اعتماده تغيّرت بعد أن راجعته. لم يُرسل شيء بالنص الجديد.
+                  راجع النص، ثم اعتمده لهذه الحملة أو أنشئ إرسالًا جديدًا.
+                </p>
+                <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                  <Link
+                    to={`/templates/${c.templateId}`}
+                    className="inline-flex min-h-11 items-center justify-center rounded-xl border border-line-strong bg-surface px-4 text-[15px] font-medium text-ink hover:bg-pine-soft/40"
+                  >
+                    عرض القالب
+                  </Link>
+                  {isAdmin && (
+                    <Button className="w-full sm:w-auto" onClick={() => setAskAccept(true)}>
+                      اعتماد النص الجديد لهذه الحملة
+                    </Button>
+                  )}
+                </div>
+              </div>
             )}
             {isAdmin && lockedByTestMode && (c.status === "paused" || retryable > 0) && (
               <p className="mt-4 rounded-lg bg-brass-soft px-3 py-2.5 text-[14px] leading-6 text-[#5e430f]">
@@ -142,7 +178,7 @@ export function CampaignScreen() {
                   >
                     إيقاف مؤقت
                   </Button>
-                ) : c.status === "paused" ? (
+                ) : c.status === "paused" && !changePending ? (
                   <Button
                     className="w-full sm:w-auto"
                     busy={busy === "resume"}
@@ -166,13 +202,18 @@ export function CampaignScreen() {
                 )}
               </div>
             )}
-            {isAdmin && notRetried.length > 0 && (
-              // explains why "failed" and the retry count differ
-              <ul className="mt-3 space-y-1 text-[13px] leading-5 text-muted">
-                {notRetried.map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
+            {showNotRetried && (
+              // explains why the failed tile and the retry count differ
+              <div className="mt-3 text-[13px] leading-5 text-muted">
+                <p>{retryable > 0 ? "لا تُعاد مع البقية:" : "لا يُعاد إرسال الفاشلة:"}</p>
+                <ul className="mt-0.5 space-y-0.5">
+                  {notRetriedLines.map(([n, why]) => (
+                    <li key={why}>
+                      <span className="font-semibold text-ink-2 tabular-nums">{n}</span> {why}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
           </Panel>
 
@@ -230,9 +271,13 @@ export function CampaignScreen() {
                   >
                     إغلاق دون إعادة إرسال ({messagesText(k.uncertain)})
                   </Button>
-                  <Button variant="danger" className="w-full" onClick={() => setAskResend(true)}>
-                    أعد الإرسال مع احتمال التكرار ({messagesText(k.uncertain)})
-                  </Button>
+                  {lockedByTestMode ? (
+                    <p className="text-[13px] leading-5 text-muted">إعادة الإرسال غير متاحة ما دام وضع التجربة مفعّلًا.</p>
+                  ) : (
+                    <Button variant="danger" className="w-full" onClick={() => setAskResend(true)}>
+                      أعد الإرسال مع احتمال التكرار ({messagesText(k.uncertain)})
+                    </Button>
+                  )}
                 </div>
               ) : (
                 <p className="mt-3 text-[13px] text-muted">القرار فيها للمشرف.</p>
@@ -301,6 +346,25 @@ export function CampaignScreen() {
         title={timeline?.name}
         subtitle={timeline ? toLocalPhone(timeline.phone) : undefined}
         onClose={() => setTimeline(null)}
+      />
+      <ConfirmSheet
+        open={askAccept}
+        onClose={() => setAskAccept(false)}
+        title="اعتماد النص الجديد لهذه الحملة؟"
+        confirmLabel="اعتماد النص الجديد"
+        text={
+          <div className="space-y-3">
+            <p>تُرسل بقية رسائل الحملة بهذا النص بعد الاستئناف. ما أُرسل من قبل يبقى كما هو.</p>
+            {tpl ? (
+              <ChatBackdrop>
+                <WaBubble body={tpl.bodyText} name={tpl.exampleName || "اسم الضيف"} buttons={tpl.buttons.map((x) => x.text)} />
+              </ChatBackdrop>
+            ) : (
+              <Spinner />
+            )}
+          </div>
+        }
+        onConfirm={() => run("accept", () => actions.acceptTemplateChange(c._id), "اعتُمد النص الجديد. يمكنك الاستئناف الآن.")}
       />
       <ConfirmSheet
         open={askResume}

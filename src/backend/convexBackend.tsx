@@ -54,6 +54,8 @@ function toCampaign(c: ServerCampaign, titles: Map<string, string | undefined>):
     retryableFailed: "retryableFailed" in c ? (c.retryableFailed as number) : undefined,
     failedClosedNoResend: "failedClosedNoResend" in c ? (c.failedClosedNoResend as number) : undefined,
     failedDuplicateBlocked: "failedDuplicateBlocked" in c ? (c.failedDuplicateBlocked as number) : undefined,
+    notRetryable: "notRetryable" in c ? (c.notRetryable as Campaign["notRetryable"]) : undefined,
+    templateChangePending: "templateChangePending" in c ? (c.templateChangePending as boolean | undefined) : undefined,
     purpose: c.purpose,
     audience: c.audience,
     status: c.status,
@@ -261,6 +263,7 @@ const backend: Backend = {
     const pause = useMutation(api.campaigns.pause);
     const resume = useMutation(api.campaigns.resume);
     const retryFailed = useMutation(api.campaigns.retryFailed);
+    const acceptTemplateChange = useMutation(api.campaigns.acceptTemplateChange);
     const resolveUncertain = useMutation(api.campaigns.resolveUncertain);
     const testSend = useAction(api.campaigns.testSend);
     return useMemo(
@@ -283,6 +286,7 @@ const backend: Backend = {
         pause: (id) => pause({ campaignId: kid(id) }),
         resume: (id) => resume({ campaignId: kid(id) }),
         retryFailed: (id) => retryFailed({ campaignId: kid(id) }),
+        acceptTemplateChange: (id) => acceptTemplateChange({ campaignId: kid(id) }),
         resolveUncertain: (target, as, confirmPhrase) =>
           resolveUncertain({
             ...("campaignId" in target
@@ -293,7 +297,7 @@ const backend: Backend = {
           }),
         testSend: async (templateId, sampleName) => toOutcome(await testSend({ templateId: tid(templateId), sampleName })),
       }),
-      [client, start, pause, resume, retryFailed, resolveUncertain, testSend],
+      [client, start, pause, resume, retryFailed, acceptTemplateChange, resolveUncertain, testSend],
     );
   },
 

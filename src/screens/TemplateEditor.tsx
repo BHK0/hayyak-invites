@@ -1,6 +1,6 @@
 import { useRef, useState, type RefObject } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowRight, Lock, Plus, Reply, Send, Trash2, UserRound, X } from "lucide-react";
+import { ArrowRight, ChevronDown, Lock, Plus, Reply, Send, Trash2, UserRound, X } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import {
   Button,
@@ -417,8 +417,9 @@ function Editor({ t }: { t: Template | null }) {
               />
               <p className="hint">قد تغيّر واتساب الفئة عند المراجعة، ويتغيّر معها السعر.</p>
             </div>
-            <details className="rounded-xl border border-line px-3.5" open={!!nameErr}>
-              <summary className="flex min-h-11 cursor-pointer items-center text-[14px] font-medium text-ink-2 select-none">
+            <details className="group" open={!!nameErr}>
+              <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1.5 text-[14px] font-medium text-pine underline decoration-dotted underline-offset-4 select-none [&::-webkit-details-marker]:hidden">
+                <ChevronDown className="size-4 transition-transform group-open:rotate-180" aria-hidden />
                 تفاصيل تقنية
               </summary>
               <div className="pb-3">

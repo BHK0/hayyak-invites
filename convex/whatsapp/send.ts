@@ -29,6 +29,8 @@ import { conversationInScope, grantForEmail } from "../lib/access";
 import { assigneeForEmail } from "../lib/assignees";
 import { errorArabic } from "../lib/metaErrors";
 import { classifySendResponse } from "../lib/sendOutcome";
+import { TEMPLATE_CHANGED_REASON, templateStillReviewed } from "../lib/templateContent";
+import { vRsvp } from "../schema";
 
 const GRAPH = "https://graph.facebook.com/v25.0";
 
@@ -52,7 +54,11 @@ const vSendArgs = {
   /** Manual sends: who asked for it and from which conversation (re-authorised at dispatch). */
   actorUserId: v.optional(v.id("users")),
   conversationId: v.optional(v.id("conversations")),
+  /** Auto-replies: the answer that triggered it (re-checked before writing and at dispatch). */
+  autoReplyFor: v.optional(v.object({ guestId: v.id("guests"), rsvp: vRsvp, rsvpAt: v.optional(v.number()) })),
 };
+
+export const AUTO_REPLY_OUTDATED = "تغيّر رد الضيف أو رقمه أو أُوقف الرد التلقائي قبل الإرسال؛ لم تُرسل رسالة الشكر";
 
 export const NOT_ALLOWED_NOW = "لم يعد للمرسل صلاحية هذا الإرسال؛ لم تُرسل الرسالة";
 export const OUT_OF_SCOPE = "لم يعد هذا الضيف من ضيوفك؛ لم تُرسل الرسالة";
@@ -111,23 +117,104 @@ function claimHolds(r: Doc<"campaignRecipients"> | null, attemptId: string | und
   return messageId === undefined ? r.messageId === undefined : r.messageId === messageId;
 }
 
-/** Step 1: guard, duplicate rule, message row. */
+type Refusal = { code: string; message: string };
+
+/** Manual sends: the sender's CURRENT access, role and scope for this conversation. */
+async function authoriseManual(
+  ctx: MutationCtx,
+  a: { actorUserId: Id<"users">; kind: "text" | "template"; duplicateConfirmed?: boolean; templatePurpose?: string; conv: Doc<"conversations"> },
+): Promise<Refusal | null> {
+  const user = await ctx.db.get(a.actorUserId);
+  const grant = user ? await grantForEmail(ctx.db, user.email) : null;
+  if (!user || !grant) return { code: "sender_not_allowed", message: NOT_ALLOWED_NOW };
+  if (a.kind === "template" && grant.role === "inbox") return { code: "sender_not_allowed", message: NOT_ALLOWED_NOW };
+  if (a.duplicateConfirmed && a.templatePurpose === "invitation" && grant.role !== "admin") {
+    return { code: "sender_not_allowed", message: NOT_ALLOWED_NOW };
+  }
+  if (grant.role === "inbox") {
+    const owner = await assigneeForEmail(ctx, user.email);
+    const inScope = owner ? await conversationInScope(ctx, a.conv, { assigneeId: owner._id }) : null;
+    if (!inScope) return { code: "out_of_scope", message: OUT_OF_SCOPE };
+  }
+  return null;
+}
+
+/** Auto-replies: the guest, its number and its answer are unchanged, and auto-reply is still on. */
+async function autoReplyStillValid(
+  ctx: MutationCtx,
+  f: { guestId: Id<"guests">; rsvp: Doc<"guests">["rsvp"]; rsvpAt?: number },
+  phone: string,
+): Promise<boolean> {
+  const g = await ctx.db.get(f.guestId);
+  if (!g || g.phone !== phone || g.rsvp !== f.rsvp || g.rsvpAt !== f.rsvpAt) return false;
+  const s = await ctx.db.query("settings").first();
+  return !!s?.autoReplyEnabled;
+}
+
+/** Put a claimed row back in the queue, untouched (no attempt, no message). */
+async function requeueClaim(ctx: MutationCtx, r: Doc<"campaignRecipients">) {
+  await ctx.db.patch(r._id, { status: "queued", attemptId: undefined, attemptAt: undefined, messageId: undefined, updatedAt: Date.now() });
+  await recountCampaign(ctx, r.campaignId);
+}
+
+/** The template changed (text revision or approval) after review: stop the campaign until an admin accepts it. */
+async function pauseForTemplateChange(ctx: MutationCtx, c: Doc<"campaigns">) {
+  if (c.status === "running" || c.status === "queued") {
+    await ctx.db.patch(c._id, { status: "paused", pausedReason: TEMPLATE_CHANGED_REASON, templateChangePending: true });
+  } else if (!c.templateChangePending) {
+    await ctx.db.patch(c._id, { templateChangePending: true });
+  }
+}
+
+/** Step 1: authorise, guard, duplicate rule, message row. Nothing is written for a refused caller. */
 export const prepare = internalMutation({
   args: vSendArgs,
   handler: async (ctx, args) => {
     const now = Date.now();
     const to = digitsOnly(args.to);
     const convPhone = args.to.startsWith("bsuid:") || !to ? args.to : to;
+    const refusedEarly = (code: string, message: string) => ({ ok: false as const, result: { status: "blocked" as const, errorCode: code, errorMessage: message } });
 
-    // A campaign send must still hold its claim, or nothing at all happens.
+    // Campaign sends: the claim must hold, the campaign must still be running, and the template must
+    // still be what the campaign reviewed. Otherwise the row goes back to the queue untouched.
     let recipient: Doc<"campaignRecipients"> | null = null;
     let campaign: Doc<"campaigns"> | null = null;
     if (args.recipientId) {
       recipient = await ctx.db.get(args.recipientId);
       campaign = args.campaignId ? await ctx.db.get(args.campaignId) : null;
       if (!claimHolds(recipient, args.attemptId) || !campaign || recipient!.campaignId !== campaign._id) {
-        return { ok: false as const, result: { status: "blocked" as const, errorCode: "attempt_mismatch", errorMessage: errorArabic("attempt_mismatch") } };
+        return refusedEarly("attempt_mismatch", errorArabic("attempt_mismatch")!);
       }
+      if (campaign.status !== "running") {
+        await requeueClaim(ctx, recipient!);
+        return refusedEarly("campaign_paused", errorArabic("campaign_paused")!);
+      }
+      if (!templateStillReviewed(campaign, await ctx.db.get(campaign.templateId))) {
+        await pauseForTemplateChange(ctx, campaign);
+        await requeueClaim(ctx, recipient!);
+        return refusedEarly("template_changed", TEMPLATE_CHANGED_REASON);
+      }
+    }
+
+    // Manual sends: authorise BEFORE writing anything (no message row, no conversation change).
+    let conversation = args.conversationId ? await ctx.db.get(args.conversationId) : null;
+    if (args.conversationId && (!conversation || conversation.phone !== convPhone)) return refusedEarly("phone_changed", PHONE_CHANGED);
+    if (args.actorUserId && conversation) {
+      const tplForAuth = args.content.type === "template" ? await ctx.db.get(args.content.templateId) : null;
+      const no = await authoriseManual(ctx, {
+        actorUserId: args.actorUserId,
+        kind: args.content.type,
+        duplicateConfirmed: args.duplicateConfirmed,
+        templatePurpose: tplForAuth?.purpose,
+        conv: conversation,
+      });
+      if (no) return refusedEarly(no.code, no.message);
+    } else if (args.actorUserId) {
+      return refusedEarly("sender_not_allowed", NOT_ALLOWED_NOW);
+    }
+    // Auto-replies: still the same answer, number and setting?
+    if (args.autoReplyFor && !(await autoReplyStillValid(ctx, args.autoReplyFor, convPhone))) {
+      return refusedEarly("auto_reply_outdated", AUTO_REPLY_OUTDATED);
     }
 
     const testMode = await readTestMode(ctx);
@@ -157,10 +244,6 @@ export const prepare = internalMutation({
       }
     }
 
-    let conversation = args.conversationId ? await ctx.db.get(args.conversationId) : null;
-    if (args.conversationId && (!conversation || conversation.phone !== convPhone)) {
-      return { ok: false as const, result: { status: "blocked" as const, errorCode: "phone_changed", errorMessage: PHONE_CHANGED } };
-    }
     conversation ??= await ensureConversation(ctx, convPhone, { at: now, preview: preview(body) });
     if (!problem && args.content.type === "text" && !windowOpen(conversation.lastInboundAt, now)) {
       problem = { code: "window_closed", message: "نافذة الـ24 ساعة مغلقة؛ أرسل قالباً معتمداً بدلاً من النص", status: "failed" };
@@ -203,6 +286,7 @@ export const prepare = internalMutation({
       templatePurpose: templateDoc?.purpose,
       guestId: recipient ? recipient.guestId : ((await ctx.db.query("guests").withIndex("by_phone", (q) => q.eq("phone", convPhone)).unique())?._id ?? undefined),
       actorUserId: args.actorUserId,
+      autoReplyFor: args.autoReplyFor,
       templateId: templateDoc?._id,
       sentByEmail: args.sentByEmail,
       createdAt: now,
@@ -213,9 +297,8 @@ export const prepare = internalMutation({
 
     if (recipient) {
       if (status === "queued") {
-        // A resend approval covers exactly this one attempt.
-        const claimWaiver = recipient.resendWaiver?.length && !recipient.resendWaiverAttempt ? { resendWaiverAttempt: args.attemptId } : {};
-        await ctx.db.patch(recipient._id, { messageId, updatedAt: now, ...claimWaiver });
+        // The resend approval (if any) is NOT claimed here: only an attempt that reaches `dispatching` uses it.
+        await ctx.db.patch(recipient._id, { messageId, updatedAt: now });
       } else {
         await ctx.db.patch(recipient._id, {
           status: status === "blocked" ? "blocked" : "failed",
@@ -258,11 +341,11 @@ export const beginDispatch = internalMutation({
       await addEvent(ctx, messageId, "blocked", "local", { errorCode: code, errorMessage: reason });
       if (recipient && recipientTo !== "untouched" && claimHolds(recipient, msg.attemptId, messageId)) {
         if (recipientTo === "queued") {
-          await ctx.db.patch(recipient._id, { status: "queued", attemptId: undefined, attemptAt: undefined, messageId: undefined, updatedAt: now });
+          await requeueClaim(ctx, recipient);
         } else {
           await ctx.db.patch(recipient._id, { status: "blocked", errorCode: code, errorMessage: reason, failedAt: now, updatedAt: now });
+          await recountCampaign(ctx, recipient.campaignId);
         }
-        await recountCampaign(ctx, recipient.campaignId);
       }
       return { ok: false, code, message: reason };
     };
@@ -277,26 +360,31 @@ export const beginDispatch = internalMutation({
     const conv = await ctx.db.get(msg.conversationId);
     if (!conv || conv.phone !== msg.phone) return await refuse("phone_changed", PHONE_CHANGED, "blocked");
     if (msg.actorUserId) {
-      const user = await ctx.db.get(msg.actorUserId);
-      const grant = user ? await grantForEmail(ctx.db, user.email) : null;
-      if (!user || !grant) return await refuse("sender_not_allowed", NOT_ALLOWED_NOW, "blocked");
-      if (msg.kind === "template" && grant.role === "inbox") return await refuse("sender_not_allowed", NOT_ALLOWED_NOW, "blocked");
-      if (msg.duplicateConfirmed && msg.templatePurpose === "invitation" && grant.role !== "admin") {
-        return await refuse("sender_not_allowed", NOT_ALLOWED_NOW, "blocked");
-      }
-      if (grant.role === "inbox") {
-        const owner = await assigneeForEmail(ctx, user.email);
-        const inScope = owner ? await conversationInScope(ctx, conv, { assigneeId: owner._id }) : null;
-        if (!inScope) return await refuse("out_of_scope", OUT_OF_SCOPE, "blocked");
-      }
+      const no = await authoriseManual(ctx, {
+        actorUserId: msg.actorUserId,
+        kind: msg.kind === "template" ? "template" : "text",
+        duplicateConfirmed: msg.duplicateConfirmed,
+        templatePurpose: msg.templatePurpose,
+        conv,
+      });
+      if (no) return await refuse(no.code, no.message, "blocked");
+    }
+    // Auto-replies: still the same answer, number and setting.
+    if (msg.autoReplyFor && !(await autoReplyStillValid(ctx, msg.autoReplyFor, msg.phone))) {
+      return await refuse("auto_reply_outdated", AUTO_REPLY_OUTDATED, "blocked");
     }
     // Free text only inside the 24-hour window, at this moment (manual replies and auto-replies).
     if (msg.kind === "text" && !windowOpen(conv.lastInboundAt, now)) return await refuse("window_closed", WINDOW_CLOSED_NOW, "blocked");
 
+    const tpl = msg.templateId ? await ctx.db.get(msg.templateId) : null;
     let guest: Doc<"guests"> | null = null;
     if (msg.recipientId) {
       if (!claimHolds(recipient, msg.attemptId, messageId)) return await refuse("attempt_mismatch", errorArabic("attempt_mismatch")!, "untouched");
       if (!campaign || campaign.status !== "running") return await refuse("campaign_paused", errorArabic("campaign_paused")!, "queued");
+      if (!templateStillReviewed(campaign, tpl)) {
+        await pauseForTemplateChange(ctx, campaign);
+        return await refuse("template_changed", TEMPLATE_CHANGED_REASON, "queued");
+      }
       guest = await guestStillMatches(ctx, recipient!);
       if (!guest) return await refuse("guest_changed", GUEST_CHANGED, "blocked");
     } else {
@@ -305,12 +393,14 @@ export const beginDispatch = internalMutation({
         .withIndex("by_phone", (q) => q.eq("phone", msg.phone))
         .unique();
     }
-    if (msg.templateId && !msg.isTest && !(campaign?.testMode ?? false) && !msg.duplicateConfirmed) {
-      const template = await ctx.db.get(msg.templateId);
-      if (!template) return await refuse("no_template", "القالب غير موجود", "blocked");
+    // Every template send (manual, test, campaign) needs an APPROVED template at this moment.
+    if (msg.kind === "template" && (!tpl || tpl.status !== "APPROVED")) {
+      return await refuse("template_not_approved", "القالب غير معتمد من واتساب الآن", "blocked");
+    }
+    if (msg.templateId && tpl && !msg.isTest && !(campaign?.testMode ?? false) && !msg.duplicateConfirmed) {
       const el = await sendEligibility(ctx, {
         phone: msg.phone,
-        template,
+        template: tpl,
         guest,
         stage: "dispatch",
         excludeRecipientId: recipient?._id,
@@ -321,7 +411,6 @@ export const beginDispatch = internalMutation({
     }
 
     // Stamp the attempt record at dispatch (kept even if the template is deleted later).
-    const tpl = msg.templateId ? await ctx.db.get(msg.templateId) : null;
     await ctx.db.patch(messageId, {
       status: "dispatching",
       dispatchAt: now,
@@ -329,6 +418,10 @@ export const beginDispatch = internalMutation({
       templatePurpose: tpl?.purpose ?? msg.templatePurpose,
       guestId: guest?._id ?? msg.guestId,
     });
+    // A resend approval is used by the first attempt that actually reaches Meta.
+    if (recipient?.resendWaiver?.length && !recipient.resendWaiverAttempt) {
+      await ctx.db.patch(recipient._id, { resendWaiverAttempt: msg.attemptId });
+    }
     await addEvent(ctx, messageId, "dispatching", "local");
     return { ok: true };
   },

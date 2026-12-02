@@ -22,6 +22,7 @@ const VERBS: Record<string, (who: string, d: string) => string> = {
   "campaign.rateLimited": (_w, d) => `توقّفت حملة تلقائياً لتجاوز حد الإرسال (${d})`,
   "campaign.resendUncertain": (w, d) => `${w} أعاد إرسال رسائل غير مؤكدة (${d})`,
   "campaign.closeUncertain": (w, d) => `${w} أغلق رسائل غير مؤكدة دون إعادة إرسال (${d})`,
+  "campaign.acceptTemplateChange": (w, d) => `${w} قبل تغيير القالب للحملة ${d}`,
   "assignee.email": (w, d) => `${w} ربط مسؤولاً ببريد: ${d}`,
   "assignee.rename": (w, d) => `${w} غيّر اسم مسؤول: ${d}`,
   "guest.assign": (w, d) => `${w} غيّر مسؤول الضيف: ${d}`,

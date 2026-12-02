@@ -1,6 +1,7 @@
 // Guest owners. The four names are the organisers' own (given by the user), not guest data.
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { ConvexError } from "convex/values";
 
 export const INITIAL_ASSIGNEES = ["إبراهيم الدبيان", "عبدالعزيز الأحمد", "إبراهيم المقبل", "أبو نورة المحيميد"] as const;
 
@@ -60,8 +61,15 @@ export function standingOwner(category: string, firstOwnerHeld: number): 1 | 2 |
   }
 }
 
-/** Running state of the rule while assigning several guests in one transaction. */
-export async function ownerAssigner(ctx: QueryCtx) {
+export const NO_OWNER_RULE = "لا توجد قاعدة مسؤول لهذه الفئة؛ لم يُحفظ الضيف";
+
+/**
+ * Running state of the rule while assigning several guests in one transaction. Creates the four
+ * owners first if they do not exist yet (same idempotent helper bootstrap uses), so a real guest
+ * is never written without an owner.
+ */
+export async function ownerAssigner(ctx: MutationCtx) {
+  await ensureAssignees(ctx);
   const owners = await listAssignees(ctx);
   const held = new Map<string, number>();
   const heldFor = async (category: string) => {
@@ -79,11 +87,10 @@ export async function ownerAssigner(ctx: QueryCtx) {
   };
   return {
     owners,
-    /** Owner for one more guest of this category (and count it). */
-    async next(category: string): Promise<Id<"assignees"> | undefined> {
-      if (owners.length < 4) return undefined;
-      const n = standingOwner(category, await heldFor(category));
-      if (!n) return undefined;
+    /** Owner for one more guest of this category (and count it). Throws when there is none. */
+    async next(category: string): Promise<Id<"assignees">> {
+      const n = owners.length >= 4 ? standingOwner(category, await heldFor(category)) : null;
+      if (!n) throw new ConvexError(NO_OWNER_RULE);
       if (n === firstOwnerOf(category)) held.set(category, (held.get(category) ?? 0) + 1);
       return owners[n - 1]._id;
     },

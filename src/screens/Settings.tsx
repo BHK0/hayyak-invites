@@ -93,15 +93,6 @@ function TestModeSection() {
               <p className="text-[16px] font-semibold">
                 {!s.testMode ? "متوقف: الرسائل تصل إلى الضيوف" : settling ? "جارٍ التفعيل" : "مفعّل"}
               </p>
-              {settling > 0 && (
-                <p role="status" className="mt-1.5 flex items-start gap-2 rounded-lg bg-warn-soft px-3 py-2 text-[14px] leading-6 text-warn">
-                  <Spinner className="mt-1 size-4 shrink-0 text-warn" />
-                  <span>
-                    جارٍ التفعيل: {messagesText(settling)} أُذن بإرسالها قبل التفعيل، وقد تكون في الطريق ولا يمكن إيقافها. يكتمل خلال
-                    دقائق.
-                  </span>
-                </p>
-              )}
               <p className="mt-0.5 text-[14px] leading-6 text-ink-2">
                 {s.testMode ? (
                   <>
@@ -122,6 +113,14 @@ function TestModeSection() {
               />
             )}
           </div>
+        )}
+        {settling > 0 && (
+          <p role="status" className="mt-3 flex items-start gap-2 rounded-lg bg-warn-soft px-3 py-2.5 text-[14px] leading-6 text-warn">
+            <Spinner className="mt-1 size-4 shrink-0 text-warn" />
+            <span>
+              جارٍ التفعيل: {messagesText(settling)} أُذن بإرسالها قبل التفعيل، وقد تكون في الطريق ولا يمكن إيقافها. يكتمل خلال دقائق.
+            </span>
+          </p>
         )}
       </Panel>
       <ConfirmSheet

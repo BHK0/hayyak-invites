@@ -188,6 +188,8 @@ async function handleRsvpPress(ctx: MutationCtx, guest: Doc<"guests">, m: Inboun
         to: guest.phone,
         content: { type: "text", text },
         sentByEmail: "auto-reply",
+        // The answer this thank-you is for: re-checked before writing and at dispatch.
+        autoReplyFor: { guestId: guest._id, rsvp, rsvpAt: m.at },
       });
     }
   }

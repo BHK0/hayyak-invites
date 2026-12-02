@@ -236,6 +236,10 @@ export default defineSchema({
     finishedAt: v.optional(v.number()),
     pausedReason: v.optional(v.string()),
     testMode: v.boolean(),
+    /** The template content the preview covered (revision + hash). A change pauses the campaign. */
+    templateRevision: v.optional(v.number()),
+    templateContentHash: v.optional(v.string()),
+    templateChangePending: v.optional(v.boolean()),
   }).index("by_createdAt", ["createdAt"]),
 
   campaignRecipients: defineTable({
@@ -319,6 +323,8 @@ export default defineSchema({
     guestId: v.optional(v.id("guests")),
     /** Manual sends: who asked for it (re-authorised at dispatch). */
     actorUserId: v.optional(v.id("users")),
+    /** Auto-replies: the guest answer that triggered it (re-checked at dispatch). */
+    autoReplyFor: v.optional(v.object({ guestId: v.id("guests"), rsvp: vRsvp, rsvpAt: v.optional(v.number()) })),
     dispatchAt: v.optional(v.number()),
     createdAt: v.number(),
     statusAt: v.optional(v.number()),

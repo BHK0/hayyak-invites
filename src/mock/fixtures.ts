@@ -198,8 +198,9 @@ function buildConversations(guests: Guest[]): Conversation[] {
     guestName: guests[0].name,
     guestIsTest: true,
     guestCategory: guests[0].category,
-    lastMessageAt: MOCK_NOW - 3 * H,
-    lastPreview: "قالب: تأكيد الحضور",
+    lastInboundAt: MOCK_NOW - 2 * H,
+    lastMessageAt: MOCK_NOW - 2 * H,
+    lastPreview: "تجربة الرد",
     unreadCount: 0,
   });
   return convs.sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
@@ -327,6 +328,14 @@ function buildCampaigns(guests: Guest[]): { campaigns: Campaign[]; recipients: R
     status: "read",
     updatedAt: MOCK_NOW - 40 * H,
   }));
+  const rec3: Recipient[] = real.slice(10, 15).map((g, i) => ({
+    _id: `r3-${i}`,
+    guestId: g._id,
+    name: g.name,
+    phone: g.phone,
+    status: i < 2 ? "read" : "queued",
+    updatedAt: MOCK_NOW - 90 * 60_000,
+  }));
   return {
     campaigns: [
       {
@@ -346,6 +355,7 @@ function buildCampaigns(guests: Guest[]): { campaigns: Campaign[]; recipients: R
         retryableFailed: Math.max(0, rec1.filter((r) => r.status === "failed").length - 1),
         failedClosedNoResend: 0,
         failedDuplicateBlocked: 1,
+        notRetryable: { closedNoResend: 0, sentInOtherCampaign: 1, mayHaveArrived: 0, guestChanged: 0, deliveryFailedAfterAccept: 0 },
       },
       {
         _id: "k2",
@@ -360,8 +370,24 @@ function buildCampaigns(guests: Guest[]): { campaigns: Campaign[]; recipients: R
         createdAt: MOCK_NOW - 41 * H,
         testMode: true,
       },
+      {
+        // paused because the template's approved text changed after review
+        _id: "k3",
+        templateId: "t1",
+        templateName: "retirement_invitation",
+        templateTitle: "دعوة الحفل",
+        purpose: "invitation",
+        audience: { kind: "category", category: "الروائع" },
+        status: "paused",
+        counts: count(rec3),
+        createdBy: "organiser@example.com",
+        createdAt: MOCK_NOW - 1.5 * H,
+        testMode: true,
+        pausedReason: "تغيّر نص القالب أو حالته بعد المراجعة؛ راجع القالب ثم اقبل التغيير أو أنشئ إرسالًا جديدًا",
+        templateChangePending: true,
+      },
     ],
-    recipients: { k1: rec1, k2: rec2 },
+    recipients: { k1: rec1, k2: rec2, k3: rec3 },
   };
 }
 

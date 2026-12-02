@@ -150,6 +150,7 @@ export const markSubmitted = internalMutation({
     const now = Date.now();
     const status = mapMetaTemplateStatus(a.status, "PENDING");
     await ctx.db.patch(a.id, {
+      statusEventAt: Date.now(),
       metaTemplateId: a.metaTemplateId,
       status,
       metaStatusRaw: a.status,
@@ -225,14 +226,20 @@ export const applyMetaStatuses = internalMutation({
         items.find((i) => t.metaTemplateId && i.id === t.metaTemplateId) ??
         items.find((i) => i.name === t.name && i.language === t.language);
       if (!m) continue;
-      const status = mapMetaTemplateStatus(m.status, t.status);
-      const patch: Partial<Doc<"templates">> = {
-        status,
-        metaStatusRaw: m.status,
-        metaTemplateId: t.metaTemplateId ?? m.id,
-        lastSyncedAt: now,
-        rejectedReason: status === "REJECTED" ? m.rejectedReason && m.rejectedReason !== "NONE" ? m.rejectedReason : t.rejectedReason : undefined,
-      };
+      // Status ordering against webhooks: a refresh that started before the latest applied status
+      // observation (webhook provider time, or an earlier refresh) does not overwrite it.
+      const statusFresh = startedAt >= (t.statusEventAt ?? 0);
+      const status = statusFresh ? mapMetaTemplateStatus(m.status, t.status) : t.status;
+      const patch: Partial<Doc<"templates">> = statusFresh
+        ? {
+            status,
+            statusEventAt: startedAt,
+            metaStatusRaw: m.status,
+            metaTemplateId: t.metaTemplateId ?? m.id,
+            lastSyncedAt: now,
+            rejectedReason: status === "REJECTED" ? m.rejectedReason && m.rejectedReason !== "NONE" ? m.rejectedReason : t.rejectedReason : undefined,
+          }
+        : { metaTemplateId: t.metaTemplateId ?? m.id, lastSyncedAt: now };
       if (m.qualityScore) patch.qualityScore = m.qualityScore;
       if ((m.category === "MARKETING" || m.category === "UTILITY") && m.category !== t.metaCategory) {
         patch.metaCategory = m.category;

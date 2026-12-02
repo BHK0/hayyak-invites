@@ -15,6 +15,7 @@ import { audit, recountCampaign } from "./lib/store";
 import { renderBody } from "./lib/templates";
 import { vAudience, vRecipientStatus } from "./schema";
 import type { SendResult } from "./whatsapp/send";
+import { contentHash } from "./lib/templateContent";
 
 /** Recipients sent per worker run (each one claimed right before its own send). */
 const PER_RUN = 10;
@@ -24,6 +25,7 @@ export const TEST_MODE_NOTE = "وضع التجربة: سيُرسل إلى رقم
 export const RESEND_PHRASE = "إعادة الإرسال";
 export const STALE_PREVIEW = "تغيّرت البيانات منذ المعاينة؛ اعرض المعاينة من جديد ثم أرسل";
 export const TEST_MODE_BLOCKS_LIVE = "وضع التجربة مفعّل؛ أوقفه أولاً لاستئناف حملة حقيقية";
+export const TEMPLATE_CHANGE_PENDING = "تغيّر القالب بعد المراجعة؛ راجعه واقبل التغيير أولاً";
 
 function greeting(g: Doc<"guests">) {
   return g.greetingName?.trim() || g.name;
@@ -99,16 +101,24 @@ export const get = query({
         .collect();
     const uncertain = (await byStatus("uncertain")).length;
     const queued = (await byStatus("queued")).length;
+    // Why failed rows are (not) retryable. Sum of notRetryable + retryableFailed = failed count.
+    const notRetryable = { closedNoResend: 0, sentInOtherCampaign: 0, mayHaveArrived: 0, guestChanged: 0, deliveryFailedAfterAccept: 0 };
     let retryableFailed = 0;
-    let failedClosedNoResend = 0;
-    let failedDuplicateBlocked = 0;
     for (const r of await byStatus("failed")) {
-      if (r.noResend) failedClosedNoResend++;
-      else if (r.waMessageId) continue; // accepted by Meta, then failed to deliver: never retried
-      else if (await retryable(ctx, c, r)) retryableFailed++;
-      else failedDuplicateBlocked++;
+      const why = await whyNotRetryable(ctx, c, r);
+      if (why === "retryable") retryableFailed++;
+      else notRetryable[why]++;
     }
-    return { ...c, uncertain, queued, retryableFailed, failedClosedNoResend, failedDuplicateBlocked };
+    return {
+      ...c,
+      uncertain,
+      queued,
+      retryableFailed,
+      notRetryable,
+      // kept for compatibility
+      failedClosedNoResend: notRetryable.closedNoResend,
+      failedDuplicateBlocked: notRetryable.sentInOtherCampaign + notRetryable.mayHaveArrived,
+    };
   },
 });
 
@@ -198,6 +208,9 @@ export const start = mutation({
       createdAt: now,
       startedAt: now,
       testMode: sel.testMode,
+      // What the preview covered: the template's content revision and hash.
+      templateRevision: t.contentRevision ?? 0,
+      templateContentHash: contentHash(t),
     });
     for (const g of sel.eligible) {
       // (campaign, guest) is unique: checked through the index before every insert.
@@ -274,12 +287,33 @@ export const pause = mutation({
   },
 });
 
+/** Admin re-approves the template's CURRENT content for this campaign after it changed. */
+export const acceptTemplateChange = mutation({
+  args: { campaignId: v.id("campaigns") },
+  handler: async (ctx, { campaignId }) => {
+    const me = await requireAdmin(ctx);
+    const c = await getCampaignOrThrow(ctx, campaignId);
+    const t = await ctx.db.get(c.templateId);
+    if (!t) throw userError("القالب غير موجود");
+    if (t.status !== "APPROVED") throw userError("القالب غير معتمد من واتساب الآن؛ لا يمكن قبول التغيير");
+    await ctx.db.patch(campaignId, {
+      templateRevision: t.contentRevision ?? 0,
+      templateContentHash: contentHash(t),
+      templateChangePending: false,
+      pausedReason: c.status === "paused" ? "قُبل التغيير؛ اضغط استئناف للإرسال" : c.pausedReason,
+    });
+    await audit(ctx, me.email, "campaign.acceptTemplateChange", c.templateName);
+    return null;
+  },
+});
+
 export const resume = mutation({
   args: { campaignId: v.id("campaigns") },
   handler: async (ctx, { campaignId }) => {
     const me = await requireAdmin(ctx);
     const c = await getCampaignOrThrow(ctx, campaignId);
     if (c.status !== "paused") throw userError("الحملة ليست متوقفة");
+    if (c.templateChangePending) throw userError(TEMPLATE_CHANGE_PENDING);
     await refuseLiveInTestMode(ctx, c);
     await ctx.db.patch(campaignId, { status: "running", pausedReason: undefined, finishedAt: undefined });
     await audit(ctx, me.email, "campaign.resume", c.templateName);
@@ -305,6 +339,22 @@ async function ownPossibleAttempts(ctx: QueryCtx, r: Doc<"campaignRecipients">):
     .withIndex("by_phone", (q) => q.eq("phone", r.phone))
     .collect();
   return msgs.filter((m) => m.recipientId === r._id && (m.status === "uncertain" || m.status === "dispatching")).map((m) => m._id);
+}
+
+type NotRetryableReason = "closedNoResend" | "sentInOtherCampaign" | "mayHaveArrived" | "guestChanged" | "deliveryFailedAfterAccept";
+
+/** Classify a failed row: retryable, or the one reason it is not. */
+async function whyNotRetryable(ctx: QueryCtx, c: Doc<"campaigns">, r: Doc<"campaignRecipients">): Promise<"retryable" | NotRetryableReason> {
+  if (r.noResend) return "closedNoResend";
+  if (r.waMessageId) return "deliveryFailedAfterAccept";
+  const guest = await ctx.db.get(r.guestId);
+  if (!guest || guest.phone !== r.phone) return "guestChanged";
+  if (c.testMode) return "retryable";
+  const template = await ctx.db.get(c.templateId);
+  if (!template) return "mayHaveArrived";
+  const el = await sendEligibility(ctx, { phone: r.phone, template, guest, excludeRecipientId: r._id, stage: "plan" });
+  if (el.ok) return "retryable";
+  return el.prior === "maybe" ? "mayHaveArrived" : "sentInOtherCampaign";
 }
 
 /** A definite failure that retryFailed would re-queue. */

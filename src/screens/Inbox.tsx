@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowRight, FileText, Lock, MessagesSquare, Reply, Search, SendHorizontal } from "lucide-react";
+import { ArrowRight, FileText, FlaskConical, Lock, MessagesSquare, Reply, Search, SendHorizontal } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import { Avatar, Badge, Button, Chip, ConfirmSheet, EmptyState, ErrorNote, FadeRow, ListSkeleton, Sheet, Spinner } from "../components/ui";
 import { useRun, useToast } from "../components/toast";
@@ -265,19 +265,20 @@ function Bubble({ m, onInspect, latestOut }: { m: Message; onInspect: () => void
         <div className={bubbleClass}>{inner}</div>
       )}
       {m.buttons && m.buttons.length > 0 && (
-        <div
-          className={cx("mt-0.5 w-full max-w-[85%] space-y-0.5 sm:max-w-[70%]", mutedButtons && "opacity-50 grayscale")}
-          aria-label={mutedButtons ? "أزرار رسالة لم تُرسل" : undefined}
-        >
-          {m.buttons.map((x, i) => (
-            <div
-              key={i}
-              className="flex min-h-9 items-center justify-center gap-1.5 rounded-xl bg-bubble-in/80 px-3 text-[14px] font-medium text-[#027eb5]"
-            >
-              <Reply className="size-3.5" aria-hidden />
-              <span className="truncate">{x}</span>
-            </div>
-          ))}
+        // a record of the quick replies the guest saw, not buttons for the organiser
+        <div className={cx("mt-1 w-full max-w-[85%] sm:max-w-[70%]", mutedButtons && "opacity-50 grayscale")}>
+          <p className="mb-1 text-[11px] leading-4 text-[#5b6a72]">{mutedButtons ? "أزرار لم تظهر للضيف" : "أزرار ظهرت للضيف"}</p>
+          <ul className="flex flex-wrap justify-start gap-1.5">
+            {m.buttons.map((x, i) => (
+              <li
+                key={i}
+                className="inline-flex items-center gap-1 rounded-full border border-dashed border-[#9fb3bd] px-2.5 text-[13px] leading-6 text-[#3f6f8a] select-none"
+              >
+                <Reply className="size-3" aria-hidden />
+                {x}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
       {bad && out && (
@@ -323,6 +324,9 @@ function ChatView({ c }: { c: Conversation }) {
   const open = windowOpen(c.lastInboundAt, now);
   // a "محادثات فقط" account replies with text only; templates are for organisers
   const canTemplate = !isInbox;
+  // in test mode nothing reaches a number other than the test number: say so where they would type
+  const filters = b.useInboxFilters();
+  const testBlocked = !!filters?.testMode && !c.guestIsTest;
 
   useEffect(() => {
     if (c.unreadCount > 0) markRead(c._id).catch(() => {});
@@ -432,13 +436,23 @@ function ChatView({ c }: { c: Conversation }) {
       </div>
 
       <div className="pb-safe border-t border-line bg-surface px-3 py-2.5 lg:px-4">
+        {testBlocked && (
+          <p
+            role="status"
+            className="mb-2 flex items-start gap-2 rounded-lg bg-brass-soft px-3 py-2 text-[13px] leading-5 font-medium text-[#5e430f]"
+          >
+            <FlaskConical className="mt-0.5 size-4 shrink-0 text-brass" aria-hidden />
+            وضع التجربة مفعّل: لن تُرسل الرسالة إلى هذا الرقم
+          </p>
+        )}
         {open ? (
           <div className="flex items-end gap-2">
             {canTemplate && (
               <button
                 type="button"
+                disabled={testBlocked}
                 onClick={() => setTplOpen(true)}
-                className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-sunk"
+                className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-sunk disabled:opacity-35"
                 aria-label="إرسال قالب"
                 title="إرسال قالب"
               >
@@ -447,6 +461,7 @@ function ChatView({ c }: { c: Conversation }) {
             )}
             <textarea
               rows={1}
+              disabled={testBlocked}
               value={text}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
@@ -455,15 +470,18 @@ function ChatView({ c }: { c: Conversation }) {
                   void send();
                 }
               }}
-              placeholder="اكتب ردًا"
+              placeholder={testBlocked ? "الرد متوقف في وضع التجربة" : "اكتب ردًا"}
               aria-label="نص الرد"
               className="field max-h-36 min-h-11 flex-1 resize-none py-2.5 leading-6 [field-sizing:content]"
             />
             <button
               type="button"
               onClick={send}
-              disabled={!text.trim() || busy === "send"}
-              className="inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-pine text-white disabled:bg-pine/40"
+              disabled={testBlocked || !text.trim() || busy === "send"}
+              className={cx(
+                "inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-pine text-white",
+                testBlocked ? "disabled:bg-line-strong" : "disabled:bg-pine/40",
+              )}
               aria-label="إرسال"
             >
               {busy === "send" ? <Spinner className="size-5 text-white" /> : <SendHorizontal className="size-5 -scale-x-100" />}
@@ -479,7 +497,7 @@ function ChatView({ c }: { c: Conversation }) {
                 (canTemplate ? " يمكنك إرسال قالب معتمد." : " إرسال القوالب للمنظّم فقط.")}
             </p>
             {canTemplate && (
-              <Button size="sm" icon={<FileText className="size-[18px]" />} onClick={() => setTplOpen(true)}>
+              <Button size="sm" disabled={testBlocked} icon={<FileText className="size-[18px]" />} onClick={() => setTplOpen(true)}>
                 إرسال قالب
               </Button>
             )}

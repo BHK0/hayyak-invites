@@ -11,7 +11,7 @@ import {
   type TextareaHTMLAttributes,
 } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Loader2, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, Loader2, X } from "lucide-react";
 import { cx } from "../lib/format";
 import { TONE_CLASS, TONE_DOT, type Tone } from "../lib/labels";
 
@@ -556,7 +556,8 @@ export function ErrorNote({
       <p>{arabic}</p>
       {(code !== undefined || technical) && (
         <details className="mt-1" open={defaultOpen}>
-          <summary className="flex min-h-8 cursor-pointer items-center gap-1 text-[12px] font-medium opacity-80 select-none">
+          <summary className="group inline-flex min-h-8 cursor-pointer list-none items-center gap-1 text-[12px] font-medium underline decoration-dotted underline-offset-4 opacity-85 select-none [&::-webkit-details-marker]:hidden">
+            <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" aria-hidden />
             تفاصيل تقنية
           </summary>
           <p dir="ltr" className="pb-1 text-left text-[12px] leading-5 opacity-90 [overflow-wrap:anywhere]">

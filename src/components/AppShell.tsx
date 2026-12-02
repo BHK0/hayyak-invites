@@ -35,9 +35,16 @@ export function TestModeStrip({ on, settling = 0 }: { on: boolean; settling?: nu
         ) : (
           <FlaskConical className="size-[18px] shrink-0 text-brass" aria-hidden />
         )}
-        <p className="min-w-0">
-          {settling > 0 ? "جارٍ تفعيل وضع التجربة…" : "وضع التجربة مفعّل: لا تُرسل الرسائل إلا إلى رقم التجربة"}
-        </p>
+        {settling > 0 ? (
+          <p className="min-w-0">
+            <span className="block">جارٍ تفعيل وضع التجربة…</span>
+            <span className="block text-[13px] leading-5 font-normal">
+              الرسائل الجديدة تُرسل إلى رقم التجربة فقط. قد تكون رسائل سابقة في الطريق.
+            </span>
+          </p>
+        ) : (
+          <p className="min-w-0">وضع التجربة مفعّل: لا تُرسل الرسائل إلا إلى رقم التجربة</p>
+        )}
       </div>
     </div>
   );

@@ -14,7 +14,28 @@ Conventions
 - `(admin)` = admin only. Everything else = any allowed user (admin or member).
 - "query" = reactive (`useQuery`); "mutation" = `useMutation`; "action" = `useAction`.
 
-## Round 6 changes (safety review 3) — READ FIRST
+## Round 7 changes (safety review 4) — READ FIRST
+
+Status: **implemented and deployed to dev.**
+
+**Campaigns**
+- A campaign stores the template content it was reviewed with. If the template's text revision or approval status changes
+  while it runs, sending stops before the next message: the campaign becomes `paused` with
+  `pausedReason: "تغيّر نص القالب أو حالته بعد المراجعة؛ راجع القالب ثم اقبل التغيير أو أنشئ إرسالًا جديدًا"` and
+  `templateChangePending: true`; the affected row goes back to `queued` (not failed, not blocked).
+- NEW `campaigns.acceptTemplateChange({ campaignId })` (admin) → `null`: records the template's CURRENT content as reviewed for
+  this campaign (refused while the template is not APPROVED). Until then `campaigns.resume` throws
+  "تغيّر القالب بعد المراجعة؛ راجعه واقبل التغيير أولاً". Show the new text and a "قبول التغيير" button when `templateChangePending`.
+- `campaigns.get` adds `notRetryable: { closedNoResend, sentInOtherCampaign, mayHaveArrived, guestChanged, deliveryFailedAfterAccept }`
+  (counts; their sum + `retryableFailed` = failed count). `failedClosedNoResend` / `failedDuplicateBlocked` kept.
+
+**New refusal codes** (message/recipient `blocked`, with `errorArabic`): `auto_reply_outdated` (the guest changed their answer,
+number, or was removed, or auto-reply was switched off before the thank-you went out), `template_not_approved` (now also checked
+at dispatch for manual and test sends).
+
+**Audit text** for turning test mode on now reads "… أُذن بإرسالها قبل التفعيل وقد تكون في الطريق".
+
+## Round 6 changes (safety review 3)
 
 Status: **implemented and deployed to dev.**
 

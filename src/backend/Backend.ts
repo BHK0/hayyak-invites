@@ -80,6 +80,8 @@ export interface Backend {
     pause(id: string): Promise<unknown>;
     resume(id: string): Promise<unknown>;
     retryFailed(id: string): Promise<{ requeued: number; skippedDuplicates?: number }>;
+    /** record the template's current text as reviewed for this campaign (admin) */
+    acceptTemplateChange(id: string): Promise<unknown>;
     /** For recipients whose result is unknown: record them as not delivered, or send again (may duplicate). */
     resolveUncertain(
       target: { campaignId: string } | { recipientId: string },

@@ -173,6 +173,16 @@ export interface Campaign {
   failedClosedNoResend?: number;
   /** failed rows that retry will skip because the number was (or may have been) reached already */
   failedDuplicateBlocked?: number;
+  /** why the other failed rows are not retried; with retryableFailed they add up to the failed count */
+  notRetryable?: {
+    closedNoResend: number;
+    sentInOtherCampaign: number;
+    mayHaveArrived: number;
+    guestChanged: number;
+    deliveryFailedAfterAccept: number;
+  };
+  /** paused because the template's text or approval changed after review; an admin must accept the change */
+  templateChangePending?: boolean;
   status: CampaignStatus;
   counts: RecipientCounts;
   createdBy: string;

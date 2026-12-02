@@ -9,7 +9,8 @@ import type { Doc } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { CATEGORIES } from "./lib/categories";
 import { sortForSheet } from "./lib/mirror";
-import { firstOwnerOf, listAssignees, standingOwner } from "./lib/assignees";
+import { ensureAssignees, firstOwnerOf, listAssignees, standingOwner } from "./lib/assignees";
+import { ConvexError } from "convex/values";
 
 export const applyInitialSplit = internalMutation({
   args: { dryRun: v.optional(v.boolean()), overwrite: v.optional(v.boolean()) },
@@ -18,8 +19,8 @@ export const applyInitialSplit = internalMutation({
 
 export async function splitCore(ctx: MutationCtx, { dryRun, overwrite }: { dryRun?: boolean; overwrite?: boolean }) {
   {
+    await ensureAssignees(ctx); // same idempotent helper bootstrap uses
     const owners = await listAssignees(ctx);
-    if (owners.length < 4) throw new Error("split refused: run bootstrap:run first (needs the four owners)");
     const byNumber = owners.slice(0, 4);
     const guests = sortForSheet((await ctx.db.query("guests").collect()).filter((g) => !g.isTest));
     // The standing rule, in sheet order, counting the first owner's guests as they are reached.
@@ -53,6 +54,8 @@ export async function splitCore(ctx: MutationCtx, { dryRun, overwrite }: { dryRu
       if (!dryRun) await ctx.db.patch(g._id, { assigneeId: target });
       changed++;
     }
+    // Every real guest must end with an owner: refuse the whole write if the rule has no answer for some.
+    if (noRule > 0 && !dryRun) throw new ConvexError(`لا توجد قاعدة مسؤول لـ ${noRule} ضيف (فئة غير معروفة)؛ لم يُطبّق التوزيع`);
     if (!dryRun && changed > 0) {
       await ctx.db.insert("auditLog", { at: Date.now(), actorEmail: "cli", action: "assignments.split", detail: `${changed} ضيف` });
     }

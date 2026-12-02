@@ -347,9 +347,16 @@ export function createMockBackend(params: URLSearchParams): Backend {
         db.campaigns.find((c) => c._id === id)!.status = "paused";
         bump();
       },
+      acceptTemplateChange: async (id) => {
+        await wait(300);
+        requireAdmin();
+        db.campaigns.find((x) => x._id === id)!.templateChangePending = false;
+        bump();
+      },
       resume: async (id) => {
         await wait(200);
         const c = db.campaigns.find((x) => x._id === id)!;
+        if (c.templateChangePending) fail("تغيّر القالب بعد المراجعة؛ راجعه واقبل التغيير أولاً");
         c.status = db.recipients[id].some((r) => r.status === "queued") ? "running" : "done";
         c.pausedReason = undefined;
         bump();

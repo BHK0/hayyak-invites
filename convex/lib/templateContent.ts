@@ -10,6 +10,7 @@
 // still apply) and schedules one re-fetch (see templates.applyMetaStatuses).
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
+import { stableHash } from "./hash";
 
 export function normalizeBody(text: string): string {
   return text.replace(/\r\n/g, "\n").trim();
@@ -51,3 +52,20 @@ export async function adoptMetaBody(
   });
   return "adopted";
 }
+
+/** Hash of what a campaign reviewed: body text and buttons. */
+export function contentHash(t: Pick<Doc<"templates">, "bodyText" | "buttons">): string {
+  return stableHash(normalizeBody(t.bodyText) + "\u0000" + JSON.stringify(t.buttons));
+}
+
+/** Does the template still match what this campaign reviewed, and is it still APPROVED? */
+export function templateStillReviewed(
+  c: Pick<Doc<"campaigns">, "templateRevision" | "templateContentHash">,
+  t: Doc<"templates"> | null,
+): boolean {
+  if (!t || t.status !== "APPROVED") return false;
+  if ((t.contentRevision ?? 0) !== (c.templateRevision ?? 0)) return false;
+  return c.templateContentHash === undefined || c.templateContentHash === contentHash(t);
+}
+
+export const TEMPLATE_CHANGED_REASON = "تغيّر نص القالب أو حالته بعد المراجعة؛ راجع القالب ثم اقبل التغيير أو أنشئ إرسالًا جديدًا";

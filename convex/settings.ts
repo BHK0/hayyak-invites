@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { components } from "./_generated/api";
 import { adminEmail, effectiveRows, MAX_ALLOWED_EMAILS, normalizeEmail, requireAdmin, requireStaff, type Access, type Role } from "./lib/access";
 import { listAssignees } from "./lib/assignees";
@@ -10,7 +10,7 @@ import { namesFor } from "./lib/people";
 import { userError } from "./lib/errors";
 import { maskPhone } from "./lib/phone";
 import { isTestModeOn, normalizeTestRecipient } from "./lib/sendGuard";
-import { audit, defaultSettings, ensureSettings, readSettings } from "./lib/store";
+import { audit, defaultSettings, ensureSettings, readSettings, recountCampaign } from "./lib/store";
 import { vRole } from "./schema";
 
 /** The exact phrase an admin must type to turn test mode OFF. */
@@ -170,6 +170,18 @@ async function stopLiveSends(ctx: MutationCtx) {
     }
     cancelledMessages++;
   }
+  // Rows a worker claimed but has not prepared yet (no message): back to their paused campaign's queue.
+  const claimed = await ctx.db
+    .query("campaignRecipients")
+    .withIndex("by_status_attemptAt", (q) => q.eq("status", "sending"))
+    .collect();
+  const touched = new Set<string>();
+  for (const r of claimed) {
+    if (r.messageId) continue;
+    await ctx.db.patch(r._id, { status: "queued", attemptId: undefined, attemptAt: undefined, updatedAt: now });
+    touched.add(r.campaignId);
+  }
+  for (const id of touched) await recountCampaign(ctx, id as Id<"campaigns">);
   return { pausedCampaigns, cancelledMessages };
 }
 
@@ -183,7 +195,7 @@ export const setTestMode = mutation({
       // In the same transaction: nothing prepared under live mode may dispatch afterwards.
       const r = await stopLiveSends(ctx);
       const inFlight = await inFlightLive(ctx);
-      await audit(ctx, me.email, "testMode.on", `أُوقفت ${r.pausedCampaigns} حملة وأُلغيت ${r.cancelledMessages} رسالة؛ ${inFlight} سُلّمت لواتساب قبل التفعيل`);
+      await audit(ctx, me.email, "testMode.on", `أُوقفت ${r.pausedCampaigns} حملة وأُلغيت ${r.cancelledMessages} رسالة؛ ${inFlight} أُذن بإرسالها قبل التفعيل وقد تكون في الطريق`);
       return { testMode: true, ...r, inFlight };
     }
     if (confirmPhrase !== TEST_MODE_OFF_PHRASE) {
