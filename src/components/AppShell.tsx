@@ -2,7 +2,8 @@ import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { FileText, FlaskConical, Home, Loader2, LogOut, MessagesSquare, Send, Settings, UserX, Users } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import { cx } from "../lib/format";
-import { EmptyState, ErrorBoundary } from "./ui";
+import { EmptyState } from "./ui";
+import { ErrorBoundary, QuietBoundary } from "./boundary";
 
 const NAV = [
   { to: "/", label: "الرئيسية", icon: Home, end: true },
@@ -13,9 +14,23 @@ const NAV = [
   { to: "/settings", label: "الإعدادات", icon: Settings },
 ] as const;
 
+/**
+ * The last strip state read from the server. While a read is loading again or failing (a reconnect
+ * after the phone slept) the strip keeps showing what it last knew instead of vanishing.
+ */
+let lastStrip = { on: false, settling: 0 };
+function useStrip(read: { testMode?: boolean; testModeSettling?: number } | undefined) {
+  if (read) lastStrip = { on: !!read.testMode, settling: read.testModeSettling ?? 0 };
+  return lastStrip;
+}
+/** Shown in place of the strip while its read fails. */
+function LastStrip() {
+  return <TestModeStrip {...lastStrip} />;
+}
+
 export function TestModeBanner() {
-  const settings = useBackend().useSettings();
-  return <TestModeStrip on={!!settings?.testMode} settling={settings?.testModeSettling ?? 0} />;
+  const strip = useStrip(useBackend().useSettings());
+  return <TestModeStrip {...strip} />;
 }
 
 /**
@@ -50,6 +65,19 @@ export function TestModeStrip({ on, settling = 0 }: { on: boolean; settling?: nu
   );
 }
 
+/** Unread conversations on the inbox tab; its own component so a failed read cannot break the shell. */
+function UnreadBadge({ className }: { className: string }) {
+  const unread = useBackend().useDashboard()?.unreadConversations ?? 0;
+  if (unread <= 0) return null;
+  return <span className={cx("num font-semibold text-white", className)}>{unread}</span>;
+}
+
+/** The test-mode strip of the inbox-only shell, fed from the inbox data (it may not read settings). */
+function InboxTestStrip() {
+  const strip = useStrip(useBackend().useInboxFilters());
+  return <TestModeStrip {...strip} />;
+}
+
 export function Wordmark({ className }: { className?: string }) {
   return (
     <span className={cx("font-display leading-none text-pine", className)} lang="ar">
@@ -62,8 +90,6 @@ export function AppShell() {
   const backend = useBackend();
   const { email } = useSession();
   const { signOut } = backend.useAuthActions();
-  const dash = backend.useDashboard();
-  const unread = dash?.unreadConversations ?? 0;
   const loc = useLocation();
   // the inbox is a fixed-height, two-pane view; on phones an open chat also hides the tab bar
   const isInbox = loc.pathname.startsWith("/inbox");
@@ -92,8 +118,10 @@ export function AppShell() {
             >
               <Icon className="size-5 shrink-0" aria-hidden />
               <span className="flex-1">{label}</span>
-              {to === "/inbox" && unread > 0 && (
-                <span className="num rounded-full bg-pine px-2 text-[12px] leading-5 font-semibold text-white">{unread}</span>
+              {to === "/inbox" && (
+                <QuietBoundary>
+                  <UnreadBadge className="rounded-full bg-pine px-2 text-[12px] leading-5" />
+                </QuietBoundary>
               )}
             </NavLink>
           ))}
@@ -114,14 +142,16 @@ export function AppShell() {
       </aside>
 
       <div className={cx("min-w-0 flex-1", isInbox && "flex h-dvh flex-col")}>
-        <TestModeBanner />
+        <QuietBoundary fallback={<LastStrip />}>
+          <TestModeBanner />
+        </QuietBoundary>
         <main
           className={cx(
             "mx-auto w-full",
             isInbox ? "min-h-0 max-w-6xl flex-1 lg:px-8 lg:py-6" : "max-w-5xl px-4 pb-28 lg:px-8 lg:pb-12",
           )}
         >
-          <ErrorBoundary resetKey={loc.pathname}>
+          <ErrorBoundary resetKey={loc.pathname} gutter={isInbox}>
             <Outlet />
           </ErrorBoundary>
         </main>
@@ -159,10 +189,10 @@ export function AppShell() {
                     <Icon className="size-[21px]" aria-hidden strokeWidth={isActive ? 2.2 : 1.8} />
                   </span>
                   <span className="whitespace-nowrap">{label}</span>
-                  {to === "/inbox" && unread > 0 && (
-                    <span className="num absolute top-1.5 left-[calc(50%-22px)] min-w-5 rounded-full bg-no px-1.5 text-center text-[11px] leading-5 font-semibold text-white">
-                      {unread}
-                    </span>
+                  {to === "/inbox" && (
+                    <QuietBoundary>
+                      <UnreadBadge className="absolute top-1.5 left-[calc(50%-22px)] min-w-5 rounded-full bg-no px-1.5 text-center text-[11px] leading-5" />
+                    </QuietBoundary>
                   )}
                 </>
               )}
@@ -206,17 +236,17 @@ export function InboxOnlyHeader({ className }: { className?: string }) {
 }
 
 export function InboxShell() {
-  const backend = useBackend();
   const { assignee } = useSession();
-  const filters = backend.useInboxFilters();
   const loc = useLocation();
   const inChat = /^\/inbox\/[^/]+/.test(loc.pathname);
   return (
     <div className="flex h-dvh flex-col">
-      <TestModeStrip on={!!filters?.testMode} settling={filters?.testModeSettling ?? 0} />
+      <QuietBoundary fallback={<LastStrip />}>
+        <InboxTestStrip />
+      </QuietBoundary>
       <InboxOnlyHeader className={cx(inChat && "hidden lg:block")} />
       <main className="mx-auto min-h-0 w-full max-w-6xl flex-1 lg:px-8 lg:py-6">
-        <ErrorBoundary resetKey={loc.pathname}>
+        <ErrorBoundary resetKey={loc.pathname} gutter>
           {assignee ? (
             <Outlet />
           ) : (

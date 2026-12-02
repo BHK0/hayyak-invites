@@ -43,6 +43,11 @@ export interface Backend {
   kind: "convex" | "mock";
 
   useMe(): Me | undefined;
+  /**
+   * True while the connection carries a confirmed session. Data queries are not requested
+   * otherwise (they stay "loading"), so a token refresh or reconnect never runs them signed out.
+   */
+  useAuthReady(): boolean;
   useAuthActions(): {
     signInWithGoogle(): Promise<void>;
     signOut(): Promise<void>;

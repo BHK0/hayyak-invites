@@ -4,9 +4,12 @@
 // stale=1 to make the first campaign start fail as "preview out of date",
 // role=inbox for a "محادثات فقط" account (linked to إبراهيم المقبل; add owner=none for an unlinked one),
 // settling=2 to see test mode still settling.
+// Connection faults (authBlip=N, authDrop=N, authGone=1, outdated=1, faultAt=S) are described at `fault` below.
 import { useMemo, useSyncExternalStore } from "react";
 import { ConvexError } from "convex/values";
 import type { Backend } from "../backend/Backend";
+import { clearSigningOut, markSigningOut } from "../backend/authIntent";
+import { SIGNED_OUT_TEXT } from "../lib/errors";
 import { CATEGORIES } from "../lib/categories";
 import { renderBody, toLocalPhone, windowOpen } from "../lib/format";
 import type { Audience, Conversation, CountSet, Guest, InboxFilter, Me, Recipient, Rsvp } from "../lib/types";
@@ -67,9 +70,57 @@ export function createMockBackend(params: URLSearchParams): Backend {
     return () => listeners.delete(l);
   };
   const useVersion = () => useSyncExternalStore(subscribe, () => version);
+
+  /*
+   * Connection faults, to rehearse coming back from the background. Each starts `faultAt`
+   * seconds after load (default 2) so the screen first loads normally:
+   *   authBlip=N  every query fails "not signed in" for N seconds while the client still thinks it
+   *               is signed in (the worst case: the server saw no session), then recovers
+   *   authDrop=N  the client itself loses the session for N seconds: queries are skipped and
+   *               me reads signed out, then the session returns
+   *   authGone=1  like authBlip, but the session never comes back
+   *   outdated=1  every query fails the way an old build does after a deploy
+   *   queryError=N every query fails with an ordinary server error for N seconds (the red card;
+   *               its retry button works once the N seconds are over)
+   */
+  const fault =
+    params.get("authBlip") !== null
+      ? { mode: "blip" as const, secs: Number(params.get("authBlip")) || 4 }
+      : params.get("authDrop") !== null
+        ? { mode: "drop" as const, secs: Number(params.get("authDrop")) || 4 }
+        : params.get("authGone") !== null
+          ? { mode: "blip" as const, secs: Infinity }
+          : params.get("outdated") !== null
+            ? { mode: "outdated" as const, secs: Infinity }
+            : params.get("queryError") !== null
+              ? { mode: "other" as const, secs: Number(params.get("queryError")) || 4 }
+              : null;
+  let faultOn = false;
+  if (fault) {
+    const at = (Number(params.get("faultAt") ?? 2) || 0) * 1000;
+    setTimeout(() => {
+      faultOn = true;
+      bump();
+    }, at);
+    if (Number.isFinite(fault.secs))
+      setTimeout(() => {
+        faultOn = false;
+        bump();
+      }, at + fault.secs * 1000);
+  }
+  const authReady = () => !(faultOn && fault?.mode === "drop");
+
   function useDerived<T>(fn: () => T, deps: unknown[]): T | undefined {
     const v = useVersion();
-    return useMemo(fn, [v, ...deps]);
+    const value = useMemo(fn, [v, ...deps]);
+    if (faultOn && fault?.mode === "blip") throw new ConvexError(SIGNED_OUT_TEXT);
+    if (faultOn && fault?.mode === "outdated")
+      throw new Error(
+        "[CONVEX Q(inbox:conversations)] [Request ID: 5c1d0e2f] Server Error\nArgumentValidationError: Object contains extra field `filter` that is not in the validator.",
+      );
+    if (faultOn && fault?.mode === "other") throw new ConvexError("تعذّر قراءة البيانات من الخادم.");
+    if (!authReady()) return undefined; // skipped, as the real adapter does without a confirmed session
+    return value;
   }
   const fail = (msg: string): never => {
     throw new ConvexError(msg);
@@ -117,15 +168,21 @@ export function createMockBackend(params: URLSearchParams): Backend {
     kind: "mock",
     useMe: () => {
       useVersion();
-      return me;
+      return authReady() ? me : { status: "signedOut" };
+    },
+    useAuthReady: () => {
+      useVersion();
+      return authReady();
     },
     useAuthActions: () => ({
       signInWithGoogle: async () => {
+        clearSigningOut();
         await wait();
         me = { status: "signedIn", email: "organiser@example.com", role: "admin" };
         bump();
       },
       signOut: async () => {
+        markSigningOut();
         me = { status: "signedOut" };
         bump();
       },

@@ -1,5 +1,4 @@
 import {
-  Component,
   useEffect,
   useId,
   useLayoutEffect,
@@ -230,25 +229,6 @@ export function ErrorState({ text, onRetry }: { text: string; onRetry?: () => vo
       )}
     </div>
   );
-}
-
-export class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: string }, { error: Error | null }> {
-  state = { error: null as Error | null };
-  static getDerivedStateFromError(error: Error) {
-    return { error };
-  }
-  componentDidUpdate(prev: { resetKey?: string }) {
-    if (prev.resetKey !== this.props.resetKey && this.state.error) this.setState({ error: null });
-  }
-  render() {
-    if (this.state.error) {
-      const msg = /[؀-ۿ]/.test(this.state.error.message)
-        ? this.state.error.message
-        : "حدث خطأ أثناء جلب البيانات من الخادم.";
-      return <ErrorState text={msg} onRetry={() => this.setState({ error: null })} />;
-    }
-    return this.props.children;
-  }
 }
 
 /* ---------- Form controls ---------- */

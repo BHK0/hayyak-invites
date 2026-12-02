@@ -1,6 +1,14 @@
 import { useMemo, type ReactNode } from "react";
-import { ConvexReactClient, useAction, useConvex, useConvexAuth, useMutation, useQuery } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
+import {
+  ConvexReactClient,
+  useAction,
+  useConvex,
+  useConvexAuth,
+  useMutation,
+  useQuery,
+  type OptionalRestArgsOrSkip,
+} from "convex/react";
+import type { FunctionReference, FunctionReturnType } from "convex/server";
 import { ConvexAuthProvider, useAuthActions } from "@convex-dev/auth/react";
 import { useOauth, useSignInWithGoogle } from "@convex-dev/auth/methods/google/react";
 import { api } from "../../convex/_generated/api";
@@ -8,6 +16,7 @@ import type { Id } from "../../convex/_generated/dataModel";
 import type { Backend } from "./Backend";
 import { BackendContext } from "./context";
 import { errorText } from "../lib/errors";
+import { clearSigningOut, markSigningOut } from "./authIntent";
 import type { AccountEvent, Campaign, Me, MessageEvent, Recipient, SendOutcome, Template } from "../lib/types";
 
 const convex = new ConvexReactClient(import.meta.env.VITE_CONVEX_URL as string);
@@ -114,9 +123,35 @@ function toOutcome(r: FunctionReturnType<typeof api.inbox.sendText>): SendOutcom
   return { status: r.status, errorCode: r.errorCode, errorMessage: r.errorMessage, rateLimited: r.rateLimited };
 }
 
+/* ---------- auth-gated queries ---------- */
+
+/**
+ * The connection carries a session the server has confirmed. `useConvexAuth` turns
+ * `isAuthenticated` off while Convex Auth has no token (refresh failed, token cleared) and
+ * `isLoading` on while a session is being (re)established, so both are checked.
+ */
+function useAuthReady(): boolean {
+  const auth = useConvexAuth();
+  return auth.isAuthenticated && !auth.isLoading;
+}
+
+/**
+ * `useQuery` that is only requested while the session is confirmed; otherwise it is skipped and
+ * reads as loading (undefined). Every data query goes through this. `me.get` does not: it is the
+ * one query built to answer signed-out callers.
+ */
+function useAuthedQuery<Q extends FunctionReference<"query">>(
+  query: Q,
+  ...args: OptionalRestArgsOrSkip<Q>
+): FunctionReturnType<Q> | undefined {
+  const ready = useAuthReady();
+  const gated = (ready ? args : ["skip"]) as OptionalRestArgsOrSkip<Q>;
+  return useQuery(query, ...gated);
+}
+
 /** templateId -> Arabic title, for showing campaigns by their template's title. */
 function useTemplateTitles() {
-  const list = useQuery(api.templates.list, {});
+  const list = useAuthedQuery(api.templates.list, {});
   return useMemo(() => (list ? new Map<string, string | undefined>(list.map((t) => [t._id, t.title])) : undefined), [list]);
 }
 
@@ -144,14 +179,19 @@ const backend: Backend = {
       };
     }, [auth.isLoading, me]);
   },
+  useAuthReady,
   useAuthActions() {
-    const { signOut } = useAuthActions();
+    const { signOut: authSignOut } = useAuthActions();
     const { signIn } = useSignInWithGoogle(api.auth);
     const { flowError } = useOauth();
     return useMemo(
       () => ({
-        signOut,
+        signOut: async () => {
+          markSigningOut();
+          await authSignOut();
+        },
         signInWithGoogle: async () => {
+          clearSigningOut();
           const r = await signIn();
           if (r.status === "error") throw r.userError.cause;
         },
@@ -165,12 +205,12 @@ const backend: Backend = {
                 ? errorText(flowError.cause)
                 : "تعذّر تسجيل الدخول. حاول مرة أخرى.",
       }),
-      [signOut, signIn, flowError],
+      [authSignOut, signIn, flowError],
     );
   },
 
   useDashboard() {
-    const d = useQuery(api.dashboard.get, {});
+    const d = useAuthedQuery(api.dashboard.get, {});
     return useMemo(
       () =>
         d && {
@@ -186,7 +226,7 @@ const backend: Backend = {
   },
 
   useGuests(f) {
-    const list = useQuery(api.guests.list, {
+    const list = useAuthedQuery(api.guests.list, {
       search: f.search,
       category: f.category,
       rsvp: f.rsvp,
@@ -195,10 +235,10 @@ const backend: Backend = {
     return useMemo(() => list?.map((g) => ({ ...g, delivery: g.invitationDelivery })), [list]);
   },
   useGuestCounts(f) {
-    return useQuery(api.guests.counts, { search: f.search, rsvp: f.rsvp });
+    return useAuthedQuery(api.guests.counts, { search: f.search, rsvp: f.rsvp });
   },
   useAssignees(enabled = true) {
-    return useQuery(api.settings.assignees, enabled ? {} : "skip");
+    return useAuthedQuery(api.settings.assignees, enabled ? {} : "skip");
   },
   useGuestActions() {
     const create = useMutation(api.guests.create);
@@ -226,7 +266,7 @@ const backend: Backend = {
   },
 
   useTemplates() {
-    const list = useQuery(api.templates.list, {});
+    const list = useAuthedQuery(api.templates.list, {});
     return useMemo(() => list?.map(toTemplate), [list]);
   },
   useTemplateActions() {
@@ -248,17 +288,17 @@ const backend: Backend = {
   },
 
   useCampaigns() {
-    const list = useQuery(api.campaigns.list, {});
+    const list = useAuthedQuery(api.campaigns.list, {});
     const titles = useTemplateTitles();
     return useMemo(() => (list && titles ? list.map((c) => toCampaign(c, titles)) : undefined), [list, titles]);
   },
   useCampaign(id) {
-    const c = useQuery(api.campaigns.get, id ? { id: kid(id) } : "skip");
+    const c = useAuthedQuery(api.campaigns.get, id ? { id: kid(id) } : "skip");
     const titles = useTemplateTitles();
     return useMemo(() => (c === undefined || !titles ? undefined : c === null ? null : toCampaign(c, titles)), [c, titles]);
   },
   useRecipients(id, status) {
-    const list = useQuery(api.campaigns.recipients, id ? { campaignId: kid(id), status } : "skip");
+    const list = useAuthedQuery(api.campaigns.recipients, id ? { campaignId: kid(id), status } : "skip");
     return useMemo(() => list?.map(toRecipient), [list]);
   },
   useCampaignActions() {
@@ -309,10 +349,10 @@ const backend: Backend = {
   useConversations(search, filter) {
     const f =
       filter?.kind === "assignee" ? { kind: "assignee" as const, assigneeId: filter.assigneeId as Id<"assignees"> } : filter;
-    return useQuery(api.inbox.conversations, { search, filter: f });
+    return useAuthedQuery(api.inbox.conversations, { search, filter: f });
   },
   useInboxFilters() {
-    const res = useQuery(api.inbox.filters, {});
+    const res = useAuthedQuery(api.inbox.filters, {});
     return useMemo(() => {
       if (!res) return undefined;
       const list = res.chips;
@@ -330,10 +370,10 @@ const backend: Backend = {
     }, [res]);
   },
   useMessages(conversationId) {
-    return useQuery(api.inbox.messages, conversationId ? { conversationId: cid(conversationId), limit: 200 } : "skip");
+    return useAuthedQuery(api.inbox.messages, conversationId ? { conversationId: cid(conversationId), limit: 200 } : "skip");
   },
   useMessageEvents(messageId) {
-    const list = useQuery(api.inbox.messageEvents, messageId ? { messageId: messageId as Id<"messages"> } : "skip");
+    const list = useAuthedQuery(api.inbox.messageEvents, messageId ? { messageId: messageId as Id<"messages"> } : "skip");
     return useMemo(() => list?.map(toEvent), [list]);
   },
   useInboxActions() {
@@ -352,7 +392,7 @@ const backend: Backend = {
   },
 
   useSettings() {
-    const s = useQuery(api.settings.get, {});
+    const s = useAuthedQuery(api.settings.get, {});
     return useMemo(
       () =>
         s && {
@@ -376,13 +416,13 @@ const backend: Backend = {
     );
   },
   useAllowedEmails() {
-    return useQuery(api.settings.allowedEmails, {});
+    return useAuthedQuery(api.settings.allowedEmails, {});
   },
   useAuditLog(enabled) {
-    return useQuery(api.settings.auditLog, enabled ? { limit: 200 } : "skip");
+    return useAuthedQuery(api.settings.auditLog, enabled ? { limit: 200 } : "skip");
   },
   useAccountEvents(enabled) {
-    const list = useQuery(api.settings.accountEvents, enabled ? { limit: 50 } : "skip");
+    const list = useAuthedQuery(api.settings.accountEvents, enabled ? { limit: 50 } : "skip");
     return useMemo(() => list?.map(toAccountEvent), [list]);
   },
   useSettingsActions() {
@@ -407,7 +447,7 @@ const backend: Backend = {
   },
 
   useSheetStatus() {
-    return useQuery(api.sheet.status, {});
+    return useAuthedQuery(api.sheet.status, {});
   },
   useSheetActions() {
     const importGuests = useAction(api.sheet.importGuests);
