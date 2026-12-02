@@ -9,7 +9,7 @@ import { internalMutation } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
 import { CATEGORIES } from "./lib/categories";
 import { PURPOSE_DRAFTS, TEST_DRAFT, TEST_GUEST_NAME, type DraftSpec } from "./lib/drafts";
-import { normalizeSaudiMobile } from "./lib/phone";
+import { normalizeTestRecipient } from "./lib/sendGuard";
 import { defaultSettings } from "./lib/store";
 import { validateTemplate } from "./lib/templates";
 
@@ -17,6 +17,7 @@ export type BootstrapResult = {
   settings: "created" | "existing";
   templatesCreated: string[];
   templatesSkipped: string[];
+  titlesAdded: string[];
   testGuest: "created" | "existing" | "noTestRecipient";
 };
 
@@ -28,7 +29,7 @@ async function insertDraft(ctx: MutationCtx, d: DraftSpec, now: number) {
 
 export async function bootstrapCore(ctx: MutationCtx): Promise<BootstrapResult> {
   const now = Date.now();
-  const out: BootstrapResult = { settings: "existing", templatesCreated: [], templatesSkipped: [], testGuest: "existing" };
+  const out: BootstrapResult = { settings: "existing", templatesCreated: [], templatesSkipped: [], titlesAdded: [], testGuest: "existing" };
 
   // (a) settings: insert only. Never patch an existing row here.
   const existingSettings = await ctx.db.query("settings").first();
@@ -39,6 +40,13 @@ export async function bootstrapCore(ctx: MutationCtx): Promise<BootstrapResult> 
 
   // (b) drafts by purpose, (c) the test draft by name.
   const templates = await ctx.db.query("templates").collect();
+  // Arabic titles for drafts this bootstrap created earlier (matched by Meta name, only when missing).
+  for (const d of [...PURPOSE_DRAFTS, TEST_DRAFT]) {
+    for (const t of templates.filter((x) => x.name === d.name && !x.title)) {
+      await ctx.db.patch(t._id, { title: d.title });
+      out.titlesAdded.push(d.name);
+    }
+  }
   for (const d of PURPOSE_DRAFTS) {
     const taken = templates.some((t) => t.purpose === d.purpose) || templates.some((t) => t.name === d.name);
     if (taken) out.templatesSkipped.push(d.name);
@@ -54,7 +62,7 @@ export async function bootstrapCore(ctx: MutationCtx): Promise<BootstrapResult> 
   }
 
   // (d) the test guest.
-  const phone = normalizeSaudiMobile(process.env.WHATSAPP_TEST_RECIPIENT);
+  const phone = normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT);
   if (!phone) {
     out.testGuest = "noTestRecipient";
   } else {

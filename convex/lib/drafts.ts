@@ -30,6 +30,7 @@ export const RSVP_BUTTONS = [
 
 export type DraftSpec = {
   name: string;
+  title: string;
   purpose: "invitation" | "rsvp" | "reminder" | "custom";
   metaCategory: "MARKETING" | "UTILITY";
   bodyText: string;
@@ -39,14 +40,15 @@ export type DraftSpec = {
 
 /** Created when no template with the same purpose exists. */
 export const PURPOSE_DRAFTS: DraftSpec[] = [
-  { name: "hayyak_invitation", purpose: "invitation", metaCategory: "MARKETING", bodyText: INVITATION_TEXT, exampleName: "محمد العتيبي", buttons: [] },
-  { name: "hayyak_rsvp", purpose: "rsvp", metaCategory: "MARKETING", bodyText: RSVP_TEXT, exampleName: "محمد العتيبي", buttons: RSVP_BUTTONS },
-  { name: "hayyak_reminder", purpose: "reminder", metaCategory: "MARKETING", bodyText: REMINDER_TEXT, exampleName: "محمد العتيبي", buttons: [] },
+  { name: "hayyak_invitation", title: "الدعوة", purpose: "invitation", metaCategory: "MARKETING", bodyText: INVITATION_TEXT, exampleName: "محمد العتيبي", buttons: [] },
+  { name: "hayyak_rsvp", title: "تأكيد الحضور", purpose: "rsvp", metaCategory: "MARKETING", bodyText: RSVP_TEXT, exampleName: "محمد العتيبي", buttons: RSVP_BUTTONS },
+  { name: "hayyak_reminder", title: "التذكير", purpose: "reminder", metaCategory: "MARKETING", bodyText: REMINDER_TEXT, exampleName: "محمد العتيبي", buttons: [] },
 ];
 
 /** The lead's end-to-end test template; created when no template has this name. */
 export const TEST_DRAFT: DraftSpec = {
   name: "hayyak_test_rsvp",
+  title: "قالب تجريبي",
   purpose: "custom",
   metaCategory: "MARKETING",
   bodyText: TEST_RSVP_TEXT,

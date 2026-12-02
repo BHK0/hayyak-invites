@@ -65,16 +65,17 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
 /** Arabic sentence for a send that did not go out cleanly, or null when it was sent. */
 export function sendProblem(r: SendOutcome): string | null {
-  const why = r.errorMessage ? `: ${r.errorMessage}` : "";
+  const reason = r.errorArabic ?? (r.errorMessage && /[\u0600-\u06FF]/.test(r.errorMessage) ? r.errorMessage : undefined);
+  const why = reason ? `: ${reason}` : "";
   switch (r.status) {
     case "sent":
       return null;
     case "blocked":
       return `حُجبت الرسالة ولم تُرسل${why}`;
     case "failed":
-      return r.rateLimited ? `تجاوزنا حد الإرسال لدى Meta. انتظر قليلًا ثم حاول${why}` : `لم تُرسل الرسالة${why}`;
+      return r.rateLimited ? `تجاوزنا حد الإرسال لدى واتساب. انتظر قليلًا ثم حاول${why}` : `لم تُرسل الرسالة${why}`;
     case "uncertain":
-      return "لم يتأكد وصول الرسالة إلى Meta. راجع حالتها قبل أن تعيد الإرسال.";
+      return "لا نعرف إن وصلت الرسالة إلى واتساب. راجع حالتها في المحادثة قبل أن تعيد الإرسال.";
   }
 }
 

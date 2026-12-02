@@ -1,6 +1,7 @@
 // Development-only in-memory backend for ?mock=1. Never shipped (see src/main.tsx).
 // Options in the URL: role=member to see the member view, me=out / me=denied for the
-// sign-in states, test=off to see the app without the test-mode banner (mock data only).
+// sign-in states, test=off to see the app without the test-mode banner (mock data only),
+// stale=1 to make the first campaign start fail as "preview out of date".
 import { useMemo, useSyncExternalStore } from "react";
 import { ConvexError } from "convex/values";
 import type { Backend } from "../backend/Backend";
@@ -22,6 +23,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
         ? { status: "notAllowed", email: "someone@example.com" }
         : { status: "signedIn", email: role === "admin" ? "organiser@example.com" : "helper.one@example.com", role };
 
+  let staleOnce = params.get("stale") === "1";
   let version = 0;
   const listeners = new Set<() => void>();
   const bump = () => {
@@ -71,7 +73,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
   const recount = (id: string) => {
     const c = db.campaigns.find((x) => x._id === id)!;
     const rs = db.recipients[id] ?? [];
-    const n = { total: rs.length, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0 };
+    const n = { total: rs.length, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 };
     rs.forEach((r) => n[r.status]++);
     c.counts = n;
   };
@@ -123,6 +125,19 @@ export function createMockBackend(params: URLSearchParams): Backend {
               toLocalPhone(g.phone).includes(q),
           );
       }, [f.search, f.category, f.rsvp]),
+    useGuestCounts: (f) =>
+      useDerived(() => {
+        const q = f.search?.trim();
+        const gs = db.guests
+          .filter((g) => !f.rsvp || g.rsvp === f.rsvp)
+          .filter((g) => !q || g.name.includes(q) || toLocalPhone(g.phone).includes(q));
+        const real = gs.filter((g) => !g.isTest);
+        return {
+          total: real.length,
+          byCategory: CATEGORIES.map((c) => ({ category: c, count: real.filter((g) => g.category === c).length })),
+          testGuests: gs.length - real.length,
+        };
+      }, [f.search, f.rsvp]),
     useGuestActions: () => ({
       create: async (input) => {
         await wait();
@@ -205,8 +220,11 @@ export function createMockBackend(params: URLSearchParams): Backend {
         const limited = db.settings.testMode;
         const list = limited ? db.guests.filter((g) => g.isTest) : gs;
         return {
+          previewToken: `p${Date.now()}`,
           count: list.length,
+          audienceCount: gs.length,
           alreadySent: limited ? 0 : Math.min(3, gs.length),
+          skippedInvitedAlready: !limited && t.purpose === "invitation" ? 2 : 0,
           testModeLimited: limited,
           samples: list.slice(0, 3).map((g) => ({
             name: g.name,
@@ -216,9 +234,14 @@ export function createMockBackend(params: URLSearchParams): Backend {
           buttons: t.buttons.map((b) => b.text),
         };
       },
-      start: async (templateId, audience) => {
+      start: async (templateId, audience, previewToken) => {
         await wait(600);
         requireAdmin();
+        if (!previewToken) fail("اعرض المعاينة أولًا.");
+        if (staleOnce) {
+          staleOnce = false;
+          fail("تغيّرت البيانات منذ المعاينة؛ اعرض المعاينة من جديد ثم أرسل");
+        }
         const t = db.templates.find((x) => x._id === templateId)!;
         const list = db.settings.testMode ? db.guests.filter((g) => g.isTest) : audienceGuests(audience);
         const _id = `k${Date.now()}`;
@@ -229,10 +252,11 @@ export function createMockBackend(params: URLSearchParams): Backend {
           _id,
           templateId,
           templateName: t.name,
+          templateTitle: t.title,
           purpose: t.purpose,
           audience,
           status: "running",
-          counts: { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0 },
+          counts: { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 },
           createdBy: me.status === "signedIn" ? me.email : "",
           createdAt: Date.now(),
           testMode: db.settings.testMode,
@@ -276,14 +300,26 @@ export function createMockBackend(params: URLSearchParams): Backend {
         recount(id);
         bump();
       },
-      markUncertainFailed: async (id) => {
+      resolveUncertain: async (target, as, confirmPhrase) => {
         await wait(300);
-        db.recipients[id].forEach(
-          (r) => r.status === "sending" && ((r.status = "failed"), (r.uncertain = false), (r.errorMessage = "عُلّم فاشلًا يدويًا")),
-        );
-        db.campaigns.find((c) => c._id === id)!.uncertain = 0;
+        requireAdmin();
+        if (as === "resend" && confirmPhrase !== "إعادة الإرسال") fail("عبارة التأكيد غير مطابقة.");
+        const id = "campaignId" in target ? target.campaignId : Object.keys(db.recipients).find((k) => db.recipients[k].some((r) => r._id === target.recipientId))!;
+        let resolved = 0;
+        db.recipients[id].forEach((r) => {
+          if (r.status !== "uncertain" || ("recipientId" in target && r._id !== target.recipientId)) return;
+          resolved++;
+          if (as === "resend") {
+            r.status = "queued";
+            r.errorArabic = r.errorMessage = undefined;
+          } else {
+            r.status = "failed";
+            r.errorArabic = "سُجّلت على أنها لم تصل، ولن يُعاد إرسالها.";
+          }
+        });
         recount(id);
         bump();
+        return { resolved, skippedDuplicates: 0 };
       },
       testSend: async () => {
         await wait(700);
@@ -320,7 +356,8 @@ export function createMockBackend(params: URLSearchParams): Backend {
           kind: "text",
           body: text,
           status: blocked ? "blocked" : "sent",
-          errorMessage: blocked ? "وضع التجربة: الرقم ليس رقم التجربة" : undefined,
+          errorArabic: blocked ? "حُجبت لأن وضع التجربة مفعّل والرقم ليس رقم التجربة." : undefined,
+          sentByName: "عبدالرحمن",
           createdAt: Date.now(),
           sentByEmail: me.status === "signedIn" ? me.email : undefined,
         });
@@ -328,7 +365,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
         c.lastPreview = text;
         bump();
         return blocked
-          ? { status: "blocked" as const, errorMessage: "وضع التجربة: الرقم ليس رقم التجربة" }
+          ? { status: "blocked" as const, errorArabic: "وضع التجربة مفعّل والرقم ليس رقم التجربة" }
           : { status: "sent" as const };
       },
       sendTemplate: async (id, templateId) => {
@@ -344,14 +381,15 @@ export function createMockBackend(params: URLSearchParams): Backend {
           body: renderBody(t.bodyText, g?.greetingName ?? g?.name ?? ""),
           buttons: t.buttons.map((b) => b.text),
           status: blocked ? "blocked" : "sent",
-          errorMessage: blocked ? "وضع التجربة: الرقم ليس رقم التجربة" : undefined,
+          errorArabic: blocked ? "حُجبت لأن وضع التجربة مفعّل والرقم ليس رقم التجربة." : undefined,
+          sentByName: "عبدالرحمن",
           createdAt: Date.now(),
         });
         c.lastMessageAt = Date.now();
-        c.lastPreview = `قالب: ${t.name}`;
+        c.lastPreview = `قالب: ${t.title ?? t.name}`;
         bump();
         return blocked
-          ? { status: "blocked" as const, errorMessage: "وضع التجربة: الرقم ليس رقم التجربة" }
+          ? { status: "blocked" as const, errorArabic: "وضع التجربة مفعّل والرقم ليس رقم التجربة" }
           : { status: "sent" as const };
       },
     }),
@@ -367,8 +405,18 @@ export function createMockBackend(params: URLSearchParams): Backend {
         if (!on && phrase !== "إيقاف وضع التجربة") fail("عبارة التأكيد غير مطابقة.");
         // Mock only: flips local state, nothing is sent anywhere.
         db.settings.testMode = on;
+        let pausedCampaigns = 0;
+        if (on)
+          db.campaigns.forEach((c) => {
+            if (c.status === "running" || c.status === "queued") {
+              c.status = "paused";
+              c.pausedReason = "فُعّل وضع التجربة";
+              pausedCampaigns++;
+            }
+          });
         log("settings.testMode", on ? "on" : "off");
         bump();
+        return { testMode: on, pausedCampaigns, cancelledMessages: pausedCampaigns ? 3 : 0 };
       },
       setAutoReply: async (v) => {
         await wait();

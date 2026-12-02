@@ -4,6 +4,8 @@ import { internal } from "./_generated/api";
 import { requireUser } from "./lib/access";
 import { userError } from "./lib/errors";
 import { windowOpen } from "./lib/store";
+import { errorArabic } from "./lib/metaErrors";
+import { namesFor } from "./lib/people";
 import type { SendResult } from "./whatsapp/send";
 
 export const conversations = query({
@@ -66,6 +68,7 @@ export const messages = query({
       .withIndex("by_conversation", (q) => q.eq("conversationId", conversationId))
       .order("desc")
       .take(n);
+    const names = await namesFor(ctx, rows.map((m) => (m.direction === "out" ? m.sentByEmail : undefined)));
     return rows.reverse().map((m) => ({
       _id: m._id,
       direction: m.direction,
@@ -77,6 +80,8 @@ export const messages = query({
       errorCode: m.errorCode,
       errorMessage: m.errorMessage,
       sentByEmail: m.sentByEmail,
+      sentByName: m.direction === "out" ? names.get(m.sentByEmail ?? "") ?? "فريق التطبيق" : undefined,
+      errorArabic: m.errorCode || m.errorMessage ? errorArabic(m.errorCode, m.errorMessage) : undefined,
       sendState: m.sendState,
       pricingCategory: m.pricingCategory,
       billable: m.billable,
@@ -107,6 +112,8 @@ export const messageEvents = query({
       errorTitle: e.errorTitle,
       errorMessage: e.errorMessage,
       errorDetails: e.errorDetails,
+      errorArabic: e.errorCode || e.errorMessage ? errorArabic(e.errorCode, e.errorMessage) : undefined,
+      repeats: e.repeats,
       pricingCategory: e.pricingCategory,
       pricingModel: e.pricingModel,
       pricingType: e.pricingType,
@@ -132,11 +139,13 @@ export const conversationForSend = internalQuery({
   handler: async (ctx, { conversationId }) => {
     const c = await ctx.db.get(conversationId);
     if (!c) return null;
+    // Greet by the guest's name only if that guest's CURRENT phone is this conversation's phone.
     const g = c.guestId ? await ctx.db.get(c.guestId) : null;
+    const guest = g && g.phone === c.phone ? g : null;
     return {
       phone: c.phone,
       windowOpen: windowOpen(c.lastInboundAt, Date.now()),
-      greetingName: g ? g.greetingName?.trim() || g.name : c.profileName,
+      greetingName: guest ? guest.greetingName?.trim() || guest.name : c.profileName?.trim() || undefined,
     };
   },
 });

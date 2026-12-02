@@ -4,19 +4,29 @@
 // internal.whatsapp.send.send. A vitest test fails if any other file contains
 // a fetch to a /messages endpoint.
 //
-// Every call: `prepare` reads test mode from the database itself (never from an
-// argument), runs the pure guard (lib/sendGuard.ts), writes the message row
-// (queued, or blocked with the reason) and only then may the action call fetch.
+// Every call goes through three database steps:
+//   prepare        reads test mode, runs the guard and the duplicate rule, writes the message row
+//                  (queued, or blocked/failed with the reason).
+//   beginDispatch  ONE atomic mutation immediately before fetch: re-reads test mode, re-runs the
+//                  guard on the payload's recipient, checks the message is still queued, the campaign
+//                  is running and (campaign sends) the recipient row is still this attempt's claim,
+//                  re-runs the duplicate rule, then marks the message `dispatching`. Anything else:
+//                  no fetch.
+//   record         stores Meta's answer: accepted -> sent; definite 4xx rejection -> failed;
+//                  anything unclear (network, timeout, 5xx, 2xx without id) -> uncertain.
 import { v } from "convex/values";
 import { internalAction, internalMutation } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
-import { checkRecipient, GUARD_REASONS, isTestModeOn } from "../lib/sendGuard";
+import { checkRecipient, GUARD_REASONS, normalizeTestRecipient } from "../lib/sendGuard";
 import { digitsOnly, maskPhone } from "../lib/phone";
 import { buildTemplateSendPayload, buildTextSendPayload, renderBody, RATE_LIMIT_CODES } from "../lib/templates";
 import { ensureConversation, markMirrorDirty, preview, recountCampaign, windowOpen } from "../lib/store";
 import { nextStatus, normalizeWebhookStatus } from "../lib/status";
+import { sendEligibility } from "../lib/eligibility";
+import { errorArabic } from "../lib/metaErrors";
+import { classifySendResponse } from "../lib/sendOutcome";
 
 const GRAPH = "https://graph.facebook.com/v25.0";
 
@@ -31,6 +41,8 @@ const vSendArgs = {
   sentByEmail: v.string(), // the user's email, or "auto-reply"
   campaignId: v.optional(v.id("campaigns")),
   recipientId: v.optional(v.id("campaignRecipients")),
+  /** The worker's claim on the recipient row (campaign sends). */
+  attemptId: v.optional(v.string()),
   /** A test send never marks a guest's invitation as sent. */
   isTestSend: v.optional(v.boolean()),
 };
@@ -56,55 +68,84 @@ async function addEvent(
   await ctx.db.insert("messageEvents", { messageId, status, source, at: now, receivedAt: now, matched: true, ...extra });
 }
 
-/** Step 1 (mutation): read test mode, run the guard, write the message row. */
+/** Read test mode from the database. Any error => treated as ON (the guard refuses). */
+async function readTestMode(ctx: MutationCtx): Promise<{ raw: unknown; error: boolean }> {
+  try {
+    const s = await ctx.db.query("settings").first();
+    return { raw: s ? s.testMode : undefined, error: false }; // missing row => ON
+  } catch {
+    return { raw: true, error: true };
+  }
+}
+
+function guardFor(testMode: { raw: unknown; error: boolean }, recipient: string) {
+  if (testMode.error) return { allowed: false as const, reason: GUARD_REASONS.settingsError };
+  if (recipient.startsWith("bsuid:")) return { allowed: false as const, reason: GUARD_REASONS.badRecipient };
+  return checkRecipient({ testMode: testMode.raw, recipient, testRecipient: process.env.WHATSAPP_TEST_RECIPIENT });
+}
+
+/** Is this recipient row still exactly this attempt's claim? */
+function claimHolds(r: Doc<"campaignRecipients"> | null, attemptId: string | undefined, messageId?: Id<"messages">) {
+  if (!r || !attemptId) return false;
+  if (r.status !== "sending" || r.attemptId !== attemptId) return false;
+  return messageId === undefined ? r.messageId === undefined : r.messageId === messageId;
+}
+
+/** Step 1: guard, duplicate rule, message row. */
 export const prepare = internalMutation({
   args: vSendArgs,
   handler: async (ctx, args) => {
     const now = Date.now();
     const to = digitsOnly(args.to);
+    const convPhone = args.to.startsWith("bsuid:") || !to ? args.to : to;
 
-    // Read test mode from the database. Any error => refuse.
-    let testModeRaw: unknown = true;
-    let settingsError = false;
-    try {
-      const s = await ctx.db.query("settings").first();
-      testModeRaw = s ? s.testMode : undefined; // missing row => test mode ON
-    } catch {
-      settingsError = true;
+    // A campaign send must still hold its claim, or nothing at all happens.
+    let recipient: Doc<"campaignRecipients"> | null = null;
+    let campaign: Doc<"campaigns"> | null = null;
+    if (args.recipientId) {
+      recipient = await ctx.db.get(args.recipientId);
+      campaign = args.campaignId ? await ctx.db.get(args.campaignId) : null;
+      if (!claimHolds(recipient, args.attemptId) || !campaign || recipient!.campaignId !== campaign._id) {
+        return { ok: false as const, result: { status: "blocked" as const, errorCode: "attempt_mismatch", errorMessage: errorArabic("attempt_mismatch") } };
+      }
     }
-    let guard = settingsError
-      ? ({ allowed: false, reason: GUARD_REASONS.settingsError } as const)
-      : checkRecipient({ testMode: testModeRaw, recipient: to, testRecipient: process.env.WHATSAPP_TEST_RECIPIENT });
-    if (args.to.startsWith("bsuid:")) guard = { allowed: false, reason: GUARD_REASONS.badRecipient };
 
-    // What would be sent.
+    const guard = guardFor(await readTestMode(ctx), convPhone);
+
     let body = "";
     let buttons: string[] | undefined;
     let templateDoc: Doc<"templates"> | null = null;
-    let problem: { code: string; message: string } | null = null;
+    let problem: { code: string; message: string; status: "failed" | "blocked" } | null = null;
     if (args.content.type === "text") {
       body = args.content.text;
-      if (!body.trim()) problem = { code: "empty", message: "الرسالة فارغة" };
+      if (!body.trim()) problem = { code: "empty", message: "الرسالة فارغة", status: "failed" };
     } else {
       templateDoc = await ctx.db.get(args.content.templateId);
       if (!templateDoc) {
-        problem = { code: "no_template", message: "القالب غير موجود" };
+        problem = { code: "no_template", message: "القالب غير موجود", status: "failed" };
       } else {
         body = renderBody(templateDoc.bodyText, args.content.greetingName);
         buttons = templateDoc.buttons.length ? templateDoc.buttons.map((b) => b.text) : undefined;
         if (templateDoc.status !== "APPROVED") {
-          problem = { code: "template_not_approved", message: "القالب غير معتمد من واتساب بعد" };
+          problem = { code: "template_not_approved", message: "القالب غير معتمد من واتساب بعد", status: "failed" };
         }
       }
     }
 
-    const convPhone = args.to.startsWith("bsuid:") || !to ? args.to : to;
     const conversation = await ensureConversation(ctx, convPhone, { at: now, preview: preview(body) });
     if (!problem && args.content.type === "text" && !windowOpen(conversation.lastInboundAt, now)) {
-      problem = { code: "window_closed", message: "نافذة الـ24 ساعة مغلقة؛ أرسل قالباً معتمداً بدلاً من النص" };
+      problem = { code: "window_closed", message: "نافذة الـ24 ساعة مغلقة؛ أرسل قالباً معتمداً بدلاً من النص", status: "failed" };
+    }
+    // Duplicate rule for live campaign sends.
+    if (!problem && guard.allowed && campaign && !campaign.testMode && templateDoc) {
+      const guest = await ctx.db.get(recipient!.guestId);
+      const el = await sendEligibility(ctx, { phone: convPhone, template: templateDoc, guest, excludeRecipientId: recipient!._id });
+      if (!el.ok) problem = { code: el.code, message: errorArabic(el.code)!, status: "blocked" };
     }
 
-    const status = !guard.allowed ? "blocked" : problem ? "failed" : "queued";
+    const status = !guard.allowed ? "blocked" : problem ? problem.status : "queued";
+    const errorCode = !guard.allowed ? "blocked" : problem?.code;
+    const errorMessage = !guard.allowed ? guard.reason : problem?.message;
     const messageId = await ctx.db.insert("messages", {
       conversationId: conversation._id,
       phone: convPhone,
@@ -113,60 +154,103 @@ export const prepare = internalMutation({
       body,
       buttons,
       status,
-      errorCode: !guard.allowed ? "blocked" : problem?.code,
-      errorMessage: !guard.allowed ? guard.reason : problem?.message,
+      errorCode,
+      errorMessage,
       campaignId: args.campaignId,
       recipientId: args.recipientId,
+      attemptId: args.attemptId,
       templateId: templateDoc?._id,
       sentByEmail: args.sentByEmail,
       createdAt: now,
       statusAt: now,
     });
     await ctx.db.patch(conversation._id, { lastMessageAt: now, lastPreview: preview(body) });
-    await addEvent(ctx, messageId, status, "local", {
-      errorCode: !guard.allowed ? "blocked" : problem?.code,
-      errorMessage: !guard.allowed ? guard.reason : problem?.message,
-    });
+    await addEvent(ctx, messageId, status, "local", { errorCode, errorMessage });
 
-    if (status !== "queued") {
-      if (args.recipientId) {
-        await ctx.db.patch(args.recipientId, {
+    if (recipient) {
+      if (status === "queued") {
+        await ctx.db.patch(recipient._id, { messageId, updatedAt: now });
+      } else {
+        await ctx.db.patch(recipient._id, {
           status: status === "blocked" ? "blocked" : "failed",
           messageId,
-          errorCode: !guard.allowed ? "blocked" : problem?.code,
-          errorMessage: !guard.allowed ? guard.reason : problem?.message,
+          errorCode,
+          errorMessage,
           failedAt: now,
           updatedAt: now,
         });
-        if (args.campaignId) await recountCampaign(ctx, args.campaignId);
+        await recountCampaign(ctx, recipient.campaignId);
       }
-      return {
-        ok: false as const,
-        result: {
-          status: status === "blocked" ? ("blocked" as const) : ("failed" as const),
-          messageId,
-          errorCode: !guard.allowed ? "blocked" : problem?.code,
-          errorMessage: !guard.allowed ? guard.reason : problem?.message,
-        },
-      };
     }
-
+    if (status !== "queued") {
+      return { ok: false as const, result: { status: status as "blocked" | "failed", messageId, errorCode, errorMessage } };
+    }
     const payload =
-      args.content.type === "text"
-        ? buildTextSendPayload(to, body)
-        : buildTemplateSendPayload(templateDoc!, to, args.content.greetingName);
-    return { ok: true as const, messageId, to, payload, testModeOn: isTestModeOn(testModeRaw) };
+      args.content.type === "text" ? buildTextSendPayload(to, body) : buildTemplateSendPayload(templateDoc!, to, args.content.greetingName);
+    return { ok: true as const, messageId, to, payload };
   },
 });
 
-/** Step 3 (mutation): record what Meta answered. */
+/** Step 2: the atomic gate immediately before fetch. */
+export const beginDispatch = internalMutation({
+  args: { messageId: v.id("messages"), to: v.string() },
+  handler: async (ctx, { messageId, to }): Promise<{ ok: true } | { ok: false; code: string; message: string }> => {
+    const now = Date.now();
+    const msg = await ctx.db.get(messageId);
+    if (!msg || msg.direction !== "out") return { ok: false, code: "attempt_mismatch", message: "message not found" };
+    if (msg.status !== "queued") return { ok: false, code: "attempt_mismatch", message: `message is ${msg.status}` };
+
+    const recipient = msg.recipientId ? await ctx.db.get(msg.recipientId) : null;
+    const campaign = msg.campaignId ? await ctx.db.get(msg.campaignId) : null;
+
+    const refuse = async (
+      code: string,
+      reason: string,
+      recipientTo: "blocked" | "queued" | "untouched",
+    ): Promise<{ ok: false; code: string; message: string }> => {
+      await ctx.db.patch(messageId, { status: "blocked", errorCode: code, errorMessage: reason, statusAt: now });
+      await addEvent(ctx, messageId, "blocked", "local", { errorCode: code, errorMessage: reason });
+      if (recipient && recipientTo !== "untouched" && claimHolds(recipient, msg.attemptId, messageId)) {
+        if (recipientTo === "queued") {
+          await ctx.db.patch(recipient._id, { status: "queued", attemptId: undefined, attemptAt: undefined, messageId: undefined, updatedAt: now });
+        } else {
+          await ctx.db.patch(recipient._id, { status: "blocked", errorCode: code, errorMessage: reason, failedAt: now, updatedAt: now });
+        }
+        await recountCampaign(ctx, recipient.campaignId);
+      }
+      return { ok: false, code, message: reason };
+    };
+
+    // The payload's recipient must be the message's recipient.
+    if (digitsOnly(to) !== msg.phone) return await refuse("blocked", GUARD_REASONS.badRecipient, "blocked");
+    // Fresh test mode + guard.
+    const guard = guardFor(await readTestMode(ctx), msg.phone);
+    if (!guard.allowed) return await refuse("blocked", guard.reason, "blocked");
+
+    if (msg.recipientId) {
+      if (!claimHolds(recipient, msg.attemptId, messageId)) return await refuse("attempt_mismatch", errorArabic("attempt_mismatch")!, "untouched");
+      if (!campaign || campaign.status !== "running") return await refuse("campaign_paused", errorArabic("campaign_paused")!, "queued");
+      if (!campaign.testMode && msg.templateId) {
+        const template = await ctx.db.get(msg.templateId);
+        const guest = await ctx.db.get(recipient!.guestId);
+        if (!template) return await refuse("no_template", "القالب غير موجود", "blocked");
+        const el = await sendEligibility(ctx, { phone: msg.phone, template, guest, excludeRecipientId: recipient!._id });
+        if (!el.ok) return await refuse(el.code, errorArabic(el.code)!, "blocked");
+      }
+    }
+
+    await ctx.db.patch(messageId, { status: "dispatching", dispatchAt: now, statusAt: now });
+    await addEvent(ctx, messageId, "dispatching", "local");
+    return { ok: true };
+  },
+});
+
+/** Step 3: store Meta's answer. */
 export const record = internalMutation({
   args: {
     messageId: v.id("messages"),
-    recipientId: v.optional(v.id("campaignRecipients")),
-    campaignId: v.optional(v.id("campaigns")),
     isTestSend: v.optional(v.boolean()),
-    outcome: v.union(v.literal("accepted"), v.literal("error"), v.literal("uncertain")),
+    outcome: v.union(v.literal("accepted"), v.literal("rejected"), v.literal("uncertain")),
     waMessageId: v.optional(v.string()),
     sendState: v.optional(v.string()),
     errorCode: v.optional(v.string()),
@@ -187,44 +271,23 @@ export const record = internalMutation({
       });
       await addEvent(ctx, a.messageId, "api_accepted", "api", { waMessageId: a.waMessageId, sendState: a.sendState });
     } else {
-      await ctx.db.patch(a.messageId, {
-        status: "failed",
-        errorCode: a.errorCode,
-        errorMessage: a.errorMessage,
-        statusAt: now,
-      });
-      await addEvent(ctx, a.messageId, a.outcome === "uncertain" ? "api_uncertain" : "api_error", "api", {
+      const status = a.outcome === "rejected" ? "failed" : "uncertain";
+      await ctx.db.patch(a.messageId, { status, errorCode: a.errorCode, errorMessage: a.errorMessage, statusAt: now });
+      await addEvent(ctx, a.messageId, a.outcome === "rejected" ? "api_error" : "api_uncertain", "api", {
         errorCode: a.errorCode,
         errorMessage: a.errorMessage,
       });
     }
 
-    if (a.recipientId) {
-      const r = await ctx.db.get(a.recipientId);
-      if (r) {
-        if (a.outcome === "accepted") {
-          await ctx.db.patch(r._id, {
-            status: "sent",
-            waMessageId: a.waMessageId,
-            messageId: a.messageId,
-            sentAt: now,
-            errorCode: undefined,
-            errorMessage: undefined,
-            updatedAt: now,
-          });
-        } else if (a.outcome === "error") {
-          await ctx.db.patch(r._id, {
-            status: "failed",
-            messageId: a.messageId,
-            errorCode: a.errorCode,
-            errorMessage: a.errorMessage,
-            failedAt: now,
-            updatedAt: now,
-          });
-        } else {
-          // Unknown whether Meta got it: leave it in "sending" (shown as uncertain), never auto re-send.
-          await ctx.db.patch(r._id, { messageId: a.messageId, errorCode: a.errorCode, errorMessage: a.errorMessage, updatedAt: now });
-        }
+    // The recipient row follows only if it is still this attempt's claim.
+    const r = msg.recipientId ? await ctx.db.get(msg.recipientId) : null;
+    if (r && claimHolds(r, msg.attemptId, msg._id)) {
+      if (a.outcome === "accepted") {
+        await ctx.db.patch(r._id, { status: "sent", waMessageId: a.waMessageId, sentAt: now, errorCode: undefined, errorMessage: undefined, updatedAt: now });
+      } else if (a.outcome === "rejected") {
+        await ctx.db.patch(r._id, { status: "failed", errorCode: a.errorCode, errorMessage: a.errorMessage, failedAt: now, updatedAt: now });
+      } else {
+        await ctx.db.patch(r._id, { status: "uncertain", errorCode: a.errorCode, errorMessage: a.errorMessage, updatedAt: now });
       }
     }
 
@@ -256,15 +319,15 @@ export const record = internalMutation({
         const m = (await ctx.db.get(a.messageId))!;
         const ns = nextStatus(m.status, incoming);
         if (ns) await ctx.db.patch(a.messageId, { status: ns, statusAt: e.at, errorCode: e.errorCode ?? m.errorCode, errorMessage: e.errorMessage ?? m.errorMessage });
-        if (a.recipientId) {
-          const r = (await ctx.db.get(a.recipientId))!;
-          const rs = nextStatus(r.status, incoming);
-          if (rs) await ctx.db.patch(r._id, { status: rs, updatedAt: now, errorCode: e.errorCode ?? r.errorCode, errorMessage: e.errorMessage ?? r.errorMessage });
+        if (r) {
+          const rr = (await ctx.db.get(r._id))!;
+          const rs = nextStatus(rr.status, incoming);
+          if (rs) await ctx.db.patch(rr._id, { status: rs, updatedAt: now, errorCode: e.errorCode ?? rr.errorCode, errorMessage: e.errorMessage ?? rr.errorMessage });
         }
       }
     }
 
-    if (a.campaignId) await recountCampaign(ctx, a.campaignId);
+    if (msg.campaignId) await recountCampaign(ctx, msg.campaignId);
   },
 });
 
@@ -275,66 +338,58 @@ export const send = internalAction({
   handler: async (ctx, args): Promise<SendResult> => {
     const prepared = await ctx.runMutation(internal.whatsapp.send.prepare, args);
     if (!prepared.ok) return prepared.result;
-
     const { messageId, to, payload } = prepared;
-    // Second, independent check right before the network call (defense in depth).
-    const again = checkRecipient({
-      testMode: prepared.testModeOn ? true : false,
-      recipient: to,
-      testRecipient: process.env.WHATSAPP_TEST_RECIPIENT,
-    });
-    if (!again.allowed || (payload as { to?: unknown }).to !== to) {
-      const errorMessage = again.allowed ? GUARD_REASONS.badRecipient : again.reason;
-      await ctx.runMutation(internal.whatsapp.send.record, {
-        messageId, recipientId: args.recipientId, campaignId: args.campaignId, outcome: "error", errorCode: "blocked", errorMessage,
-      });
-      return { status: "blocked", messageId, errorCode: "blocked", errorMessage };
-    }
-    const common = { messageId, recipientId: args.recipientId, campaignId: args.campaignId, isTestSend: args.isTestSend };
+
     const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
     const token = process.env.WHATSAPP_ACCESS_TOKEN;
+    // Cheap local re-check (the authoritative one is beginDispatch).
+    if (!normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT) || (payload as { to?: unknown }).to !== to) {
+      const gate = await ctx.runMutation(internal.whatsapp.send.beginDispatch, { messageId, to: "" });
+      return { status: "blocked", messageId, errorCode: gate.ok ? "blocked" : gate.code, errorMessage: GUARD_REASONS.noTestRecipient };
+    }
     if (!phoneNumberId || !token) {
-      const errorMessage = "إعدادات واتساب ناقصة في الخادم";
-      await ctx.runMutation(internal.whatsapp.send.record, { ...common, outcome: "error", errorCode: "config", errorMessage });
-      return { status: "failed", messageId, errorCode: "config", errorMessage };
+      await ctx.runMutation(internal.whatsapp.send.record, { messageId, isTestSend: args.isTestSend, outcome: "rejected", errorCode: "config", errorMessage: errorArabic("config") });
+      return { status: "failed", messageId, errorCode: "config", errorMessage: errorArabic("config") };
     }
 
-    let res: Response;
+    // The atomic gate. No fetch unless it says yes.
+    const gate = await ctx.runMutation(internal.whatsapp.send.beginDispatch, { messageId, to });
+    if (!gate.ok) return { status: "blocked", messageId, errorCode: gate.code, errorMessage: gate.message };
+
+    let outcome;
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 20_000);
-      res = await fetch(`${GRAPH}/${phoneNumberId}/messages`, {
+      const res = await fetch(`${GRAPH}/${phoneNumberId}/messages`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
       clearTimeout(timer);
+      let json: unknown = null;
+      try {
+        json = await res.json();
+      } catch {
+        json = null;
+      }
+      outcome = classifySendResponse({ threw: false, httpStatus: res.status, json });
     } catch {
-      // We cannot know whether Meta received it.
-      const errorMessage = "انقطع الاتصال بواتساب؛ لا نعرف إن وصلت الرسالة";
-      await ctx.runMutation(internal.whatsapp.send.record, { ...common, outcome: "uncertain", errorCode: "network", errorMessage });
-      console.warn(`send: network error to ${maskPhone(to)}`);
-      return { status: "uncertain", messageId, errorCode: "network", errorMessage };
+      outcome = classifySendResponse({ threw: true });
     }
 
-    let json: any = null; // eslint-disable-line @typescript-eslint/no-explicit-any
-    try {
-      json = await res.json();
-    } catch {
-      json = null;
+    if (outcome.outcome === "accepted") {
+      await ctx.runMutation(internal.whatsapp.send.record, { messageId, isTestSend: args.isTestSend, outcome: "accepted", waMessageId: outcome.waMessageId, sendState: outcome.sendState });
+      return { status: "sent", messageId, waMessageId: outcome.waMessageId };
     }
-    const waMessageId: string | undefined = json?.messages?.[0]?.id;
-    if (res.ok && waMessageId) {
-      const sendState: string | undefined = json?.messages?.[0]?.message_status;
-      await ctx.runMutation(internal.whatsapp.send.record, { ...common, outcome: "accepted", waMessageId, sendState });
-      return { status: "sent", messageId, waMessageId };
-    }
-    const err = json?.error ?? {};
-    const errorCode = err.code !== undefined ? String(err.code) : `http_${res.status}`;
-    const errorMessage = String(err.error_user_msg ?? err.error_data?.details ?? err.message ?? `HTTP ${res.status}`).slice(0, 500);
-    await ctx.runMutation(internal.whatsapp.send.record, { ...common, outcome: "error", errorCode, errorMessage });
-    console.warn(`send: Meta error ${errorCode} to ${maskPhone(to)}`);
-    return { status: "failed", messageId, errorCode, errorMessage, rateLimited: RATE_LIMIT_CODES.has(errorCode) };
+    await ctx.runMutation(internal.whatsapp.send.record, { messageId, isTestSend: args.isTestSend, outcome: outcome.outcome, errorCode: outcome.code, errorMessage: outcome.message });
+    console.warn(`send: ${outcome.outcome} ${outcome.code} to ${maskPhone(to)}`);
+    return {
+      status: outcome.outcome === "rejected" ? "failed" : "uncertain",
+      messageId,
+      errorCode: outcome.code,
+      errorMessage: outcome.message,
+      rateLimited: outcome.outcome === "rejected" && RATE_LIMIT_CODES.has(outcome.code),
+    };
   },
 });

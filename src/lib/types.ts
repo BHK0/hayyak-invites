@@ -21,8 +21,19 @@ export interface Guest {
   rsvpAt?: number;
   rsvpSource?: RsvpSource;
   invitationSentAt?: number;
+  /** How far the latest invitation got. */
+  delivery?: InviteDelivery;
   isTest: boolean;
   conversationId?: string;
+}
+
+export type InviteDelivery = "none" | "sending" | "sent" | "delivered" | "read" | "failed" | "uncertain";
+
+/** Guest counts with one convention: the test guest is never in total/byCategory. */
+export interface GuestCounts {
+  total: number;
+  byCategory: Array<{ category: string; count: number }>;
+  testGuests: number;
 }
 
 export interface GuestInput {
@@ -61,6 +72,9 @@ export interface TemplateButton {
 
 export interface Template {
   _id: string;
+  /** Arabic title shown to the organiser. */
+  title?: string;
+  /** Meta's system name (latin); only shown as a small detail on the template's own page. */
   name: string;
   language: string;
   metaCategory: MetaCategory;
@@ -73,6 +87,8 @@ export interface Template {
   lastSyncedAt?: number;
   /** Meta's quality rating, when it has one. */
   quality?: string; // GREEN / YELLOW / RED / UNKNOWN
+  /** The category Meta charges today (may differ from the one requested). */
+  effectiveCategory?: string;
   /** Set when Meta moves (or will move) the template to another category; it changes the price. */
   categoryChange?: { from?: string; to: string; at?: number; effectiveAt?: number; pending: boolean };
   /** Meta's raw status when it says more than `status` (FLAGGED, IN_APPEAL, LOCKED…). */
@@ -81,6 +97,7 @@ export interface Template {
 
 export interface TemplateInput {
   id?: string;
+  title?: string;
   name: string;
   metaCategory: MetaCategory;
   purpose: TemplatePurpose;
@@ -103,7 +120,8 @@ export type RecipientStatus =
   | "delivered"
   | "read"
   | "failed"
-  | "blocked";
+  | "blocked"
+  | "uncertain";
 
 export interface RecipientCounts {
   total: number;
@@ -114,12 +132,15 @@ export interface RecipientCounts {
   read: number;
   failed: number;
   blocked: number;
+  /** Sent to WhatsApp but no answer came back: may or may not have arrived. */
+  uncertain: number;
 }
 
 export interface Campaign {
   _id: string;
   templateId: string;
   templateName: string;
+  templateTitle?: string;
   purpose: TemplatePurpose;
   audience: Audience;
   status: CampaignStatus;
@@ -128,8 +149,6 @@ export interface Campaign {
   createdAt: number;
   testMode: boolean;
   pausedReason?: string;
-  /** Recipients stuck in "sending" long enough to be uncertain. */
-  uncertain?: number;
   skippedAlreadySent?: number;
 }
 
@@ -139,10 +158,11 @@ export interface Recipient {
   name: string;
   phone: string;
   status: RecipientStatus;
-  /** In "sending" for too long: may or may not have reached Meta. */
-  uncertain?: boolean;
   messageId?: string;
   errorCode?: string | number;
+  /** Plain Arabic explanation of the failure. */
+  errorArabic?: string;
+  /** Meta's raw error text (shown only under "technical details"). */
   errorMessage?: string;
   updatedAt?: number;
 }
@@ -155,6 +175,10 @@ export interface CampaignPreview {
   testModeLimited: boolean;
   samples: Array<{ name: string; phone: string; body: string }>;
   buttons: string[];
+  /** Invitations only: guests skipped because an invitation already reached them. */
+  skippedInvitedAlready?: number;
+  /** Must be passed to start(); the server refuses a start whose preview is out of date. */
+  previewToken?: string;
 }
 
 export interface Conversation {
@@ -172,11 +196,13 @@ export interface Conversation {
 
 export type MessageStatus =
   | "queued"
+  | "dispatching"
   | "sent"
   | "delivered"
   | "read"
   | "failed"
   | "blocked"
+  | "uncertain"
   | "received";
 export type MessageKind = "text" | "template" | "button" | "interactive" | "media" | "other";
 
@@ -188,8 +214,11 @@ export interface Message {
   buttons?: string[];
   status: MessageStatus;
   errorCode?: string | number;
+  errorArabic?: string;
   errorMessage?: string;
   sentByEmail?: string;
+  /** Arabic display name of whoever sent it ("رد تلقائي" for auto-replies). */
+  sentByName?: string;
   createdAt: number;
 }
 
@@ -224,6 +253,8 @@ export interface AuditEntry {
   actorEmail: string;
   action: string;
   detail?: string;
+  /** The whole entry as one Arabic sentence. */
+  text?: string;
 }
 
 export interface SheetStatus {
@@ -263,6 +294,7 @@ export interface MessageEvent {
   status: MessageEventStatus | string;
   at: number;
   errorCode?: string | number;
+  errorArabic?: string;
   errorTitle?: string;
   errorMessage?: string;
   errorDetails?: string;
@@ -276,6 +308,7 @@ export interface MessageEvent {
 export interface SendOutcome {
   status: "sent" | "failed" | "blocked" | "uncertain";
   errorCode?: string | number;
+  errorArabic?: string;
   errorMessage?: string;
   rateLimited?: boolean;
 }

@@ -1,13 +1,27 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { MailCheck, MessageCircle, Plus, Search, Trash2, UserRound, X } from "lucide-react";
+import {
+  Check,
+  CheckCheck,
+  ChevronDown,
+  Clock,
+  HelpCircle,
+  Mail,
+  MessageCircle,
+  Plus,
+  Search,
+  Trash2,
+  UserRound,
+  X,
+  XCircle,
+} from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import {
+  AutoTextarea,
   Avatar,
   Badge,
   Button,
   Chip,
-  ChipRow,
   ConfirmSheet,
   EmptyState,
   Field,
@@ -18,9 +32,10 @@ import {
 } from "../components/ui";
 import { useRun } from "../components/toast";
 import { CATEGORIES } from "../lib/categories";
-import { formatDateTime, toIntlPhone, toLocalPhone } from "../lib/format";
+import { guestsText } from "../lib/arabic";
+import { cx, formatDateTime, toIntlPhone, toLocalPhone } from "../lib/format";
 import { RSVP_LABEL, RSVP_TONE } from "../lib/labels";
-import type { Guest, GuestInput, Rsvp } from "../lib/types";
+import type { Guest, GuestInput, InviteDelivery, Rsvp } from "../lib/types";
 
 type RsvpFilter = "all" | Rsvp;
 const RSVP_FILTERS: Array<{ value: RsvpFilter; label: string }> = [
@@ -43,12 +58,11 @@ export function GuestsScreen() {
     category,
     rsvp: rsvp === "all" ? undefined : rsvp,
   });
-  const all = b.useGuests({});
-  const perCategory = useMemo(() => {
-    const m = new Map<string, number>();
-    all?.forEach((g) => m.set(g.category, (m.get(g.category) ?? 0) + 1));
-    return m;
-  }, [all]);
+  // one counting convention everywhere: the test guest is never counted, only mentioned
+  const totals = b.useGuestCounts({});
+  const counts = b.useGuestCounts({ search: search.trim() || undefined, rsvp: rsvp === "all" ? undefined : rsvp });
+  const countOf = (c: string) => counts?.byCategory.find((x) => x.category === c)?.count ?? 0;
+  const [pickCategory, setPickCategory] = useState(false);
 
   const setCategory = (c?: string) => {
     const next = new URLSearchParams(params);
@@ -62,7 +76,7 @@ export function GuestsScreen() {
     <>
       <PageHeader
         title="الضيوف"
-        sub={all ? <><span className="num">{all.filter((g) => !g.isTest).length}</span> ضيفًا</> : " "}
+        sub={totals ? `${guestsText(totals.total)}${totals.testGuests ? " + رقم التجربة" : ""}` : " "}
         actions={
           <Button icon={<Plus className="size-5" />} onClick={() => setEditing("new")}>
             إضافة
@@ -82,16 +96,33 @@ export function GuestsScreen() {
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
-        <ChipRow>
-          <Chip active={!category} onClick={() => setCategory(undefined)} count={all?.length}>
-            كل الفئات
-          </Chip>
-          {CATEGORIES.map((c) => (
-            <Chip key={c} active={category === c} onClick={() => setCategory(c)} count={perCategory.get(c) ?? 0}>
-              {c}
-            </Chip>
-          ))}
-        </ChipRow>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPickCategory(true)}
+            className={cx(
+              "inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full border px-3.5 text-[14px] font-medium lg:hidden",
+              category ? "border-pine bg-pine text-white" : "border-line-strong bg-surface text-ink",
+            )}
+            aria-haspopup="dialog"
+          >
+            الفئات
+            <ChevronDown className="size-4" aria-hidden />
+          </button>
+          {/* the fade on the far edge shows the row scrolls */}
+          <div className="-me-4 min-w-0 flex-1 overflow-x-auto pe-4 [mask-image:linear-gradient(to_right,transparent_0,black_40px)] [scrollbar-width:none] lg:me-0 lg:pe-0 lg:[mask-image:none]">
+            <div className="flex w-max gap-2 pb-1 lg:w-auto lg:flex-wrap">
+              <Chip active={!category} onClick={() => setCategory(undefined)} count={counts?.total}>
+                كل الفئات
+              </Chip>
+              {CATEGORIES.map((c) => (
+                <Chip key={c} active={category === c} onClick={() => setCategory(c)} count={countOf(c)}>
+                  {c}
+                </Chip>
+              ))}
+            </div>
+          </div>
+        </div>
         <div className="lg:max-w-md">
           <Segmented label="الرد" value={rsvp} onChange={setRsvp} options={RSVP_FILTERS} />
         </div>
@@ -143,6 +174,30 @@ export function GuestsScreen() {
         )}
       </div>
 
+      <Sheet open={pickCategory} onClose={() => setPickCategory(false)} title="الفئات">
+        <div role="radiogroup" aria-label="الفئة" className="divide-y divide-line">
+          {[undefined, ...CATEGORIES].map((c) => (
+            <button
+              key={c ?? "all"}
+              type="button"
+              role="radio"
+              aria-checked={category === c}
+              onClick={() => {
+                setCategory(c);
+                setPickCategory(false);
+              }}
+              className="flex min-h-12 w-full items-center justify-between gap-3 py-2 text-start"
+            >
+              <span className={cx("text-[16px]", category === c && "font-semibold text-pine")}>{c ?? "كل الفئات"}</span>
+              <span className="flex items-center gap-2">
+                <span className="num text-[14px] text-muted">{c ? countOf(c) : counts?.total}</span>
+                {category === c && <Check className="size-5 text-pine" aria-hidden />}
+              </span>
+            </button>
+          ))}
+        </div>
+      </Sheet>
+
       <GuestSheet
         key={editing === "new" ? "new" : (editing?._id ?? "none")}
         guest={editing}
@@ -162,20 +217,38 @@ function GuestRow({ guest: g, onOpen }: { guest: Guest; onOpen: () => void }) {
           <span className="line-clamp-2 text-[16px] leading-6 font-medium [overflow-wrap:anywhere]">{g.name}</span>
           {g.isTest && <Badge tone="brass">تجربة</Badge>}
         </span>
-        <span className="mt-0.5 flex min-w-0 items-center gap-2 text-[13px] text-muted">
-          <span className="truncate">{g.category}</span>
-          {g.invitationSentAt && (
-            <span className="inline-flex shrink-0 items-center gap-1 text-pine" title="وصلته الدعوة">
-              <MailCheck className="size-3.5" aria-hidden />
-              أُرسلت
-            </span>
-          )}
-        </span>
+        <span className="mt-0.5 block truncate text-[13px] text-muted">{g.category}</span>
       </span>
-      <Badge tone={RSVP_TONE[g.rsvp]} dot>
-        {RSVP_LABEL[g.rsvp]}
-      </Badge>
+      {/* reply on top, invitation below: both states read in one place */}
+      <span className="flex shrink-0 flex-col items-end gap-1">
+        <Badge tone={RSVP_TONE[g.rsvp]} dot>
+          {RSVP_LABEL[g.rsvp]}
+        </Badge>
+        <DeliveryMark state={g.delivery ?? (g.invitationSentAt ? "sent" : "none")} />
+      </span>
     </button>
+  );
+}
+
+const DELIVERY: Record<InviteDelivery, { label: string; icon: typeof Mail; className: string }> = {
+  none: { label: "لم تُرسل الدعوة", icon: Mail, className: "text-muted" },
+  sending: { label: "جارٍ الإرسال", icon: Clock, className: "text-ink-2" },
+  sent: { label: "أُرسلت", icon: Check, className: "text-ink-2" },
+  delivered: { label: "وصلت", icon: CheckCheck, className: "text-ink-2" },
+  read: { label: "قُرئت", icon: CheckCheck, className: "text-st-read" },
+  failed: { label: "لم تصل", icon: XCircle, className: "text-no" },
+  uncertain: { label: "غير مؤكدة", icon: HelpCircle, className: "text-warn" },
+};
+
+/** Where the invitation got to, as an icon and a word. */
+function DeliveryMark({ state }: { state: InviteDelivery }) {
+  const d = DELIVERY[state];
+  const Icon = d.icon;
+  return (
+    <span className={cx("inline-flex shrink-0 items-center gap-1 text-[12px] font-medium whitespace-nowrap", d.className)}>
+      <Icon className="size-3.5" aria-hidden />
+      <span>{state === "none" ? d.label : `الدعوة ${d.label}`}</span>
+    </span>
   );
 }
 
@@ -276,7 +349,17 @@ function GuestSheet({
         )}
 
         <Field label="الاسم" error={nameErr}>
-          {(id) => <input id={id} className="field" value={form.name} onChange={(e) => set("name", e.target.value)} autoComplete="off" />}
+          {(id) => (
+            <AutoTextarea
+              id={id}
+              className="py-2.5 leading-7"
+              value={form.name}
+              // a name is one line: Enter does not add a new line
+              onChange={(e) => set("name", e.target.value.replace(/\n/g, " "))}
+              onKeyDown={(e) => e.key === "Enter" && e.preventDefault()}
+              autoComplete="off"
+            />
+          )}
         </Field>
         <Field label="رقم الجوال" error={phoneErr} hint="مثل 0512345678">
           {(id) => (
@@ -303,12 +386,12 @@ function GuestSheet({
             </select>
           )}
         </Field>
-        <Field label="الاسم في الرسالة" hint="يظهر في نص الدعوة مكان اسم الضيف. إن تركته فارغًا يُستخدم الاسم.">
+        <Field label="الاسم في الرسالة" hint="يظهر في نص الدعوة مكان اسم الضيف، مثل «أبو محمد».">
           {(id) => (
             <input
               id={id}
               className="field"
-              placeholder={form.name || "مثل: أبو محمد"}
+              placeholder="اتركه فارغًا لاستخدام الاسم كما هو"
               value={form.greetingName ?? ""}
               onChange={(e) => set("greetingName", e.target.value)}
               autoComplete="off"

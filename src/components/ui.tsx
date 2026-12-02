@@ -1,4 +1,15 @@
-import { Component, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import {
+  Component,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type ReactNode,
+  type RefObject,
+  type TextareaHTMLAttributes,
+} from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Loader2, X } from "lucide-react";
 import { cx } from "../lib/format";
@@ -140,7 +151,7 @@ export function PageHeader({ title, sub, actions }: { title: string; sub?: React
     <header className="flex items-start justify-between gap-3 pt-5 pb-4 lg:pt-8">
       <div className="min-w-0">
         <h1 className="text-[24px] leading-9 font-bold text-ink lg:text-[28px]">{title}</h1>
-        {sub && <div className="mt-0.5 text-[14px] text-muted">{sub}</div>}
+        {sub && <div className="text-balance mt-0.5 text-[14px] text-muted">{sub}</div>}
       </div>
       {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
     </header>
@@ -227,6 +238,29 @@ export class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: s
 }
 
 /* ---------- Form controls ---------- */
+
+/** Grows with its content (JS, so it also works where CSS field-sizing does not). */
+export function useAutoGrow(ref: RefObject<HTMLTextAreaElement | null>, value: string, maxPx = 420) {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const h = Math.min(el.scrollHeight + 2, maxPx);
+    el.style.height = `${h}px`;
+    el.style.overflowY = el.scrollHeight + 2 > maxPx ? "auto" : "hidden";
+  }, [ref, value, maxPx]);
+}
+
+export function AutoTextarea({
+  value,
+  className,
+  maxPx,
+  ...rest
+}: Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value"> & { value: string; maxPx?: number }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useAutoGrow(ref, value, maxPx);
+  return <textarea ref={ref} rows={1} value={value} className={cx("field resize-none", className)} {...rest} />;
+}
 
 export function Switch({
   checked,
@@ -461,6 +495,52 @@ export function ConfirmSheet({
         )}
       </div>
     </Sheet>
+  );
+}
+
+/* ---------- Errors ---------- */
+
+/**
+ * A failure explained in plain Arabic. Meta's code and English text stay behind a small
+ * "تفاصيل تقنية" disclosure for whoever needs them.
+ */
+export function ErrorNote({
+  arabic,
+  code,
+  raw,
+  tone = "no",
+  className,
+  defaultOpen,
+}: {
+  arabic: string;
+  code?: string | number;
+  raw?: string;
+  tone?: "no" | "warn" | "wait";
+  className?: string;
+  defaultOpen?: boolean;
+}) {
+  const technical = raw && raw !== arabic ? raw : undefined;
+  return (
+    <div
+      className={cx(
+        "rounded-lg px-3 py-2 text-[13px] leading-5",
+        tone === "no" ? "bg-no-soft text-no" : tone === "warn" ? "bg-warn-soft text-warn" : "bg-sunk text-ink-2",
+        className,
+      )}
+    >
+      <p>{arabic}</p>
+      {(code !== undefined || technical) && (
+        <details className="mt-1" open={defaultOpen}>
+          <summary className="flex min-h-8 cursor-pointer items-center gap-1 text-[12px] font-medium opacity-80 select-none">
+            تفاصيل تقنية
+          </summary>
+          <p dir="ltr" className="pb-1 text-left text-[12px] leading-5 opacity-90 [overflow-wrap:anywhere]">
+            {code !== undefined && <span className="font-semibold">#{code} </span>}
+            {technical}
+          </p>
+        </details>
+      )}
+    </div>
   );
 }
 

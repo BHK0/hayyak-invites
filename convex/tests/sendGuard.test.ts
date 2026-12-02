@@ -54,3 +54,13 @@ describe("checkRecipient (send lock guard)", () => {
     expect(checkRecipient({ testMode: true, recipient: TEST.slice(1), testRecipient: TEST }).allowed).toBe(false);
   });
 });
+
+describe("normalizeTestRecipient", () => {
+  it("accepts only 9665XXXXXXXX after removing non-digits", async () => {
+    const { normalizeTestRecipient } = await import("../lib/sendGuard");
+    expect(normalizeTestRecipient("+966 50 000 0042")).toBe("966500000042");
+    for (const bad of ["0500000042", "500000042", "96650000004", "9665000000420", "", undefined, "966400000042"]) {
+      expect(normalizeTestRecipient(bad)).toBeNull();
+    }
+  });
+});

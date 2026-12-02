@@ -26,6 +26,11 @@ describe("status only moves forward", () => {
     expect(nextStatus("failed", "delivered")).toBe("delivered");
     expect(nextStatus("failed", "sent")).toBeNull();
   });
+  it("a webhook resolves uncertain and dispatching messages", () => {
+    expect(nextStatus("uncertain", "delivered")).toBe("delivered");
+    expect(nextStatus("uncertain", "failed")).toBe("failed");
+    expect(nextStatus("dispatching", "sent")).toBe("sent");
+  });
   it("leaves blocked and received alone", () => {
     expect(nextStatus("blocked", "sent")).toBeNull();
     expect(nextStatus("received", "read")).toBeNull();

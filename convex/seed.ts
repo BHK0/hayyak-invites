@@ -4,10 +4,12 @@
 // seed:run refuses when any non-test guest came from the sheet, when the sheet was
 // imported, when the database is not empty, or when it already ran.
 // seed:clearDev refuses unless seed:run left its marker (settings.devSeededAt).
+// Both refuse unless the env var ALLOW_DEV_TOOLS is exactly "1" (set on dev only).
 import { v } from "convex/values";
 import { internalMutation } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
+import { requireDevTools } from "./lib/devTools";
 import { CATEGORIES } from "./lib/categories";
 import { ensureSettings, preview } from "./lib/store";
 import { renderBody } from "./lib/templates";
@@ -43,6 +45,7 @@ async function isEmpty(ctx: MutationCtx) {
 export const run = internalMutation({
   args: {},
   handler: async (ctx) => {
+    requireDevTools("seed");
     const settings = await ensureSettings(ctx); // creates the row with test mode ON if missing
     const imported = (await ctx.db.query("guests").collect()).some((g) => !g.isTest && g.source === "import");
     if (imported || settings.importedAt) throw new Error("seed refused: guests were imported from the sheet");
@@ -94,6 +97,7 @@ export const run = internalMutation({
     // ---- templates ----
     const tApproved = await ctx.db.insert("templates", {
       name: "demo_rsvp_approved",
+      title: "تأكيد الحضور (معتمد تجريبي)",
       language: "ar",
       metaCategory: "MARKETING",
       purpose: "rsvp",
@@ -112,7 +116,7 @@ export const run = internalMutation({
     const approved = (await ctx.db.get(tApproved))!;
 
     // ---- campaigns ----
-    const counts0 = { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0 };
+    const counts0 = { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 };
     const c1 = await ctx.db.insert("campaigns", {
       templateId: tApproved,
       templateName: approved.name,
@@ -166,7 +170,7 @@ export const run = internalMutation({
       });
       recipientByGuest.set(i, { id, campaign: c1, status: st, wamid });
     }
-    const c2States = ["sent", "delivered", "sending", "failed", "queued", "queued", "queued", "blocked"] as const;
+    const c2States = ["sent", "delivered", "uncertain", "failed", "queued", "queued", "queued", "blocked"] as const;
     for (let i = 0; i < 8; i++) {
       const g = (await ctx.db.get(guestIds[8 + i]))!;
       const st = c2States[i];
@@ -184,7 +188,7 @@ export const run = internalMutation({
             ? "تجاوز حد الإرسال في واتساب"
             : st === "blocked"
               ? "وضع التجربة مفعّل: الإرسال مسموح إلى رقم التجربة فقط"
-              : st === "sending"
+              : st === "uncertain"
                 ? "انقطع الاتصال بواتساب؛ لا نعرف إن وصلت الرسالة"
                 : undefined,
         queuedAt: now - DAY,
@@ -314,6 +318,7 @@ export const run = internalMutation({
 export const clearDev = internalMutation({
   args: { scope: v.union(v.literal("guests"), v.literal("all")) },
   handler: async (ctx, { scope }) => {
+    requireDevTools("clearDev");
     const s = await ensureSettings(ctx);
     if (!s.devSeededAt) throw new Error("clearDev refused: no dev seed marker on this deployment");
     let deleted = 0;

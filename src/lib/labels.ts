@@ -56,15 +56,31 @@ export const RECIPIENT_STATUS_LABEL: Record<RecipientStatus, string> = {
   read: "قُرئت",
   failed: "فشلت",
   blocked: "محجوبة",
+  uncertain: "غير مؤكدة",
+};
+
+/** Pipeline order, then the problems. The same order drives counters and the bar. */
+export const PIPELINE: RecipientStatus[] = ["queued", "sending", "sent", "delivered", "read", "failed", "blocked", "uncertain"];
+/** Background class per status; counters' dots and bar segments both use it. */
+export const STATUS_BG: Record<RecipientStatus, string> = {
+  queued: "bg-st-queued",
+  sending: "bg-st-sending",
+  sent: "bg-st-sent",
+  delivered: "bg-st-delivered",
+  read: "bg-st-read",
+  failed: "bg-st-failed",
+  blocked: "bg-st-blocked",
+  uncertain: "bg-st-uncertain",
 };
 export const RECIPIENT_STATUS_TONE: Record<RecipientStatus, Tone> = {
   queued: "wait",
-  sending: "odd",
+  sending: "wait",
   sent: "info",
   delivered: "info",
-  read: "ok",
+  read: "info",
   failed: "no",
-  blocked: "warn",
+  blocked: "wait",
+  uncertain: "warn",
 };
 
 export const CAMPAIGN_STATUS_LABEL: Record<CampaignStatus, string> = {
@@ -109,3 +125,8 @@ export const TONE_DOT: Record<Tone, string> = {
   pine: "bg-pine",
   brass: "bg-brass",
 };
+
+/** The Arabic name to show for a template: its title, or its purpose when it has none. */
+export function templateTitle(t: { title?: string; purpose: TemplatePurpose }): string {
+  return t.title?.trim() || PURPOSE_LABEL[t.purpose];
+}

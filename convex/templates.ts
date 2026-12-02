@@ -9,12 +9,24 @@ import { buildCreatePayload, mapMetaTemplateStatus, validateTemplate } from "./l
 import { createOrEditTemplate, GraphError, listMetaTemplates } from "./whatsapp/graph";
 import { vMetaCategory, vTemplateButton, vTemplatePurpose } from "./schema";
 
+/** What Meta bills now, plus an announced or completed category change. Pure. */
+export function categoryView(t: Pick<Doc<"templates">, "metaCategory" | "categoryChange">) {
+  const c = t.categoryChange;
+  const pending = c?.kind === "impending" && c.newCategory !== t.metaCategory;
+  return {
+    effectiveCategory: t.metaCategory as string,
+    pendingCategory: pending ? c!.newCategory : undefined,
+    pendingCategoryAt: pending ? c!.effectiveAt : undefined,
+    previousCategory: c?.kind === "completed" ? c.previousCategory : undefined,
+  };
+}
+
 export const list = query({
   args: {},
   handler: async (ctx) => {
     await requireUser(ctx);
     const rows = await ctx.db.query("templates").collect();
-    return rows.sort((a, b) => b.updatedAt - a.updatedAt);
+    return rows.sort((a, b) => b.updatedAt - a.updatedAt).map((t) => ({ ...t, ...categoryView(t) }));
   },
 });
 
@@ -22,7 +34,8 @@ export const get = query({
   args: { id: v.id("templates") },
   handler: async (ctx, { id }) => {
     await requireUser(ctx);
-    return await ctx.db.get(id);
+    const t = await ctx.db.get(id);
+    return t ? { ...t, ...categoryView(t) } : null;
   },
 });
 
@@ -32,6 +45,7 @@ export const save = mutation({
   args: {
     id: v.optional(v.id("templates")),
     name: v.string(),
+    title: v.optional(v.string()),
     metaCategory: vMetaCategory,
     purpose: vTemplatePurpose,
     bodyText: v.string(),
@@ -65,11 +79,11 @@ export const save = mutation({
       if (existing.metaTemplateId && existing.name !== t.name) {
         throw userError("لا يمكن تغيير اسم قالب أُرسل إلى واتساب");
       }
-      await ctx.db.patch(a.id, { ...t, purpose: a.purpose, updatedAt: now });
+      await ctx.db.patch(a.id, { ...t, title: a.title?.trim() || undefined, purpose: a.purpose, updatedAt: now });
       await audit(ctx, me.email, "template.save", t.name);
       return a.id;
     }
-    const id = await ctx.db.insert("templates", { ...t, purpose: a.purpose, status: "draft", createdAt: now, updatedAt: now });
+    const id = await ctx.db.insert("templates", { ...t, title: a.title?.trim() || undefined, purpose: a.purpose, status: "draft", createdAt: now, updatedAt: now });
     await audit(ctx, me.email, "template.create", t.name);
     return id;
   },

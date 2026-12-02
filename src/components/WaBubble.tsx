@@ -24,7 +24,7 @@ export function BodyWithName({ body, name }: { body: string; name?: string }) {
 
 export function NameChip() {
   return (
-    <span className="mx-0.5 inline-flex items-center rounded-md bg-brass-soft px-1.5 text-[0.9em] leading-6 font-medium text-[#6b4e12] ring-1 ring-brass/40">
+    <span className="mx-px inline-flex items-center rounded-md bg-brass-soft px-1.5 text-[0.9em] leading-6 font-medium text-[#6b4e12] ring-1 ring-brass/40">
       اسم الضيف
     </span>
   );

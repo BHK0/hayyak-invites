@@ -14,6 +14,75 @@ Conventions
 - `(admin)` = admin only. Everything else = any allowed user (admin or member).
 - "query" = reactive (`useQuery`); "mutation" = `useMutation`; "action" = `useAction`.
 
+## Round 3 changes (safety review) — READ FIRST
+
+Status: **implemented and deployed to dev**; the detailed sections below are updated to match.
+
+**Statuses**
+- Recipient status adds `"uncertain"` (we cannot know whether Meta got the request: network error,
+  timeout, 5xx, or a 2xx without a message id). Show it as "غير مؤكد". It is never re-sent automatically.
+- Message status adds `"uncertain"` and `"dispatching"` (handed to Meta right now; show like "جارٍ الإرسال").
+- `sending` on a recipient = claimed by the worker for this one send. If a row stays `sending` for more than
+  15 min a cron turns it into `uncertain` (the worker cannot still hold it by then).
+- Test mode ON is enforced at the last moment before every request to Meta. The only thing turning test
+  mode on cannot stop is a request already handed to Meta (message status `dispatching` at that instant).
+  `settings.setTestMode({on:true})` returns `{ testMode: true, pausedCampaigns, cancelledMessages }`;
+  the UI can say "أُوقفت N حملة وأُلغيت M رسالة؛ الرسائل التي سُلّمت لواتساب قبل لحظة التفعيل لا يمكن إيقافها".
+
+**Campaigns**
+- `campaigns.preview` → adds `previewToken: string`, `skippedInvitedAlready: number` (purpose `invitation`
+  only: guests whose invitation was already sent by any template), and `alreadySent` now means "this
+  template was sent, may have been sent (uncertain), or is queued/sending to that phone in another
+  non-test campaign".
+- `campaigns.start({ templateId, audience, previewToken })` — `previewToken` is REQUIRED. If test mode,
+  the template, or the recipient list changed since the preview, it throws
+  "تغيّرت البيانات منذ المعاينة؛ اعرض المعاينة من جديد ثم أرسل" — re-run preview and show it again.
+- `campaigns.retryFailed({ campaignId })` → `{ requeued, skippedDuplicates }`: only definite failures (Meta rejected the
+  request) with no Meta message id; never `uncertain`.
+- REMOVED `campaigns.markUncertainFailed`. NEW `campaigns.resolveUncertain` (admin) mutation:
+  `{ recipientId?: Id<"campaignRecipients">, campaignId?: Id<"campaigns">, as: "failed_no_resend" | "resend", confirmPhrase?: string }`
+  → `{ resolved: number, skippedDuplicates: number }`. Exactly one of `recipientId` / `campaignId`.
+  `as: "resend"` requires `confirmPhrase === "إعادة الإرسال"` (show a second confirmation: the guest may
+  receive the message twice). Resend still refuses a phone that this template has reached through
+  another recipient row.
+- `campaigns.get` → `uncertain` is now the count of `uncertain` recipients (no more age heuristic);
+  `counts` gains `uncertain`.
+- `campaigns.recipients` rows: `uncertain: boolean` removed (use `status === "uncertain"`); adds
+  `errorArabic?: string`, `attemptAt?: number`.
+
+**Guests**
+- `guests.list` rows add `invitationDelivery: "none" | "sending" | "sent" | "delivered" | "read" | "failed" | "uncertain"`
+  (latest invitation-purpose message to the guest's phone; `sending` = queued/dispatching).
+- NEW `guests.counts({ search?, rsvp? })` query → `{ total: number, byCategory: { category, count }[], testGuests: number }`.
+  `total`/`byCategory` exclude test guests; use it for the category chips. (`guests.list` still returns
+  test guests first, flagged `isTest`.)
+
+**Messages / inbox**
+- `inbox.messages` rows add `sentByName?: string` (user's display name; `"رد تلقائي"` for auto-reply;
+  `"فريق التطبيق"` when unknown — never an email) and `errorArabic?: string`.
+- `inbox.messageEvents` rows add `errorArabic?: string`, `repeats?: number`.
+- `inbox.sendTemplate` greets with the guest's greeting name only when the guest's current phone equals
+  the conversation's phone; otherwise the WhatsApp profile name, else "ضيفنا الكريم".
+
+**Templates**
+- Template docs gain `title?: string` (Arabic display name; show it as the main label, `name` as a small
+  detail). `templates.save` accepts optional `title`.
+- `templates.list` / `templates.get` rows add `effectiveCategory: "MARKETING" | "UTILITY" | string`
+  (what Meta bills now), `pendingCategory?: string` + `pendingCategoryAt?: number` (an announced
+  change), `previousCategory?: string` (after a completed change).
+
+**Settings**
+- `settings.auditLog` rows add `text: string` — a ready-to-show Arabic sentence.
+- `settings.addEmail` / `removeEmail` / `setRole` refuse (Arabic error) when `ADMIN_EMAIL` is not
+  configured, when the change would remove or demote the caller's own admin access, or would leave no admin.
+  `removeEmail` also signs that person out everywhere (their sessions are revoked).
+- New installs start with auto-reply ON (default texts). Existing settings rows are not changed.
+
+**Errors**
+- `errorArabic` everywhere it appears is a short plain Arabic explanation (with the next step when useful)
+  derived from Meta's error code or our own refusal code; show it instead of the raw code; keep the raw
+  `errorCode`/`errorMessage` in a details line.
+
 ## Auth (Convex Auth 2.x, component based, Google only)
 
 Module `api.auth`:
@@ -82,7 +151,7 @@ Template doc: `{ _id, name, language: "ar", metaCategory: "MARKETING"|"UTILITY",
   is unchanged. Show `categoryChange` visibly: a category change changes the price.
 - `templates.list` query `{}` → `Template[]` (newest edit first)
 - `templates.get` query `{ id }` → `Template | null`
-- `templates.save` mutation `{ id?, name, metaCategory, purpose, bodyText, exampleName, buttons }` → `Id<"templates">` (admin).
+- `templates.save` mutation `{ id?, name, title?, metaCategory, purpose, bodyText, exampleName, buttons }` → `Id<"templates">` (admin).
   Only `draft` and `REJECTED` templates can be edited.
 - `templates.remove` mutation `{ id }` → `null` (admin; refused if a campaign used it; removes it from the app only, not from Meta)
 - `templates.submit` action `{ id }` → `{ status: string }` (admin; creates it at Meta, or edits a REJECTED one)
@@ -93,23 +162,22 @@ Template doc: `{ _id, name, language: "ar", metaCategory: "MARKETING"|"UTILITY",
 Campaign doc: `{ _id, templateId, templateName, purpose, audience: { kind: "all"|"category"|"notSent"|"noAnswer"|"confirmed"|"declined", category? }, status: "queued"|"running"|"paused"|"done", counts: { total, queued, sending, sent, delivered, read, failed, blocked }, skippedAlreadySent, createdBy, createdAt, startedAt?, finishedAt?, pausedReason?, testMode }`
 
 - `campaigns.list` query `{}` → `Campaign[]` (newest first)
-- `campaigns.get` query `{ id }` → `(Campaign & { uncertain: number }) | null` — `uncertain` = recipients stuck in
-  `sending` for >2 min ("غير مؤكد").
+- `campaigns.get` query `{ id }` → `(Campaign & { uncertain: number }) | null` — `uncertain` = recipients with status `uncertain`.
 - `campaigns.recipients` query `{ campaignId, status? }` →
-  `Array<{ _id, guestId, name, renderedName, phone, status, uncertain: boolean, waMessageId?, messageId?, errorCode?: string, errorMessage?, sentAt?, deliveredAt?, readAt?, failedAt?, updatedAt }>`
+  `Array<{ _id, guestId, name, renderedName, phone, status /* incl. "uncertain" */, waMessageId?, messageId?, errorCode?: string, errorMessage?, errorArabic?, noResend?, attemptAt?, sentAt?, deliveredAt?, readAt?, failedAt?, updatedAt }>`
   (`messageId` → use `inbox.messageEvents` for the per-message timeline).
 - `campaigns.preview` **query** `{ templateId, audience }` (admin) →
   `{ count, alreadySent, audienceCount, testModeLimited: boolean, testModeNote?: "وضع التجربة: سيُرسل إلى رقم التجربة فقط", samples: {name, phone, body}[], buttons: string[] }`.
   Call it imperatively with `convex.query(api.campaigns.preview, …)` (or `useQuery`). Throws if the
   template is not APPROVED. In test mode, recipients are only guests whose phone equals the test
   recipient (`count` is then 0 or 1; `audienceCount` shows how many real guests the audience has).
-- `campaigns.start` mutation `{ templateId, audience }` → `Id<"campaigns">` (admin). The explicit second step.
+- `campaigns.start` mutation `{ templateId, audience, previewToken }` → `Id<"campaigns">` (admin). The explicit second step; refused with an Arabic "refresh the preview" error if anything changed since the preview.
 - `campaigns.pause` / `campaigns.resume` mutation `{ campaignId }` → `null` (admin)
-- `campaigns.retryFailed` mutation `{ campaignId }` → `{ requeued: number }` (admin; only `failed` with no waMessageId)
-- `campaigns.markUncertainFailed` mutation `{ campaignId }` → `{ marked: number }` (admin)
+- `campaigns.retryFailed` mutation `{ campaignId }` → `{ requeued, skippedDuplicates }` (admin; only definite failures with no waMessageId and not closed as no-resend)
+- `campaigns.resolveUncertain` mutation `{ recipientId? | campaignId?, as: "failed_no_resend" | "resend", confirmPhrase? }` → `{ resolved, skippedDuplicates }` (admin; `resend` needs `confirmPhrase: "إعادة الإرسال"`)
 - `campaigns.testSend` action `{ templateId, sampleName }` → `SendResult` (admin; to the test recipient only)
 
-`SendResult = { status: "sent"|"failed"|"blocked"|"uncertain", messageId?, waMessageId?, errorCode?, errorMessage?, rateLimited? }`
+`SendResult = { status: "sent"|"failed"|"blocked"|"uncertain" /* uncertain: unknown if Meta got it; never retried automatically */, messageId?, waMessageId?, errorCode?, errorMessage?, rateLimited? }`
 (`blocked` = refused by the send lock, e.g. test mode; `errorMessage` is Arabic for our own refusals,
 Meta's text otherwise).
 
@@ -119,7 +187,7 @@ Meta's text otherwise).
   `Array<{ _id, phone, guestId?, guestName?, guestIsTest, guestRsvp?, profileName?, lastInboundAt?, lastMessageAt, lastPreview, unreadCount, windowOpen: boolean }>` (latest first, max 500)
 - `inbox.conversation` query `{ conversationId }` → the same fields for one conversation (+ raw doc fields) `| null`
 - `inbox.messages` query `{ conversationId, limit? }` → last `limit` (default 100, max 300), oldest first:
-  `Array<{ _id, direction: "in"|"out", kind: "text"|"template"|"button"|"interactive"|"media"|"other", body, buttons?: string[], buttonPayload?, status: "queued"|"sent"|"delivered"|"read"|"failed"|"blocked"|"received", errorCode?: string, errorMessage?, sentByEmail?: string /* email or "auto-reply" */, sendState?: string, pricingCategory?, billable?, campaignId?, templateId?, createdAt, statusAt? }>`
+  `Array<{ _id, direction: "in"|"out", kind: "text"|"template"|"button"|"interactive"|"media"|"other", body, buttons?: string[], buttonPayload?, status: "queued"|"dispatching"|"sent"|"delivered"|"read"|"failed"|"blocked"|"received"|"uncertain", errorCode?: string, errorMessage?, errorArabic?, sentByEmail?: string, sentByName?: string /* show this, never the email */, sendState?: string, pricingCategory?, billable?, campaignId?, templateId?, createdAt, statusAt? }>`
   (`sendState` = Meta's pacing state on send for paced templates: `accepted`, `held_for_quality_assessment`, `paused`).
 - `inbox.messageEvents` query `{ messageId }` → per-message timeline, oldest first:
   `Array<{ _id, status, source: "local"|"api"|"webhook", at /* Meta's time for webhooks */, receivedAt, errorCode?, errorTitle?, errorMessage?, errorDetails?, pricingCategory?, pricingModel?, pricingType?, billable?, conversationOriginType?, sendState? }>`
@@ -159,7 +227,7 @@ Meta's text otherwise).
 - `settings.allowedEmails` query `{}` → `Array<{ _id?, email, role, permanent: boolean, addedBy?, addedAt? }>`
   (the permanent `ADMIN_EMAIL` first, `permanent: true`, no `_id`). Max 4 emails in total.
 - `settings.addEmail` mutation `{ email, role }` → `null` (admin)
-- `settings.removeEmail` mutation `{ email }` → `null` (admin; the permanent admin cannot be removed)
+- `settings.removeEmail` mutation `{ email }` → `{ revokedSessions: number }` (admin; also signs that person out everywhere; refuses removing yourself or the permanent admin)
 - `settings.setRole` mutation `{ email, role }` → `null` (admin; the permanent admin cannot be demoted)
 - `settings.auditLog` query `{ limit? }` → `Array<{ _id, at, actorEmail, action, detail }>` newest first (admin; default 100, max 500)
 - `settings.accountEvents` query `{ limit?, onlyWarnings? }` → newest first (admin):

@@ -40,7 +40,7 @@ function RsvpPanel({ c }: { c: CountSet }) {
   const items = [
     { label: "أكّدوا", value: c.confirmed, dot: "bg-ok", text: "text-ok" },
     { label: "اعتذروا", value: c.declined, dot: "bg-no", text: "text-no" },
-    { label: "لم يردّوا", value: c.noAnswer, dot: "bg-wait", text: "text-ink" },
+    { label: "لم يردّوا", value: c.noAnswer, dot: "bg-st-sending", text: "text-ink" },
   ];
   return (
     <Panel className="p-5">
@@ -57,20 +57,20 @@ function RsvpPanel({ c }: { c: CountSet }) {
         parts={[
           { value: c.confirmed, className: "bg-ok" },
           { value: c.declined, className: "bg-no" },
-          { value: c.noAnswer, className: "bg-line-strong" },
+          { value: c.noAnswer, className: "bg-st-sending" },
         ]}
       />
-      <dl className="mt-4 grid grid-cols-3 gap-2">
+      <ul className="mt-4 grid grid-cols-3 gap-2">
         {items.map((it) => (
-          <div key={it.label}>
-            <dt className="flex items-center gap-1.5 text-[13px] text-muted">
+          <li key={it.label} className="flex flex-wrap items-baseline gap-x-1.5">
+            <span className={`text-[28px] leading-9 font-bold tabular-nums ${it.text}`}>{it.value}</span>
+            <span className="flex items-center gap-1 text-[14px] text-ink-2">
               <span className={`size-2 rounded-full ${it.dot}`} aria-hidden />
               {it.label}
-            </dt>
-            <dd className={`num mt-0.5 text-start text-[28px] leading-9 font-bold ${it.text}`}>{it.value}</dd>
-          </div>
+            </span>
+          </li>
         ))}
-      </dl>
+      </ul>
       <div className="mt-5 border-t border-line pt-4">
         <div className="flex items-baseline justify-between gap-3 text-[14px]">
           <span className="text-ink-2">وصلتهم الدعوة</span>
@@ -112,11 +112,12 @@ function CategoryPanel({ rows }: { rows: Array<CountSet & { category: string }> 
               <div className="flex items-baseline justify-between gap-3">
                 <span className="min-w-0 truncate text-[15px] font-medium">{r.category}</span>
                 <span className="shrink-0 text-[13px] text-muted">
-                  <span className="num font-semibold text-ok">{r.confirmed}</span>
-                  <span className="mx-1">/</span>
-                  <span className="num">{r.total}</span>
+                  أكّد <span className="font-semibold text-ok tabular-nums">{r.confirmed}</span> من{" "}
+                  <span className="tabular-nums">{r.total}</span>
                   {r.total > 0 && r.sent < r.total && (
-                    <span className="ms-2 text-warn">لم تصل {r.total - r.sent}</span>
+                    <span className="ms-2 text-warn">
+                      بلا دعوة <span className="tabular-nums">{r.total - r.sent}</span>
+                    </span>
                   )}
                 </span>
               </div>

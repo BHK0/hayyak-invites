@@ -3,8 +3,9 @@ import { AlertTriangle, ChevronLeft, FileText, Plus, RefreshCw } from "lucide-re
 import { useBackend, useSession } from "../backend/context";
 import { Badge, Button, EmptyState, ListSkeleton, PageHeader } from "../components/ui";
 import { useRun } from "../components/toast";
-import { formatAgo, formatDateTime } from "../lib/format";
-import { PURPOSE_LABEL, TEMPLATE_STATUS_LABEL, TEMPLATE_STATUS_TONE, type Tone } from "../lib/labels";
+import { BodyWithName } from "../components/WaBubble";
+import { formatAgo, formatDate } from "../lib/format";
+import { TEMPLATE_STATUS_LABEL, TEMPLATE_STATUS_TONE, templateTitle, type Tone } from "../lib/labels";
 import type { Template } from "../lib/types";
 
 export const META_CATEGORY_LABEL: Record<string, string> = {
@@ -12,6 +13,8 @@ export const META_CATEGORY_LABEL: Record<string, string> = {
   MARKETING: "تسويقي",
   AUTHENTICATION: "مصادقة",
 };
+const catLabel = (c: string) => META_CATEGORY_LABEL[c] ?? c;
+
 export const QUALITY: Record<string, { label: string; tone: Tone }> = {
   GREEN: { label: "جودة عالية", tone: "ok" },
   YELLOW: { label: "جودة متوسطة", tone: "warn" },
@@ -26,6 +29,29 @@ const META_RAW: Record<string, string> = {
   LIMIT_EXCEEDED: "تجاوز الحد",
 };
 
+const REJECT_REASON: Record<string, string> = {
+  INVALID_FORMAT: "صيغة النص لا تطابق شروط واتساب",
+  TAG_CONTENT_MISMATCH: "النص لا يناسب الفئة المختارة",
+  INCORRECT_CATEGORY: "الفئة المختارة غير مناسبة للنص",
+  PROMOTIONAL: "عُدّ النص ترويجيًا",
+  ABUSIVE_CONTENT: "النص مخالف لسياسات واتساب",
+  SCAM: "اشتُبه بأن النص احتيالي",
+  NONE: "لم تذكر واتساب سببًا",
+};
+export function rejectReasonArabic(raw: string): string {
+  const key = Object.keys(REJECT_REASON).find((k) => raw.toUpperCase().startsWith(k));
+  if (key) return REJECT_REASON[key];
+  return /[؀-ۿ]/.test(raw) ? raw : "رفضته واتساب. راجع التفاصيل التقنية.";
+}
+
+/** What WhatsApp bills today: the effective category, else the completed change, else the requested one. */
+export function effectiveCategory(t: Template): string {
+  if (t.effectiveCategory) return t.effectiveCategory;
+  if (t.categoryChange && !t.categoryChange.pending) return t.categoryChange.to;
+  if (t.categoryChange?.pending && t.categoryChange.from) return t.categoryChange.from;
+  return t.metaCategory;
+}
+
 export function TemplateMeta({ t }: { t: Template }) {
   const q = t.quality ? QUALITY[t.quality] : undefined;
   return (
@@ -33,7 +59,7 @@ export function TemplateMeta({ t }: { t: Template }) {
       <Badge tone={TEMPLATE_STATUS_TONE[t.status]} dot>
         {TEMPLATE_STATUS_LABEL[t.status]}
       </Badge>
-      <Badge tone="pine">{META_CATEGORY_LABEL[t.metaCategory] ?? t.metaCategory}</Badge>
+      <Badge tone="pine">{catLabel(effectiveCategory(t))}</Badge>
       {q && t.status !== "draft" && <Badge tone={q.tone}>{q.label}</Badge>}
       {t.metaStatusRaw && META_RAW[t.metaStatusRaw] && <Badge tone="warn">{META_RAW[t.metaStatusRaw]}</Badge>}
     </div>
@@ -41,18 +67,15 @@ export function TemplateMeta({ t }: { t: Template }) {
 }
 
 export function CategoryChangeNote({ t }: { t: Template }) {
-  if (!t.categoryChange) return null;
   const cc = t.categoryChange;
-  const from = cc.from ? (META_CATEGORY_LABEL[cc.from] ?? cc.from) : undefined;
-  const to = META_CATEGORY_LABEL[cc.to] ?? cc.to;
+  if (!cc) return null;
+  const text = cc.pending
+    ? `ستتغير فئته إلى ${catLabel(cc.to)}${cc.effectiveAt ? ` في ${formatDate(cc.effectiveAt)}` : " قريبًا"}، ويتغيّر معها سعر الرسالة.`
+    : `غيّرتها واتساب${cc.from ? ` من ${catLabel(cc.from)}` : ""} إلى ${catLabel(cc.to)}${cc.at ? ` (${formatAgo(cc.at)})` : ""}، ويتغيّر بذلك سعر الرسالة.`;
   return (
     <p className="flex items-start gap-2 rounded-lg bg-warn-soft px-3 py-2 text-[13px] leading-5 text-warn">
       <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
-      <span>
-        {cc.pending ? "ستغيّر" : "غيّرت"} Meta فئة القالب{from ? ` من ${from}` : ""} إلى {to}
-        {cc.pending && cc.effectiveAt ? ` ابتداءً من ${formatDateTime(cc.effectiveAt)}` : cc.at ? ` (${formatAgo(cc.at)})` : ""}. يتغيّر
-        بذلك سعر الرسالة.
-      </span>
+      <span>{text}</span>
     </p>
   );
 }
@@ -69,7 +92,7 @@ export function TemplatesScreen() {
     <>
       <PageHeader
         title="القوالب"
-        sub={lastSync ? `آخر تحديث من Meta ${formatAgo(lastSync)}` : "رسائل واتساب المعتمدة من Meta"}
+        sub={lastSync ? `حُدّثت الحالات ${formatAgo(lastSync)}` : "رسائل تعتمدها واتساب قبل الإرسال"}
         actions={
           isAdmin && (
             <>
@@ -100,7 +123,7 @@ export function TemplatesScreen() {
         <EmptyState
           icon={<FileText className="size-6" />}
           title="لا توجد قوالب"
-          text="القالب نص تعتمده Meta قبل أن تُرسل به الدعوات."
+          text="القالب نص تعتمده واتساب قبل أن تُرسل به الدعوات."
           action={
             isAdmin && (
               <Link to="/templates/new" className="inline-flex min-h-12 items-center rounded-xl bg-pine px-5 font-medium text-white">
@@ -114,17 +137,14 @@ export function TemplatesScreen() {
           {templates.map((t) => (
             <li key={t._id}>
               <Link to={`/templates/${t._id}`} className="flex items-center gap-3 px-4 py-3.5 hover:bg-paper">
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <div className="flex flex-wrap items-baseline gap-x-2">
-                    <span className="text-[16px] font-semibold">{PURPOSE_LABEL[t.purpose]}</span>
-                    <span className="min-w-0 truncate text-[13px] text-muted" dir="ltr">
-                      {t.name}
-                    </span>
-                  </div>
-                  <p className="line-clamp-2 text-[14px] leading-6 text-ink-2">{t.bodyText.replaceAll("{{1}}", "«اسم الضيف»")}</p>
+                <div className="min-w-0 flex-1 space-y-2">
+                  <p className="text-[16px] leading-6 font-semibold">{templateTitle(t)}</p>
+                  <p className="line-clamp-2 text-[14px] leading-7 text-ink-2">
+                    <BodyWithName body={t.bodyText} />
+                  </p>
                   <TemplateMeta t={t} />
                   {t.status === "REJECTED" && t.rejectedReason && (
-                    <p className="text-[13px] leading-5 text-no">سبب الرفض: {t.rejectedReason}</p>
+                    <p className="text-[13px] leading-5 text-no">سبب الرفض: {rejectReasonArabic(t.rejectedReason)}</p>
                   )}
                   <CategoryChangeNote t={t} />
                 </div>

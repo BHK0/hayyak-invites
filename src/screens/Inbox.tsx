@@ -7,6 +7,7 @@ import {
   CheckCheck,
   Clock,
   FileText,
+  HelpCircle,
   Lock,
   MessagesSquare,
   Reply,
@@ -15,12 +16,14 @@ import {
   XCircle,
 } from "lucide-react";
 import { useBackend } from "../backend/context";
-import { Avatar, Badge, Button, EmptyState, ListSkeleton, Sheet, Spinner } from "../components/ui";
+import { Avatar, Badge, Button, EmptyState, ErrorNote, ListSkeleton, Sheet, Spinner } from "../components/ui";
 import { useRun } from "../components/toast";
-import { ChatBackdrop, WaBubble } from "../components/WaBubble";
+import { BodyWithName, ChatBackdrop, WaBubble } from "../components/WaBubble";
 import { MessageTimeline } from "../components/MessageTimeline";
 import { cx, formatStamp, formatTime, toLocalPhone, windowHoursLeft, windowOpen } from "../lib/format";
-import { PURPOSE_LABEL } from "../lib/labels";
+import { hoursText } from "../lib/arabic";
+import { templateTitle } from "../lib/labels";
+import { arabicError } from "../lib/metaErrors";
 import type { Conversation, Message } from "../lib/types";
 
 const titleOf = (c: Conversation) => c.guestName ?? c.profileName ?? toLocalPhone(c.phone);
@@ -49,16 +52,7 @@ export function InboxScreen() {
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
-          <p className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[12px] text-muted">
-            <span className="flex items-center gap-1.5">
-              <span className="size-2 rounded-full bg-ok" aria-hidden />
-              يمكن الرد بحرية
-            </span>
-            <span className="flex items-center gap-1.5">
-              <Lock className="size-3.5" aria-hidden />
-              مضى 24 ساعة: قالب فقط
-            </span>
-          </p>
+          <WindowLegend />
         </div>
         {conversations === undefined ? (
           <ListSkeleton rows={6} />
@@ -112,31 +106,43 @@ function ConversationRow({ c, active }: { c: Conversation; active: boolean }) {
     >
       <Avatar name={titleOf(c)} />
       <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-2">
+        <span className="flex min-w-0 items-center gap-1.5">
           <span className={cx("min-w-0 truncate text-[15px]", c.unreadCount ? "font-bold" : "font-medium")}>{titleOf(c)}</span>
-          {!c.guestId && <Badge tone="wait" className="text-[11px] leading-5">ليس ضيفًا</Badge>}
-          {c.guestIsTest && <Badge tone="brass" className="text-[11px] leading-5">تجربة</Badge>}
+          {!c.guestId && <Badge tone="wait" className="shrink-0 text-[11px] leading-5">ليس ضيفًا</Badge>}
+          {c.guestIsTest && <Badge tone="brass" className="shrink-0 text-[11px] leading-5">تجربة</Badge>}
         </span>
         <span className={cx("block truncate text-[14px]", c.unreadCount ? "text-ink" : "text-muted")}>{c.lastPreview ?? " "}</span>
       </span>
       <span className="flex shrink-0 flex-col items-end gap-1">
-        <span className={cx("text-[12px]", c.unreadCount ? "font-semibold text-pine" : "text-muted")}>
+        <span className={cx("flex items-center gap-1 text-[12px]", c.unreadCount ? "font-semibold text-pine" : "text-muted")}>
+          {open && <Clock className="size-3.5 text-ok" aria-label="نافذة الرد مفتوحة" />}
           {c.lastMessageAt ? formatStamp(c.lastMessageAt) : ""}
         </span>
-        <span className="flex items-center gap-1.5">
-          {open ? (
-            <span className="size-2 rounded-full bg-ok" title="يمكن الرد الآن" aria-label="نافذة الرد مفتوحة" />
-          ) : (
-            <Lock className="size-3.5 text-muted/70" aria-label="نافذة الرد مغلقة" />
-          )}
-          {c.unreadCount > 0 && (
-            <span className="num min-w-5 rounded-full bg-pine px-1.5 text-center text-[12px] leading-5 font-semibold text-white">
-              {c.unreadCount}
-            </span>
-          )}
-        </span>
+        {c.unreadCount > 0 ? (
+          <span
+            className="num min-w-5 rounded-full bg-pine px-1.5 text-center text-[12px] leading-5 font-semibold text-white"
+            aria-label={`${c.unreadCount} غير مقروءة`}
+          >
+            {c.unreadCount}
+          </span>
+        ) : (
+          <span className="h-5" aria-hidden />
+        )}
       </span>
     </Link>
+  );
+}
+
+/** Explains the clock beside the time. Deliberately not a dot: an open window is not "online" or "unread". */
+function WindowLegend() {
+  return (
+    <p className="mb-3 flex items-start gap-1.5 px-1 text-[12px] leading-5 text-muted">
+      <Clock className="mt-0.5 size-3.5 shrink-0 text-ok" aria-hidden />
+      <span>
+        <span className="font-medium text-ok">نافذة الرد مفتوحة</span>: يمكن الرد بحرية. بعد 24 ساعة من آخر رسالة للضيف يُرسل له قالب
+        فقط.
+      </span>
+    </p>
   );
 }
 
@@ -144,28 +150,45 @@ function ConversationRow({ c, active }: { c: Conversation; active: boolean }) {
 
 const dayFmt = new Intl.DateTimeFormat("ar-SA-u-nu-latn-ca-gregory", { weekday: "long", day: "numeric", month: "long" });
 
+const STATUS_WORD: Partial<Record<Message["status"], string>> = {
+  queued: "في الانتظار",
+  dispatching: "جارٍ الإرسال",
+  sent: "أُرسلت",
+  delivered: "وصلت",
+  read: "قُرئت",
+  failed: "لم تصل",
+  blocked: "حُجبت",
+  uncertain: "غير مؤكدة",
+};
+
 function Ticks({ m }: { m: Message }) {
   switch (m.status) {
     case "queued":
-      return <Clock className="size-3.5 text-[#667781]" aria-label="في الطابور" />;
+    case "dispatching":
+      return <Clock className="size-3.5 text-[#667781]" aria-hidden />;
+    case "uncertain":
+      return <HelpCircle className="size-4 text-warn" aria-hidden />;
     case "sent":
-      return <Check className="size-4 text-[#667781]" aria-label="أُرسلت" />;
+      return <Check className="size-4 text-[#667781]" aria-hidden />;
     case "delivered":
-      return <CheckCheck className="size-4 text-[#667781]" aria-label="وصلت" />;
+      return <CheckCheck className="size-4 text-[#667781]" aria-hidden />;
     case "read":
-      return <CheckCheck className="size-4 text-[#1a8fd6]" aria-label="قُرئت" />;
+      return <CheckCheck className="size-4 text-[#1a8fd6]" aria-hidden />;
     case "failed":
-      return <XCircle className="size-4 text-no" aria-label="فشلت" />;
+      return <XCircle className="size-4 text-no" aria-hidden />;
     case "blocked":
-      return <Ban className="size-4 text-warn" aria-label="محجوبة" />;
+      return <Ban className="size-4 text-ink-2" aria-hidden />;
     default:
       return null;
   }
 }
 
-function Bubble({ m, onInspect }: { m: Message; onInspect: () => void }) {
+function Bubble({ m, onInspect, latestOut }: { m: Message; onInspect: () => void; latestOut: boolean }) {
   const out = m.direction === "out";
-  const bad = m.status === "failed" || m.status === "blocked";
+  const bad = m.status === "failed" || m.status === "blocked" || m.status === "uncertain";
+  // every outgoing message says its state in words, so delivered vs read never depends on tick colour;
+  // the latest one is also set a little stronger
+  const word = out ? STATUS_WORD[m.status] : undefined;
   const inner = (
     <>
       {m.kind === "template" && (
@@ -187,18 +210,32 @@ function Bubble({ m, onInspect }: { m: Message; onInspect: () => void }) {
           {m.body || <span className="text-muted">رسالة غير مدعومة</span>}
         </span>
       )}
-      <span className="mt-0.5 flex items-center justify-end gap-1 text-[11px] text-[#667781]">
-        {out && m.sentByEmail && m.sentByEmail !== "auto-reply" && <span className="truncate" dir="ltr">{m.sentByEmail.split("@")[0]}</span>}
-        {out && m.sentByEmail === "auto-reply" && <span>رد تلقائي</span>}
+      <span className="mt-0.5 flex flex-wrap items-center justify-end gap-x-1.5 text-[12px] text-[#5b6a72]">
+        {out && senderName(m) && <span className="truncate">{senderName(m)}</span>}
         <span className="num">{formatTime(m.createdAt)}</span>
-        {out && <Ticks m={m} />}
+        {out && (
+          <span
+            className={cx(
+              "inline-flex items-center gap-0.5",
+              m.status === "failed" && "font-semibold text-no",
+              m.status === "uncertain" && "font-semibold text-warn",
+              m.status === "blocked" && "font-semibold text-ink-2",
+              m.status === "read" && "text-[#1a7fc0]",
+              latestOut && "font-semibold",
+            )}
+          >
+            <Ticks m={m} />
+            {word}
+          </span>
+        )}
       </span>
     </>
   );
   const bubbleClass = cx(
     "block max-w-[85%] rounded-2xl px-3 pt-1.5 pb-1 text-start shadow-[0_1px_0.5px_rgba(0,0,0,0.13)] sm:max-w-[70%]",
     out ? "rounded-se-sm bg-bubble-out" : "rounded-ss-sm bg-bubble-in",
-    bad && "ring-1 ring-no/40",
+    m.status === "failed" && "ring-1 ring-no/40",
+    m.status === "uncertain" && "ring-1 ring-st-uncertain/60",
   );
   return (
     <div className={cx("flex flex-col", out ? "items-end" : "items-start")}>
@@ -219,22 +256,27 @@ function Bubble({ m, onInspect }: { m: Message; onInspect: () => void }) {
           ))}
         </div>
       )}
-      {bad && (
-        <button
-          type="button"
-          onClick={onInspect}
-          className={cx("mt-1 max-w-[85%] text-start text-[12px] leading-5 sm:max-w-[70%]", m.status === "failed" ? "text-no" : "text-warn")}
-        >
-          <span className="block font-semibold">{m.status === "failed" ? "لم تصل" : "حُجبت ولم تُرسل"}، اضغط للتفاصيل</span>
-          {m.errorMessage && (
-            <span className="block [overflow-wrap:anywhere]" dir="auto">
-              {m.errorMessage}
-            </span>
-          )}
-        </button>
+      {bad && out && (
+        <ErrorNote
+          className="mt-1 w-full max-w-[85%] sm:max-w-[70%]"
+          tone={m.status === "failed" ? "no" : m.status === "uncertain" ? "warn" : "wait"}
+          arabic={
+            m.errorArabic ??
+            arabicError(m.errorCode, m.errorMessage, m.status === "blocked" ? "blocked" : m.status === "uncertain" ? "uncertain" : "failed")
+          }
+          code={m.errorCode}
+          raw={m.errorMessage}
+        />
       )}
     </div>
   );
+}
+
+/** Arabic display name of the sender; never an email. */
+function senderName(m: Message): string | undefined {
+  if (m.sentByName) return m.sentByName;
+  if (m.sentByEmail === "auto-reply") return "رد تلقائي";
+  return undefined;
 }
 
 function ChatView({ c }: { c: Conversation }) {
@@ -263,6 +305,7 @@ function ChatView({ c }: { c: Conversation }) {
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages?.length]);
 
+  const latestOutId = useMemo(() => [...(messages ?? [])].reverse().find((m) => m.direction === "out")?._id, [messages]);
   const grouped = useMemo(() => {
     const out: Array<{ day: string; items: Message[] }> = [];
     for (const m of messages ?? []) {
@@ -300,8 +343,23 @@ function ChatView({ c }: { c: Conversation }) {
             {!c.guestId && <span>ليس في قائمة الضيوف</span>}
           </p>
         </div>
-        <span className={cx("shrink-0 rounded-full px-2.5 text-[12px] leading-6 font-medium", open ? "bg-ok-soft text-ok" : "bg-sunk text-muted")}>
-          {open ? `مفتوحة ${windowHoursLeft(c.lastInboundAt!, now)} س` : "النافذة مغلقة"}
+        <span
+          className={cx(
+            "max-w-[46%] shrink-0 rounded-lg px-2 py-0.5 text-center text-[12px] leading-5 font-medium",
+            open ? "bg-ok-soft text-ok" : "bg-sunk text-muted",
+          )}
+        >
+          {open ? (
+            <>
+              <span className="block">النافذة مفتوحة</span>
+              <span className="block font-normal">باقٍ {hoursText(windowHoursLeft(c.lastInboundAt!, now))}</span>
+            </>
+          ) : (
+            <>
+              <span className="block">النافذة مغلقة</span>
+              <span className="block font-normal">قالب فقط</span>
+            </>
+          )}
         </span>
       </header>
 
@@ -314,11 +372,11 @@ function ChatView({ c }: { c: Conversation }) {
           <p className="mt-10 text-center text-[14px] text-muted">لا رسائل في هذه المحادثة بعد.</p>
         ) : (
           <div className="space-y-1.5">
-            {grouped.map((g) => (
-              <Fragment key={g.day}>
-                <p className="sticky top-0 z-10 mx-auto my-3 w-fit rounded-lg bg-surface/90 px-3 py-0.5 text-[12px] text-ink-2 shadow-sm">{g.day}</p>
+            {grouped.map((g, gi) => (
+              <Fragment key={`${g.day}-${gi}`}>
+                <p className="mx-auto my-3 w-fit rounded-lg bg-surface/90 px-3 py-0.5 text-[12px] text-ink-2 shadow-sm">{g.day}</p>
                 {g.items.map((m) => (
-                  <Bubble key={m._id} m={m} onInspect={() => setInspect(m)} />
+                  <Bubble key={m._id} m={m} latestOut={m._id === latestOutId} onInspect={() => setInspect(m)} />
                 ))}
               </Fragment>
             ))}
@@ -430,9 +488,9 @@ function SendTemplateSheet({ open, onClose, c }: { open: boolean; onClose: () =>
                 onClick={() => setSel(t._id)}
                 className={cx("w-full rounded-xl border px-3.5 py-3 text-start", sel === t._id ? "border-pine bg-pine-soft/50" : "border-line")}
               >
-                <span className="block text-[15px] font-semibold">{PURPOSE_LABEL[t.purpose]}</span>
-                <span className="block truncate text-[12px] text-muted" dir="ltr">
-                  {t.name}
+                <span className="block text-[15px] font-semibold">{templateTitle(t)}</span>
+                <span className="mt-0.5 line-clamp-2 block text-[13px] leading-6 text-muted">
+                  <BodyWithName body={t.bodyText} />
                 </span>
               </button>
             ))}

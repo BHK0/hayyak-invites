@@ -6,6 +6,7 @@
 // business_capability_update).
 import { digitsOnly } from "./phone";
 import { RSVP_CONFIRM, RSVP_DECLINE } from "./templates";
+import { stableHash } from "./hash";
 
 export type InboundMessage = {
   waMessageId: string;
@@ -19,6 +20,8 @@ export type InboundMessage = {
 };
 
 export type StatusEvent = {
+  /** waMessageId|status|provider timestamp: a repeat of the same event has the same key. */
+  eventKey: string;
   waMessageId: string;
   status: string; // raw: sent, delivered, read, failed, played...
   at: number;
@@ -35,13 +38,16 @@ export type StatusEvent = {
   metaConversationId?: string;
 };
 
-export type TemplateEvent =
+export type TemplateEvent = { eventKey: string } & (
   | { type: "status"; templateId?: string; name?: string; language?: string; event: string; reason?: string; category?: string; detail?: string; at: number; raw: string }
   | { type: "quality"; templateId?: string; name?: string; language?: string; previous?: string; next: string; at: number; raw: string }
   | { type: "components"; templateId?: string; name?: string; language?: string; bodyText?: string; at: number; raw: string }
-  | { type: "category"; templateId?: string; name?: string; language?: string; previous?: string; next: string; correct?: string; effectiveAt?: number; at: number; raw: string };
+  | { type: "category"; templateId?: string; name?: string; language?: string; previous?: string; next: string; correct?: string; effectiveAt?: number; at: number; raw: string }
+);
 
 export type AccountEvent = {
+  /** field|provider time|content hash. */
+  eventKey: string;
   field: string;
   at: number;
   summary: string;
@@ -154,6 +160,7 @@ function parseStatus(s: Any, now: number): StatusEvent | null {
   if (!id || !status) return null;
   const err = Array.isArray(s.errors) ? s.errors[0] : undefined;
   return {
+    eventKey: `${id}|${status.toLowerCase()}|${str(s.timestamp) ?? ""}`,
     waMessageId: id,
     status: status.toLowerCase(),
     at: metaTime(s.timestamp, now),
@@ -232,31 +239,50 @@ const TEMPLATE_FIELDS = new Set([
   "template_category_update",
 ]);
 
-export function parseWebhook(
-  body: unknown,
-  ours: { phoneNumberId: string | undefined; wabaId: string | undefined },
-  now: number = Date.now(),
-): ParsedWebhook {
+/** Fields about one phone number: they must name OUR number. */
+export const PHONE_SCOPED_FIELDS = new Set(["phone_number_name_update", "phone_number_quality_update"]);
+
+export type Ours = {
+  phoneNumberId: string | undefined;
+  wabaId: string | undefined;
+  /** Our display phone number (digits), learned from the read-only phone poll; undefined if unknown. */
+  displayPhoneNumber?: string | undefined;
+};
+
+/** Why a change is dropped, or null to keep it. Pure. */
+export function scopeCheck(entryId: string | undefined, field: string, value: Any, ours: Ours): string | null {
+  // Every WhatsApp Business Account webhook names the account in entry.id.
+  if (!ours.wabaId || entryId !== ours.wabaId) return "otherWaba";
+  const phoneId = str(value?.metadata?.phone_number_id);
+  if (field === "messages") {
+    if (!ours.phoneNumberId || phoneId !== ours.phoneNumberId) return "otherPhone";
+    return null;
+  }
+  if (phoneId !== undefined && phoneId !== ours.phoneNumberId) return "otherPhone";
+  if (PHONE_SCOPED_FIELDS.has(field)) {
+    const shown = digitsOnly(str(value?.display_phone_number));
+    const mine = digitsOnly(ours.displayPhoneNumber);
+    if (!mine || !shown || shown !== mine) return "otherPhone";
+  }
+  return null;
+}
+
+export function parseWebhook(body: unknown, ours: Ours, now: number = Date.now()): ParsedWebhook {
   const out: ParsedWebhook = { messages: [], statuses: [], templateEvents: [], accountEvents: [], ignored: 0 };
   const root = (body ?? {}) as Any;
   const entries: Any[] = Array.isArray(root.entry) ? root.entry : [];
   for (const entry of entries) {
     const changes: Any[] = Array.isArray(entry?.changes) ? entry.changes : [];
     const entryAt = metaTime(entry?.time, now);
+    const entryTimeRaw = str(entry?.time) ?? "";
     for (const change of changes) {
       const field = str(change?.field) ?? "unknown";
       const value: Any = change?.value ?? {};
-      const phoneId = str(value?.metadata?.phone_number_id);
-      if (phoneId !== undefined) {
-        // Shared Meta app: only our phone number.
-        if (!ours.phoneNumberId || phoneId !== ours.phoneNumberId) {
-          out.ignored++;
-          continue;
-        }
-      } else if (!ours.wabaId || str(entry?.id) !== ours.wabaId) {
+      if (scopeCheck(str(entry?.id), field, value, ours)) {
         out.ignored++;
         continue;
       }
+      const eventKey = `${field}|${entryTimeRaw}|${stableHash(JSON.stringify(value))}`;
 
       if (field === "messages") {
         const contacts: Any[] = Array.isArray(value.contacts) ? value.contacts : [];
@@ -279,6 +305,7 @@ export function parseWebhook(
             .filter(Boolean)
             .join(" — ");
           out.templateEvents.push({
+            eventKey,
             type: "status",
             ...ref,
             event: (str(value.event) ?? "UNKNOWN").toUpperCase(),
@@ -290,6 +317,7 @@ export function parseWebhook(
           });
         } else if (field === "message_template_quality_update") {
           out.templateEvents.push({
+            eventKey,
             type: "quality",
             ...ref,
             previous: str(value.previous_quality_score),
@@ -298,9 +326,10 @@ export function parseWebhook(
             raw,
           });
         } else if (field === "message_template_components_update") {
-          out.templateEvents.push({ type: "components", ...ref, bodyText: str(value.message_template_element), at: entryAt, raw });
+          out.templateEvents.push({ eventKey, type: "components", ...ref, bodyText: str(value.message_template_element), at: entryAt, raw });
         } else {
           out.templateEvents.push({
+            eventKey,
             type: "category",
             ...ref,
             previous: str(value.previous_category),
@@ -315,7 +344,7 @@ export function parseWebhook(
       }
 
       const s = accountSummary(field, value);
-      out.accountEvents.push({ field, at: entryAt, raw: rawJson(value), ...s });
+      out.accountEvents.push({ eventKey, field, at: entryAt, raw: rawJson(value), ...s });
     }
   }
   return out;

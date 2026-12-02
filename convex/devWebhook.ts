@@ -6,6 +6,7 @@
 import { v } from "convex/values";
 import { internalMutation } from "./_generated/server";
 import { applyWebhook } from "./whatsapp/webhook";
+import { requireDevTools } from "./lib/devTools";
 
 const T = () => String(Math.floor(Date.now() / 1000));
 
@@ -22,13 +23,16 @@ export const simulate = internalMutation({
     ),
   },
   handler: async (ctx, { scenario }) => {
-    // Inert on production: needs the dev seed marker, and refuses once real guests were imported.
+    // Inert on production: needs ALLOW_DEV_TOOLS=1, the dev seed marker, and no sheet import.
+    requireDevTools("simulate");
     const settings = await ctx.db.query("settings").first();
     if (!settings?.devSeededAt) throw new Error("simulate refused: no dev seed marker on this deployment");
     if (settings.importedAt) throw new Error("simulate refused: guests were imported on this deployment");
     const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID ?? "missing";
     const waba = process.env.WHATSAPP_BUSINESS_ACCOUNT_ID ?? "missing";
-    const meta = { display_phone_number: "15550000000", phone_number_id: phoneNumberId };
+    // Our display number (from the read-only phone poll) so phone-scoped events pass the scope check.
+    const display = settings.metaPhone?.displayPhoneNumber ?? "15550000000";
+    const meta = { display_phone_number: display, phone_number_id: phoneNumberId };
     const msgs = (value: Record<string, unknown>, pid = phoneNumberId) => ({
       object: "whatsapp_business_account",
       entry: [{ id: waba, changes: [{ field: "messages", value: { messaging_product: "whatsapp", metadata: { ...meta, phone_number_id: pid }, ...value } }] }],
@@ -39,7 +43,7 @@ export const simulate = internalMutation({
     });
     const results: Record<string, unknown> = {};
     const run = async (name: string, payload: unknown) => {
-      results[name] = await applyWebhook(ctx, payload);
+      results[name] = await applyWebhook(ctx, payload, { noSend: true });
     };
 
     if (scenario === "all" || scenario === "inbound") {
@@ -102,7 +106,7 @@ export const simulate = internalMutation({
       await run("draftUntouched", acct("message_template_status_update", { event: "APPROVED", message_template_id: "999", message_template_name: "hayyak_rsvp", message_template_language: "ar", reason: "NONE" }));
     }
     if (scenario === "all" || scenario === "account") {
-      await run("displayName", acct("phone_number_name_update", { display_phone_number: "15550000000", decision: "APPROVED", requested_verified_name: "حيّاك", rejection_reason: "NONE" }));
+      await run("displayName", acct("phone_number_name_update", { display_phone_number: display, decision: "APPROVED", requested_verified_name: "حيّاك", rejection_reason: "NONE" }));
       await run("alert", acct("account_alerts", { entity_type: "WABA", entity_id: "1", alert_info: { alert_severity: "WARNING", alert_status: "ACTIVE", alert_type: "TEST_ALERT", alert_description: "تنبيه تجريبي مختلق" } }));
       await run("unknownField", acct("some_new_field", { anything: 1 }));
     }

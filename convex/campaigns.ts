@@ -2,31 +2,30 @@ import { v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import type { QueryCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { requireAdmin, requireUser } from "./lib/access";
 import { matchesAudience } from "./lib/audience";
 import { isCategory } from "./lib/categories";
 import { userError } from "./lib/errors";
-import { digitsOnly } from "./lib/phone";
-import { isTestModeOn } from "./lib/sendGuard";
+import { stableHash } from "./lib/hash";
+import { errorArabic } from "./lib/metaErrors";
+import { isTestModeOn, normalizeTestRecipient } from "./lib/sendGuard";
+import { sendEligibility } from "./lib/eligibility";
 import { audit, recountCampaign } from "./lib/store";
 import { renderBody } from "./lib/templates";
 import { vAudience, vRecipientStatus } from "./schema";
 import type { SendResult } from "./whatsapp/send";
 
-const BATCH = 10;
-const UNCERTAIN_AFTER_MS = 2 * 60 * 1000;
+/** Recipients sent per worker run (each one claimed right before its own send). */
+const PER_RUN = 10;
+/** Longer than an action may run (10 min): a claim this old cannot still be held by a worker. */
+export const STALE_CLAIM_MS = 15 * 60 * 1000;
 export const TEST_MODE_NOTE = "وضع التجربة: سيُرسل إلى رقم التجربة فقط";
+export const RESEND_PHRASE = "إعادة الإرسال";
+export const STALE_PREVIEW = "تغيّرت البيانات منذ المعاينة؛ اعرض المعاينة من جديد ثم أرسل";
 
 function greeting(g: Doc<"guests">) {
   return g.greetingName?.trim() || g.name;
-}
-
-/** Statuses of an earlier recipient row that count as "already sent". */
-function countsAsSent(r: Doc<"campaignRecipients">) {
-  if (r.status === "blocked") return false;
-  if (r.status === "failed" && !r.waMessageId) return false;
-  return true;
 }
 
 async function selectRecipients(ctx: QueryCtx, template: Doc<"templates">, audience: Doc<"campaigns">["audience"]) {
@@ -39,32 +38,35 @@ async function selectRecipients(ctx: QueryCtx, template: Doc<"templates">, audie
   const audienceGuests = all.filter((g) => !g.isTest && matchesAudience(g, audience));
   let candidates: Doc<"guests">[];
   if (testMode) {
-    const test = digitsOnly(process.env.WHATSAPP_TEST_RECIPIENT);
+    const test = normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT);
     candidates = test ? all.filter((g) => g.phone === test) : [];
   } else {
     candidates = audienceGuests;
   }
   const eligible: Doc<"guests">[] = [];
-  const alreadySent: Doc<"guests">[] = [];
-  const campaignCache = new Map<Id<"campaigns">, Doc<"campaigns"> | null>();
+  let alreadySent = 0;
+  let invitedAlready = 0;
+  const cache = new Map<Id<"campaigns">, Doc<"campaigns"> | null>();
   for (const g of candidates) {
-    // By phone, not guest id: a guest re-created by a sheet import keeps its history.
-    const rows = await ctx.db
-      .query("campaignRecipients")
-      .withIndex("by_phone", (q) => q.eq("phone", g.phone))
-      .collect();
-    let sent = false;
-    for (const r of rows) {
-      if (!campaignCache.has(r.campaignId)) campaignCache.set(r.campaignId, await ctx.db.get(r.campaignId));
-      const c = campaignCache.get(r.campaignId);
-      if (c && c.templateId === template._id && !c.testMode && countsAsSent(r)) {
-        sent = true;
-        break;
-      }
-    }
-    (sent ? alreadySent : eligible).push(g);
+    // Test-mode campaigns are exempt from the duplicate rule (they never count as sent either).
+    const el = testMode ? ({ ok: true } as const) : await sendEligibility(ctx, { phone: g.phone, template, guest: g, cache });
+    if (el.ok) eligible.push(g);
+    else if (el.code === "already_invited") invitedAlready++;
+    else alreadySent++;
   }
-  return { testMode, eligible, alreadySent, audienceCount: audienceGuests.length };
+  eligible.sort((a, b) => (a._id < b._id ? -1 : 1));
+  const token = stableHash(
+    JSON.stringify([
+      testMode,
+      template._id,
+      template.updatedAt,
+      template.status,
+      stableHash(template.bodyText + "|" + JSON.stringify(template.buttons)),
+      audience,
+      eligible.map((g) => g._id),
+    ]),
+  );
+  return { testMode, eligible, alreadySent, invitedAlready, audienceCount: audienceGuests.length, token };
 }
 
 async function loadTemplate(ctx: QueryCtx, templateId: Id<"templates">) {
@@ -88,13 +90,11 @@ export const get = query({
     await requireUser(ctx);
     const c = await ctx.db.get(id);
     if (!c) return null;
-    const now = Date.now();
-    const sending = await ctx.db
+    const uncertain = await ctx.db
       .query("campaignRecipients")
-      .withIndex("by_campaign_status", (q) => q.eq("campaignId", id).eq("status", "sending"))
+      .withIndex("by_campaign_status", (q) => q.eq("campaignId", id).eq("status", "uncertain"))
       .collect();
-    const uncertain = sending.filter((r) => now - (r.claimedAt ?? r.updatedAt) > UNCERTAIN_AFTER_MS).length;
-    return { ...c, uncertain };
+    return { ...c, uncertain: uncertain.length };
   },
 });
 
@@ -111,7 +111,6 @@ export const recipients = query({
           .query("campaignRecipients")
           .withIndex("by_campaign_status", (q) => q.eq("campaignId", campaignId))
           .collect();
-    const now = Date.now();
     return await Promise.all(
       rows.map(async (r) => {
         const g = await ctx.db.get(r.guestId);
@@ -122,11 +121,13 @@ export const recipients = query({
           renderedName: r.renderedName,
           phone: r.phone,
           status: r.status,
-          uncertain: r.status === "sending" && now - (r.claimedAt ?? r.updatedAt) > UNCERTAIN_AFTER_MS,
           waMessageId: r.waMessageId,
           messageId: r.messageId,
           errorCode: r.errorCode,
           errorMessage: r.errorMessage,
+          errorArabic: r.errorCode || r.errorMessage ? errorArabic(r.errorCode, r.errorMessage) : undefined,
+          noResend: r.noResend,
+          attemptAt: r.attemptAt,
           sentAt: r.sentAt,
           deliveredAt: r.deliveredAt,
           readAt: r.readAt,
@@ -146,28 +147,27 @@ export const preview = query({
     const t = await loadTemplate(ctx, templateId);
     const sel = await selectRecipients(ctx, t, audience);
     return {
+      previewToken: sel.token,
       count: sel.eligible.length,
-      alreadySent: sel.alreadySent.length,
+      alreadySent: sel.alreadySent,
+      skippedInvitedAlready: sel.invitedAlready,
       audienceCount: sel.audienceCount,
       testModeLimited: sel.testMode,
       testModeNote: sel.testMode ? TEST_MODE_NOTE : undefined,
-      samples: sel.eligible.slice(0, 3).map((g) => ({
-        name: g.name,
-        phone: g.phone,
-        body: renderBody(t.bodyText, greeting(g)),
-      })),
+      samples: sel.eligible.slice(0, 3).map((g) => ({ name: g.name, phone: g.phone, body: renderBody(t.bodyText, greeting(g)) })),
       buttons: t.buttons.map((b) => b.text),
     };
   },
 });
 
-/** Step 2 of sending: create the campaign and its recipients, start the worker. */
+/** Step 2 of sending: needs the token of the preview the admin saw. */
 export const start = mutation({
-  args: { templateId: v.id("templates"), audience: vAudience },
-  handler: async (ctx, { templateId, audience }) => {
+  args: { templateId: v.id("templates"), audience: vAudience, previewToken: v.string() },
+  handler: async (ctx, { templateId, audience, previewToken }) => {
     const me = await requireAdmin(ctx);
     const t = await loadTemplate(ctx, templateId);
     const sel = await selectRecipients(ctx, t, audience);
+    if (sel.token !== previewToken) throw userError(STALE_PREVIEW);
     if (sel.eligible.length === 0) {
       throw userError(sel.testMode ? "لا يوجد ضيف برقم التجربة؛ أضف ضيف التجربة أولاً" : "لا يوجد مستلمون لهذا الاختيار");
     }
@@ -178,8 +178,8 @@ export const start = mutation({
       purpose: t.purpose,
       audience,
       status: "running",
-      counts: { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0 },
-      skippedAlreadySent: sel.alreadySent.length,
+      counts: { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 },
+      skippedAlreadySent: sel.alreadySent + sel.invitedAlready,
       createdBy: me.email,
       createdAt: now,
       startedAt: now,
@@ -207,7 +207,7 @@ export const start = mutation({
       ctx,
       me.email,
       "campaign.start",
-      `${t.name}: ${sel.eligible.length} مستلم${sel.testMode ? " (وضع التجربة)" : ""}، تخطّي ${sel.alreadySent.length} أُرسل لهم سابقاً`,
+      `${t.title ?? t.name}: ${sel.eligible.length} مستلم${sel.testMode ? " (وضع التجربة)" : ""}، تخطّي ${sel.alreadySent + sel.invitedAlready} أُرسل لهم سابقاً`,
     );
     await ctx.scheduler.runAfter(0, internal.campaigns.work, { campaignId });
     return campaignId;
@@ -245,6 +245,29 @@ export const resume = mutation({
   },
 });
 
+/** Re-queue a recipient for a fresh attempt if the duplicate rule allows it. */
+async function requeueIfEligible(ctx: MutationCtx, c: Doc<"campaigns">, r: Doc<"campaignRecipients">, extra: Partial<Doc<"campaignRecipients">> = {}) {
+  if (!c.testMode) {
+    const template = await ctx.db.get(c.templateId);
+    const guest = await ctx.db.get(r.guestId);
+    if (!template) return false;
+    const el = await sendEligibility(ctx, { phone: r.phone, template, guest, excludeRecipientId: r._id });
+    if (!el.ok) return false;
+  }
+  await ctx.db.patch(r._id, {
+    status: "queued",
+    errorCode: undefined,
+    errorMessage: undefined,
+    attemptId: undefined,
+    attemptAt: undefined,
+    messageId: undefined,
+    queuedAt: Date.now(),
+    updatedAt: Date.now(),
+    ...extra,
+  });
+  return true;
+}
+
 export const retryFailed = mutation({
   args: { campaignId: v.id("campaigns") },
   handler: async (ctx, { campaignId }) => {
@@ -254,12 +277,13 @@ export const retryFailed = mutation({
       .query("campaignRecipients")
       .withIndex("by_campaign_status", (q) => q.eq("campaignId", campaignId).eq("status", "failed"))
       .collect();
-    const now = Date.now();
     let requeued = 0;
+    let skippedDuplicates = 0;
     for (const r of failed) {
-      if (r.waMessageId) continue; // Meta accepted it once: never re-send.
-      await ctx.db.patch(r._id, { status: "queued", errorCode: undefined, errorMessage: undefined, queuedAt: now, updatedAt: now });
-      requeued++;
+      // Only definite failures: Meta never accepted it, and nobody closed it as "do not resend".
+      if (r.waMessageId || r.noResend) continue;
+      if (await requeueIfEligible(ctx, c, r)) requeued++;
+      else skippedDuplicates++;
     }
     if (requeued > 0) {
       await ctx.db.patch(campaignId, { status: "running", pausedReason: undefined, finishedAt: undefined });
@@ -267,36 +291,68 @@ export const retryFailed = mutation({
     }
     await recountCampaign(ctx, campaignId);
     await audit(ctx, me.email, "campaign.retryFailed", `${c.templateName}: ${requeued}`);
-    return { requeued };
+    return { requeued, skippedDuplicates };
   },
 });
 
-export const markUncertainFailed = mutation({
-  args: { campaignId: v.id("campaigns") },
-  handler: async (ctx, { campaignId }) => {
+/** Close uncertain recipients: as failed (never resent), or resend after a second confirmation. */
+export const resolveUncertain = mutation({
+  args: {
+    recipientId: v.optional(v.id("campaignRecipients")),
+    campaignId: v.optional(v.id("campaigns")),
+    as: v.union(v.literal("failed_no_resend"), v.literal("resend")),
+    confirmPhrase: v.optional(v.string()),
+  },
+  handler: async (ctx, a) => {
     const me = await requireAdmin(ctx);
-    const c = await getCampaignOrThrow(ctx, campaignId);
-    const now = Date.now();
-    const sending = await ctx.db
-      .query("campaignRecipients")
-      .withIndex("by_campaign_status", (q) => q.eq("campaignId", campaignId).eq("status", "sending"))
-      .collect();
-    let marked = 0;
-    for (const r of sending) {
-      if (now - (r.claimedAt ?? r.updatedAt) <= UNCERTAIN_AFTER_MS) continue; // may still be in flight
-      await ctx.db.patch(r._id, {
-        status: "failed",
-        errorCode: "uncertain",
-        errorMessage: "غير مؤكد: علّمه المشرف فاشلاً",
-        failedAt: now,
-        updatedAt: now,
-      });
-      marked++;
+    if ((a.recipientId ? 1 : 0) + (a.campaignId ? 1 : 0) !== 1) throw userError("حدّد مستلماً واحداً أو حملة واحدة");
+    if (a.as === "resend" && a.confirmPhrase !== RESEND_PHRASE) {
+      throw userError(`إعادة الإرسال قد تُوصل الرسالة مرتين. للتأكيد اكتب: ${RESEND_PHRASE}`);
     }
-    await recountCampaign(ctx, campaignId);
-    await maybeFinish(ctx, campaignId);
-    await audit(ctx, me.email, "campaign.markUncertainFailed", `${c.templateName}: ${marked}`);
-    return { marked };
+    let rows: Doc<"campaignRecipients">[];
+    if (a.recipientId) {
+      const r = await ctx.db.get(a.recipientId);
+      if (!r) throw userError("المستلم غير موجود");
+      rows = [r];
+    } else {
+      rows = await ctx.db
+        .query("campaignRecipients")
+        .withIndex("by_campaign_status", (q) => q.eq("campaignId", a.campaignId!).eq("status", "uncertain"))
+        .collect();
+    }
+    rows = rows.filter((r) => r.status === "uncertain");
+    if (rows.length === 0) throw userError("لا يوجد مستلم بحالة غير مؤكد");
+    const now = Date.now();
+    let resolved = 0;
+    let skippedDuplicates = 0;
+    const campaigns = new Set<Id<"campaigns">>();
+    for (const r of rows) {
+      const c = (await ctx.db.get(r.campaignId))!;
+      campaigns.add(c._id);
+      if (a.as === "failed_no_resend") {
+        await ctx.db.patch(r._id, {
+          status: "failed",
+          noResend: true,
+          errorCode: r.errorCode ?? "uncertain",
+          errorMessage: "غير مؤكد: أُغلق فاشلاً دون إعادة إرسال",
+          failedAt: now,
+          updatedAt: now,
+        });
+        resolved++;
+      } else if (await requeueIfEligible(ctx, c, r, { resendApprovedAt: now })) {
+        resolved++;
+        if (c.status !== "running") await ctx.db.patch(c._id, { status: "running", pausedReason: undefined, finishedAt: undefined });
+        await ctx.scheduler.runAfter(0, internal.campaigns.work, { campaignId: c._id });
+      } else {
+        skippedDuplicates++;
+      }
+    }
+    for (const c of campaigns) {
+      await recountCampaign(ctx, c);
+      await maybeFinish(ctx, c);
+    }
+    await audit(ctx, me.email, a.as === "resend" ? "campaign.resendUncertain" : "campaign.closeUncertain", `${resolved}`);
+    return { resolved, skippedDuplicates };
   },
 });
 
@@ -305,7 +361,7 @@ export const testSend = action({
   args: { templateId: v.id("templates"), sampleName: v.string() },
   handler: async (ctx, { templateId, sampleName }): Promise<SendResult> => {
     const me = await requireAdmin(ctx);
-    const to = process.env.WHATSAPP_TEST_RECIPIENT;
+    const to = normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT);
     if (!to) throw userError("رقم التجربة غير مضبوط في الخادم");
     const name = sampleName.trim() || "ضيف تجربة";
     return await ctx.runAction(internal.whatsapp.send.send, {
@@ -319,7 +375,7 @@ export const testSend = action({
 
 // ---------------- worker ----------------
 
-async function maybeFinish(ctx: Parameters<typeof recountCampaign>[0], campaignId: Id<"campaigns">) {
+async function maybeFinish(ctx: MutationCtx, campaignId: Id<"campaigns">) {
   const c = await ctx.db.get(campaignId);
   if (!c) return;
   const counts = await recountCampaign(ctx, campaignId);
@@ -328,43 +384,22 @@ async function maybeFinish(ctx: Parameters<typeof recountCampaign>[0], campaignI
   }
 }
 
-export const claimBatch = internalMutation({
-  args: { campaignId: v.id("campaigns"), size: v.number() },
-  handler: async (ctx, { campaignId, size }) => {
+/** Claim ONE queued recipient, right before sending it. */
+export const claimOne = internalMutation({
+  args: { campaignId: v.id("campaigns") },
+  handler: async (ctx, { campaignId }) => {
     const c = await ctx.db.get(campaignId);
     if (!c || c.status !== "running") return null;
-    const rows = await ctx.db
+    const r = await ctx.db
       .query("campaignRecipients")
       .withIndex("by_campaign_status", (q) => q.eq("campaignId", campaignId).eq("status", "queued"))
-      .take(size);
+      .first();
+    if (!r) return null;
     const now = Date.now();
-    for (const r of rows) await ctx.db.patch(r._id, { status: "sending", claimedAt: now, updatedAt: now });
-    if (rows.length) await recountCampaign(ctx, campaignId);
-    return {
-      templateId: c.templateId,
-      createdBy: c.createdBy,
-      items: rows.map((r) => ({ recipientId: r._id, phone: r.phone, greetingName: r.renderedName })),
-    };
-  },
-});
-
-export const isRunning = internalQuery({
-  args: { campaignId: v.id("campaigns") },
-  handler: async (ctx, { campaignId }) => (await ctx.db.get(campaignId))?.status === "running",
-});
-
-/** Put claimed-but-never-attempted recipients back to queued. */
-export const unclaim = internalMutation({
-  args: { campaignId: v.id("campaigns"), recipientIds: v.array(v.id("campaignRecipients")) },
-  handler: async (ctx, { campaignId, recipientIds }) => {
-    const now = Date.now();
-    for (const id of recipientIds) {
-      const r = await ctx.db.get(id);
-      if (r && r.status === "sending" && !r.messageId) {
-        await ctx.db.patch(id, { status: "queued", claimedAt: undefined, updatedAt: now });
-      }
-    }
+    const attemptId = `${r._id}:${now}:${Math.random().toString(36).slice(2, 10)}`;
+    await ctx.db.patch(r._id, { status: "sending", attemptId, attemptAt: now, messageId: undefined, updatedAt: now });
     await recountCampaign(ctx, campaignId);
+    return { templateId: c.templateId, createdBy: c.createdBy, recipientId: r._id, attemptId, phone: r.phone, greetingName: r.renderedName };
   },
 });
 
@@ -379,7 +414,7 @@ export const pauseForRateLimit = internalMutation({
   },
 });
 
-export const afterBatch = internalMutation({
+export const afterRun = internalMutation({
   args: { campaignId: v.id("campaigns") },
   handler: async (ctx, { campaignId }) => {
     const c = await ctx.db.get(campaignId);
@@ -399,29 +434,83 @@ export const afterBatch = internalMutation({
 export const work = internalAction({
   args: { campaignId: v.id("campaigns") },
   handler: async (ctx, { campaignId }) => {
-    const batch = await ctx.runMutation(internal.campaigns.claimBatch, { campaignId, size: BATCH });
-    if (!batch) return null;
-    const items = batch.items;
-    for (let i = 0; i < items.length; i++) {
-      if (i > 0 && !(await ctx.runQuery(internal.campaigns.isRunning, { campaignId }))) {
-        await ctx.runMutation(internal.campaigns.unclaim, { campaignId, recipientIds: items.slice(i).map((x) => x.recipientId) });
-        break;
-      }
-      const it = items[i];
+    for (let i = 0; i < PER_RUN; i++) {
+      const claim = await ctx.runMutation(internal.campaigns.claimOne, { campaignId });
+      if (!claim) break;
       const res: SendResult = await ctx.runAction(internal.whatsapp.send.send, {
-        to: it.phone,
-        content: { type: "template", templateId: batch.templateId, greetingName: it.greetingName },
-        sentByEmail: batch.createdBy,
+        to: claim.phone,
+        content: { type: "template", templateId: claim.templateId, greetingName: claim.greetingName },
+        sentByEmail: claim.createdBy,
         campaignId,
-        recipientId: it.recipientId,
+        recipientId: claim.recipientId,
+        attemptId: claim.attemptId,
       });
       if (res.rateLimited) {
         await ctx.runMutation(internal.campaigns.pauseForRateLimit, { campaignId, code: res.errorCode ?? "rate" });
-        await ctx.runMutation(internal.campaigns.unclaim, { campaignId, recipientIds: items.slice(i + 1).map((x) => x.recipientId) });
         break;
       }
     }
-    await ctx.runMutation(internal.campaigns.afterBatch, { campaignId });
+    await ctx.runMutation(internal.campaigns.afterRun, { campaignId });
     return null;
+  },
+});
+
+/**
+ * Cron: claims older than STALE_CLAIM_MS (longer than any action can run, so no worker still holds
+ * them). If the message was handed to Meta (dispatching) or there is no proof it was not, the row
+ * becomes `uncertain`. If the message provably never left (still queued, or no message), the row is
+ * a definite failure that retryFailed may re-queue, and the stale message is closed so it can never
+ * be dispatched. Manual messages stuck in queued/dispatching are closed the same way.
+ */
+export const sweepStaleClaims = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    const cutoff = now - STALE_CLAIM_MS;
+    const stale = await ctx.db
+      .query("campaignRecipients")
+      .withIndex("by_status_attemptAt", (q) => q.eq("status", "sending").lt("attemptAt", cutoff))
+      .collect();
+    const touched = new Set<Id<"campaigns">>();
+    let uncertain = 0;
+    let notSent = 0;
+    for (const r of stale) {
+      const msg = r.messageId ? await ctx.db.get(r.messageId) : null;
+      touched.add(r.campaignId);
+      if (msg && (msg.status === "sent" || msg.status === "delivered" || msg.status === "read")) {
+        await ctx.db.patch(r._id, { status: msg.status, waMessageId: msg.waMessageId, sentAt: msg.dispatchAt ?? now, updatedAt: now });
+      } else if (msg && (msg.status === "failed" || msg.status === "blocked")) {
+        await ctx.db.patch(r._id, { status: msg.status, errorCode: msg.errorCode, errorMessage: msg.errorMessage, failedAt: now, updatedAt: now });
+        notSent++;
+      } else if (!msg || msg.status === "queued") {
+        if (msg) await ctx.db.patch(msg._id, { status: "failed", errorCode: "stale_claim", errorMessage: "لم تُرسل: توقّف العامل قبل الإرسال", statusAt: now });
+        await ctx.db.patch(r._id, { status: "failed", errorCode: "stale_claim", errorMessage: "لم تُرسل: توقّف العامل قبل الإرسال", failedAt: now, updatedAt: now });
+        notSent++;
+      } else {
+        if (msg.status === "dispatching") await ctx.db.patch(msg._id, { status: "uncertain", errorCode: "stale_claim", errorMessage: errorArabic("stale_claim"), statusAt: now });
+        await ctx.db.patch(r._id, { status: "uncertain", errorCode: "stale_claim", errorMessage: errorArabic("stale_claim"), updatedAt: now });
+        uncertain++;
+      }
+    }
+    for (const status of ["queued", "dispatching"] as const) {
+      const msgs = await ctx.db
+        .query("messages")
+        .withIndex("by_status", (q) => q.eq("status", status).lt("createdAt", cutoff))
+        .collect();
+      for (const m of msgs) {
+        if (m.recipientId) {
+          const r = await ctx.db.get(m.recipientId);
+          if (r && r.status === "sending" && r.messageId === m._id) continue; // handled above via attemptAt
+        }
+        await ctx.db.patch(m._id, {
+          status: status === "queued" ? "failed" : "uncertain",
+          errorCode: "stale_claim",
+          errorMessage: status === "queued" ? "لم تُرسل: توقّف الإرسال قبل تسليمها لواتساب" : errorArabic("stale_claim"),
+          statusAt: now,
+        });
+      }
+    }
+    for (const c of touched) await maybeFinish(ctx, c);
+    return { uncertain, notSent };
   },
 });

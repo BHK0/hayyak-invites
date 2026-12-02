@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { metaTime, parseWebhook, rsvpFromButton } from "../lib/webhookParse";
+import { metaTime, parseWebhook, rsvpFromButton, scopeCheck } from "../lib/webhookParse";
 
 // Made-up ids and numbers only.
-const OURS = { phoneNumberId: "100000000000001", wabaId: "200000000000002" };
+const OURS = { phoneNumberId: "100000000000001", wabaId: "200000000000002", displayPhoneNumber: "15550000000" };
 const NOW = 1_800_000_000_000;
 
 function messagesChange(value: Record<string, unknown>, phoneNumberId = OURS.phoneNumberId) {
@@ -118,6 +118,34 @@ describe("parseWebhook: messages", () => {
     const p = parseWebhook(messagesChange({ messages: [{ from: "966500000011", id: "w", type: "text" }] }), { phoneNumberId: undefined, wabaId: undefined }, NOW);
     expect(p.ignored).toBe(1);
   });
+
+  it("drops messages whose entry.id is another WABA even when the phone id matches", () => {
+    const body = messagesChange({ messages: [{ from: "966500000011", id: "wamid.T", type: "text", text: { body: "x" } }] });
+    (body.entry[0] as { id: string }).id = "999";
+    const p = parseWebhook(body, OURS, NOW);
+    expect(p.messages).toHaveLength(0);
+    expect(p.ignored).toBe(1);
+  });
+});
+
+describe("scopeCheck", () => {
+  it("phone-scoped fields must name our display number; unknown number => dropped", () => {
+    expect(scopeCheck(OURS.wabaId, "phone_number_name_update", { display_phone_number: "+1 555-000-0000" }, OURS)).toBeNull();
+    expect(scopeCheck(OURS.wabaId, "phone_number_name_update", { display_phone_number: "15559999999" }, OURS)).toBe("otherPhone");
+    expect(scopeCheck(OURS.wabaId, "phone_number_quality_update", { display_phone_number: "15550000000" }, { ...OURS, displayPhoneNumber: undefined })).toBe("otherPhone");
+  });
+  it("account-wide fields match on the WABA id only", () => {
+    expect(scopeCheck(OURS.wabaId, "account_alerts", {}, OURS)).toBeNull();
+    expect(scopeCheck("other", "account_alerts", {}, OURS)).toBe("otherWaba");
+    expect(scopeCheck(OURS.wabaId, "account_update", { metadata: { phone_number_id: "x" } }, OURS)).toBe("otherPhone");
+  });
+  it("event keys are stable for repeats", () => {
+    const a = parseWebhook(accountChange("account_alerts", { alert_info: { alert_severity: "WARNING" } }), OURS, NOW);
+    const b = parseWebhook(accountChange("account_alerts", { alert_info: { alert_severity: "WARNING" } }), OURS, NOW + 5);
+    expect(a.accountEvents[0].eventKey).toBe(b.accountEvents[0].eventKey);
+    const s1 = parseWebhook(messagesChange({ statuses: [{ id: "w1", status: "read", timestamp: "1750000000" }] }), OURS, NOW);
+    expect(s1.statuses[0].eventKey).toBe("w1|read|1750000000");
+  });
 });
 
 describe("parseWebhook: template and account fields", () => {
@@ -160,7 +188,7 @@ describe("parseWebhook: template and account fields", () => {
     expect(alert.accountEvents[0]).toMatchObject({ field: "account_alerts", severity: "warning" });
     const upd = parseWebhook(accountChange("account_update", { event: "ACCOUNT_RESTRICTION" }), OURS, NOW);
     expect(upd.accountEvents[0].severity).toBe("critical");
-    const q = parseWebhook(accountChange("phone_number_quality_update", { event: "THROUGHPUT_UPGRADE", max_daily_conversations_per_business: "2000" }), OURS, NOW);
+    const q = parseWebhook(accountChange("phone_number_quality_update", { display_phone_number: "15550000000", event: "THROUGHPUT_UPGRADE", max_daily_conversations_per_business: "2000" }), OURS, NOW);
     expect(q.accountEvents[0].summary).toContain("2000");
     const cap = parseWebhook(accountChange("business_capability_update", { max_daily_conversations_per_business: 10000 }), OURS, NOW);
     expect(cap.accountEvents[0].handled).toBe(true);

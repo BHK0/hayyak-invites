@@ -1,32 +1,30 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowRight, ChevronLeft, Pause, Play, RotateCcw, X } from "lucide-react";
+import { ArrowRight, ChevronLeft, HelpCircle, Pause, Play, RotateCcw, X } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
-import { Badge, Button, ConfirmSheet, EmptyState, ListSkeleton, Panel, Spinner, StackBar } from "../components/ui";
+import { Badge, Button, ConfirmSheet, EmptyState, ErrorNote, ListSkeleton, Panel, Spinner } from "../components/ui";
 import { useRun } from "../components/toast";
 import { MessageTimeline } from "../components/MessageTimeline";
+import { guestsText, messagesText } from "../lib/arabic";
 import { cx, formatDateTime, toLocalPhone } from "../lib/format";
 import {
   CAMPAIGN_STATUS_LABEL,
   CAMPAIGN_STATUS_TONE,
+  PIPELINE,
   PURPOSE_LABEL,
   RECIPIENT_STATUS_LABEL,
   RECIPIENT_STATUS_TONE,
-  TONE_DOT,
+  STATUS_BG,
 } from "../lib/labels";
-import type { Recipient, RecipientStatus } from "../lib/types";
+import { arabicError } from "../lib/metaErrors";
+import type { Campaign, Recipient, RecipientStatus } from "../lib/types";
 import { audienceText } from "./Send";
 
-const TILE_ORDER: RecipientStatus[] = ["queued", "sent", "delivered", "read", "failed", "blocked", "sending"];
-const BAR_CLASS: Record<RecipientStatus, string> = {
-  read: "bg-ok",
-  delivered: "bg-info",
-  sent: "bg-info/60",
-  failed: "bg-no",
-  blocked: "bg-warn",
-  sending: "bg-odd",
-  queued: "bg-line-strong",
-};
+export const RESEND_PHRASE = "إعادة الإرسال";
+
+export function campaignTitle(c: Pick<Campaign, "templateTitle" | "purpose">) {
+  return c.templateTitle ?? PURPOSE_LABEL[c.purpose];
+}
 
 export function CampaignScreen() {
   const { id } = useParams();
@@ -37,7 +35,7 @@ export function CampaignScreen() {
   const recipients = b.useRecipients(id, filter);
   const actions = b.useCampaignActions();
   const { act, run, busy } = useRun();
-  const [ask, setAsk] = useState<null | "uncertain">(null);
+  const [askResend, setAskResend] = useState(false);
   const [timeline, setTimeline] = useState<Recipient | null>(null);
 
   if (c === undefined)
@@ -51,24 +49,31 @@ export function CampaignScreen() {
       <EmptyState
         icon={<X className="size-6" />}
         title="الحملة غير موجودة"
-        action={<Link to="/send" className="font-medium text-pine">العودة إلى الإرسال</Link>}
+        action={
+          <Link to="/send" className="font-medium text-pine">
+            العودة إلى الإرسال
+          </Link>
+        }
       />
     );
 
   const k = c.counts;
-  const uncertain = c.uncertain ?? 0;
   const processed = k.total - k.queued - k.sending;
-  const pct = k.total ? Math.round((processed / k.total) * 100) : 0;
+  const running = c.status === "running" || c.status === "queued";
 
   return (
     <>
       <div className="flex items-center gap-2 pt-4 pb-3 lg:pt-7">
-        <Link to="/send" className="-ms-2 inline-flex size-11 items-center justify-center rounded-xl text-ink-2 hover:bg-sunk" aria-label="العودة إلى الإرسال">
+        <Link
+          to="/send"
+          className="-ms-2 inline-flex size-11 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-sunk"
+          aria-label="العودة إلى الإرسال"
+        >
           <ArrowRight className="size-5" />
         </Link>
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-[22px] font-bold">{PURPOSE_LABEL[c.purpose]}</h1>
-          <p className="truncate text-[13px] text-muted">
+          <h1 className="text-[22px] leading-8 font-bold">{campaignTitle(c)}</h1>
+          <p className="text-[13px] text-muted">
             {audienceText(c.audience)}، {formatDateTime(c.createdAt)}
           </p>
         </div>
@@ -84,76 +89,127 @@ export function CampaignScreen() {
               {c.testMode && <Badge tone="brass">أُنشئت في وضع التجربة</Badge>}
               {c.status === "running" && <Spinner className="size-4" />}
             </div>
-            <p className="mt-3 text-[30px] leading-10 font-bold">
-              <span className="num">{pct}%</span>
+            <p className="mt-3 text-[20px] leading-8 font-semibold">
+              تمت معالجة <span className="num">{processed}</span> من <span className="num">{k.total}</span>
             </p>
-            <p className="text-[14px] text-muted">
-              عولج <span className="num text-ink">{processed}</span> من <span className="num">{k.total}</span>
-            </p>
-            <StackBar
-              className="mt-3 h-3"
-              total={k.total}
-              parts={TILE_ORDER.filter((s) => s !== "queued").map((s) => ({ value: k[s], className: BAR_CLASS[s] }))}
-            />
+            <div
+              className="mt-3 flex h-3 w-full overflow-hidden rounded-full bg-st-queued"
+              role="img"
+              aria-label={PIPELINE.filter((s) => k[s] > 0)
+                .map((s) => `${RECIPIENT_STATUS_LABEL[s]} ${k[s]}`)
+                .join("، ")}
+            >
+              {k.total > 0 &&
+                PIPELINE.filter((s) => s !== "queued" && k[s] > 0).map((s) => (
+                  <div key={s} className={STATUS_BG[s]} style={{ width: `${(k[s] / k.total) * 100}%` }} />
+                ))}
+            </div>
             {c.status === "paused" && c.pausedReason && (
-              <p className="mt-3 rounded-lg bg-warn-soft px-3 py-2 text-[14px] leading-6 text-warn">{c.pausedReason}</p>
+              <p className="mt-3 text-[14px] leading-6 text-warn">سبب الإيقاف: {c.pausedReason}</p>
             )}
-            {isAdmin && (
-              <div className="mt-4 flex flex-wrap gap-2">
-                {c.status === "running" || c.status === "queued" ? (
-                  <Button variant="secondary" size="sm" busy={busy === "pause"} icon={<Pause className="size-[18px]" />} onClick={() => act("pause", () => actions.pause(c._id), "أُوقف الإرسال مؤقتًا")}>
+            {isAdmin && (running || c.status === "paused" || k.failed > 0) && (
+              <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+                {running ? (
+                  <Button
+                    variant="secondary"
+                    className="w-full sm:w-auto"
+                    busy={busy === "pause"}
+                    icon={<Pause className="size-[18px]" />}
+                    onClick={() => act("pause", () => actions.pause(c._id), "أُوقف الإرسال مؤقتًا")}
+                  >
                     إيقاف مؤقت
                   </Button>
                 ) : c.status === "paused" ? (
-                  <Button size="sm" busy={busy === "resume"} icon={<Play className="size-[18px]" />} onClick={() => act("resume", () => actions.resume(c._id), "استُؤنف الإرسال")}>
-                    استئناف
+                  <Button
+                    className="w-full sm:w-auto"
+                    busy={busy === "resume"}
+                    icon={<Play className="size-[18px]" />}
+                    onClick={() => act("resume", () => actions.resume(c._id), "استُؤنف الإرسال")}
+                  >
+                    استئناف الإرسال
                   </Button>
                 ) : null}
                 {k.failed > 0 && (
-                  <Button variant="secondary" size="sm" busy={busy === "retry"} icon={<RotateCcw className="size-[18px]" />} onClick={() => act("retry", () => actions.retryFailed(c._id), "أُعيدت الفاشلة إلى الطابور")}>
-                    إعادة الفاشلة
-                    <span className="num rounded-full bg-no-soft px-2 text-[12px] leading-5 text-no">{k.failed}</span>
-                  </Button>
-                )}
-                {uncertain > 0 && (
-                  <Button variant="secondary" size="sm" onClick={() => setAsk("uncertain")}>
-                    تعليم غير المؤكد فاشلًا
+                  <Button
+                    variant="secondary"
+                    className="w-full sm:w-auto"
+                    busy={busy === "retry"}
+                    icon={<RotateCcw className="size-[18px]" />}
+                    onClick={() => act("retry", () => actions.retryFailed(c._id), "أُعيدت الرسائل الفاشلة إلى الانتظار")}
+                  >
+                    إعادة إرسال الفاشلة ({messagesText(k.failed)})
                   </Button>
                 )}
               </div>
             )}
           </Panel>
 
-          <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-3 xl:grid-cols-4">
-            {TILE_ORDER.filter((s) => k[s] > 0 || !["sending", "blocked"].includes(s)).map((s) => (
+          <div className="grid grid-cols-4 gap-1.5 sm:gap-2" aria-label="الأعداد حسب الحالة">
+            {PIPELINE.map((s) => (
               <button
                 key={s}
                 type="button"
                 aria-pressed={filter === s}
                 onClick={() => setFilter(filter === s ? undefined : s)}
                 className={cx(
-                  "flex min-h-16 min-w-0 flex-col items-start justify-center rounded-xl border px-2.5 py-2 text-start transition-colors",
+                  "flex min-h-16 min-w-0 flex-col items-start justify-center rounded-xl border px-2 py-2 text-start transition-colors",
                   filter === s ? "border-pine bg-pine-soft" : "border-line bg-surface hover:border-line-strong",
                 )}
               >
-                <span className="flex max-w-full items-center gap-1.5 text-[13px] whitespace-nowrap text-ink-2">
-                  <span className={cx("size-2 shrink-0 rounded-full", TONE_DOT[RECIPIENT_STATUS_TONE[s]])} aria-hidden />
-                  {RECIPIENT_STATUS_LABEL[s]}
+                <span className="flex max-w-full items-center gap-1 text-[12px] leading-4 text-ink-2">
+                  <span className={cx("size-2 shrink-0 rounded-full", STATUS_BG[s])} aria-hidden />
+                  <span className="truncate">{RECIPIENT_STATUS_LABEL[s]}</span>
                 </span>
-                <span className="num text-[20px] leading-7 font-bold">{k[s]}</span>
+                <span className={cx("num mt-1 text-[19px] leading-6 font-bold", k[s] === 0 && "text-muted/60")}>{k[s]}</span>
               </button>
             ))}
           </div>
-          {uncertain > 0 && (
-            <p className="rounded-lg bg-odd-soft px-3 py-2 text-[13px] leading-5 text-odd">
-              <span className="num font-semibold">{uncertain}</span> غير مؤكدة: بدأ إرسالها ولم يصل رد من Meta. لا تُعاد تلقائيًا
-              حتى لا تصل مرتين. تجدها تحت «جارٍ الإرسال».
-            </p>
+
+          {k.uncertain > 0 && (
+            <section className="rounded-card border border-st-uncertain/50 bg-warn-soft/60 p-4" aria-labelledby="uncertain-title">
+              <div className="flex items-start gap-3">
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-st-uncertain/20 text-warn">
+                  <HelpCircle className="size-5" aria-hidden />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <h2 id="uncertain-title" className="text-[16px] font-bold text-ink">
+                    نتيجة الإرسال غير معروفة: <span className="num">{k.uncertain}</span>
+                  </h2>
+                  <p className="mt-1 text-[14px] leading-6 text-ink-2">
+                    أُرسلت هذه الرسائل إلى واتساب لكن الرد لم يصلنا، فربما وصلت إلى الضيوف وربما لا. لا يعيد التطبيق إرسالها
+                    تلقائيًا حتى لا تصل مرتين. اسأل أحدهم إن أمكن، ثم اختر.
+                  </p>
+                </div>
+              </div>
+              {isAdmin ? (
+                <div className="mt-3 flex flex-col gap-2">
+                  <Button
+                    variant="secondary"
+                    className="w-full"
+                    busy={busy === "noresend"}
+                    onClick={() =>
+                      act(
+                        "noresend",
+                        () => actions.resolveUncertain({ campaignId: c._id }, "failed_no_resend"),
+                        "سُجّلت على أنها لم تصل، ولن يُعاد إرسالها",
+                      )
+                    }
+                  >
+                    لم تصل — لا تُعِد الإرسال
+                  </Button>
+                  <Button variant="danger" className="w-full" onClick={() => setAskResend(true)}>
+                    أعد الإرسال مع احتمال التكرار
+                  </Button>
+                </div>
+              ) : (
+                <p className="mt-3 text-[13px] text-muted">القرار فيها للمشرف.</p>
+              )}
+            </section>
           )}
         </div>
 
         <section>
-          <div className="mb-2 flex items-center justify-between">
+          <div className="mb-2 flex min-h-11 items-center justify-between">
             <h2 className="section-title">
               المستلمون{filter && <span className="font-normal text-muted">: {RECIPIENT_STATUS_LABEL[filter]}</span>}
             </h2>
@@ -166,33 +222,32 @@ export function CampaignScreen() {
           {recipients === undefined ? (
             <ListSkeleton rows={5} />
           ) : recipients.length === 0 ? (
-            <p className="rounded-card border border-dashed border-line-strong px-4 py-6 text-center text-[14px] text-muted">لا أحد في هذه الحالة.</p>
+            <p className="rounded-card border border-dashed border-line-strong px-4 py-6 text-center text-[14px] text-muted">
+              لا أحد في هذه الحالة.
+            </p>
           ) : (
             <ul className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface">
               {recipients.map((r) => (
-                <li key={r._id}>
-                  <button type="button" onClick={() => setTimeline(r)} className="flex w-full items-start gap-3 px-4 py-3 text-start hover:bg-paper">
+                <li key={r._id} className="px-4 py-3">
+                  <button type="button" onClick={() => setTimeline(r)} className="flex w-full items-center gap-3 text-start">
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[15px] font-medium">{r.name}</span>
+                      <span className="block text-[15px] leading-6 font-medium [overflow-wrap:anywhere]">{r.name}</span>
                       <span className="num block text-start text-[13px] text-muted">{toLocalPhone(r.phone)}</span>
-                      {r.errorMessage && (
-                        <span dir="auto" className="mt-1 block text-[13px] leading-5 text-no [overflow-wrap:anywhere]">
-                          {r.errorCode !== undefined && <span className="num font-semibold">{r.errorCode}: </span>}
-                          {r.errorMessage}
-                        </span>
-                      )}
                     </span>
-                    {r.uncertain ? (
-                      <Badge tone="odd" dot>
-                        غير مؤكد
-                      </Badge>
-                    ) : (
-                      <Badge tone={RECIPIENT_STATUS_TONE[r.status]} dot>
-                        {RECIPIENT_STATUS_LABEL[r.status]}
-                      </Badge>
-                    )}
-                    <ChevronLeft className="mt-0.5 size-5 shrink-0 text-muted" aria-hidden />
+                    <Badge tone={RECIPIENT_STATUS_TONE[r.status]} dot>
+                      {RECIPIENT_STATUS_LABEL[r.status]}
+                    </Badge>
+                    <ChevronLeft className="size-5 shrink-0 text-muted" aria-hidden />
                   </button>
+                  {(r.status === "failed" || r.status === "blocked" || r.status === "uncertain") && (
+                    <ErrorNote
+                      className="mt-2"
+                      tone={r.status === "failed" ? "no" : r.status === "uncertain" ? "warn" : "wait"}
+                      arabic={r.errorArabic ?? arabicError(r.errorCode, r.errorMessage, r.status)}
+                      code={r.errorCode}
+                      raw={r.errorMessage}
+                    />
+                  )}
                 </li>
               ))}
             </ul>
@@ -202,19 +257,21 @@ export function CampaignScreen() {
 
       <MessageTimeline open={!!timeline} messageId={timeline?.messageId} title={timeline?.name} onClose={() => setTimeline(null)} />
       <ConfirmSheet
-        open={ask === "uncertain"}
-        onClose={() => setAsk(null)}
-        title="تعليم غير المؤكد فاشلًا؟"
-        confirmLabel="تعليمها فاشلة"
+        open={askResend}
+        onClose={() => setAskResend(false)}
+        title="إعادة الإرسال مع احتمال التكرار؟"
+        danger
+        phrase={RESEND_PHRASE}
+        confirmLabel={`أعد الإرسال إلى ${guestsText(k.uncertain)}`}
         text={
-          <>
-            <p>
-              <span className="num">{uncertain}</span> رسالة بدأ إرسالها ولم يصل تأكيد من Meta. ربما وصلت فعلًا.
+          <div className="space-y-2">
+            <p className="rounded-xl bg-no-soft px-3 py-2.5 font-medium text-no">
+              من وصلته الرسالة في المرة الأولى ستصله مرة ثانية.
             </p>
-            <p className="mt-2">إن علّمتها فاشلة يمكنك إعادة إرسالها، وقد تصل بعض الضيوف مرتين.</p>
-          </>
+            <p>لا يُعاد الإرسال إلى رقم وصلته هذه الرسالة من حملة أخرى.</p>
+          </div>
         }
-        onConfirm={() => run("uncertain", () => actions.markUncertainFailed(c._id), "عُلّمت فاشلة")}
+        onConfirm={(typed) => run("resend", () => actions.resolveUncertain({ campaignId: c._id }, "resend", typed), "أُعيدت إلى الانتظار للإرسال")}
       />
     </>
   );

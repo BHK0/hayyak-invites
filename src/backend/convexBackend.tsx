@@ -16,9 +16,15 @@ const convex = new ConvexReactClient(import.meta.env.VITE_CONVEX_URL as string);
 
 type ServerTemplate = FunctionReturnType<typeof api.templates.list>[number];
 function toTemplate(t: ServerTemplate): Template {
-  const cc = t.categoryChange;
+  // pendingCategory = an announced change; previousCategory = a completed one
+  const categoryChange = t.pendingCategory
+    ? { from: t.effectiveCategory, to: t.pendingCategory, effectiveAt: t.pendingCategoryAt, pending: true }
+    : t.previousCategory
+      ? { from: t.previousCategory, to: t.effectiveCategory, at: t.categoryChange?.at, pending: false }
+      : undefined;
   return {
     _id: t._id,
+    title: t.title,
     name: t.name,
     language: t.language,
     metaCategory: t.metaCategory,
@@ -31,27 +37,26 @@ function toTemplate(t: ServerTemplate): Template {
     lastSyncedAt: t.lastSyncedAt,
     quality: t.qualityScore,
     metaStatusRaw: t.metaStatusRaw,
-    categoryChange: cc
-      ? { from: cc.previousCategory, to: cc.newCategory, at: cc.at, effectiveAt: cc.effectiveAt, pending: cc.kind === "impending" }
-      : undefined,
+    effectiveCategory: t.effectiveCategory,
+    categoryChange,
   };
 }
 
 type ServerCampaign = FunctionReturnType<typeof api.campaigns.list>[number];
-function toCampaign(c: ServerCampaign & { uncertain?: number }): Campaign {
+function toCampaign(c: ServerCampaign, titles: Map<string, string | undefined>): Campaign {
   return {
     _id: c._id,
     templateId: c.templateId,
     templateName: c.templateName,
+    templateTitle: titles.get(c.templateId),
     purpose: c.purpose,
     audience: c.audience,
     status: c.status,
-    counts: c.counts,
+    counts: { ...c.counts, uncertain: c.counts.uncertain ?? 0 },
     createdBy: c.createdBy,
     createdAt: c.createdAt,
     testMode: c.testMode,
     pausedReason: c.pausedReason,
-    uncertain: c.uncertain,
     skippedAlreadySent: c.skippedAlreadySent,
   };
 }
@@ -64,9 +69,9 @@ function toRecipient(r: ServerRecipient): Recipient {
     name: r.name,
     phone: r.phone,
     status: r.status,
-    uncertain: r.uncertain,
     messageId: r.messageId,
     errorCode: r.errorCode,
+    errorArabic: r.errorArabic,
     errorMessage: r.errorMessage,
     updatedAt: r.updatedAt,
   };
@@ -78,6 +83,7 @@ function toEvent(e: ServerEvent): MessageEvent {
     status: e.status,
     at: e.at,
     errorCode: e.errorCode,
+    errorArabic: e.errorArabic,
     errorTitle: e.errorTitle,
     errorMessage: e.errorMessage,
     errorDetails: e.errorDetails,
@@ -94,6 +100,12 @@ function toAccountEvent(e: ServerAccountEvent): AccountEvent {
 
 function toOutcome(r: FunctionReturnType<typeof api.inbox.sendText>): SendOutcome {
   return { status: r.status, errorCode: r.errorCode, errorMessage: r.errorMessage, rateLimited: r.rateLimited };
+}
+
+/** templateId -> Arabic title, for showing campaigns by their template's title. */
+function useTemplateTitles() {
+  const list = useQuery(api.templates.list, {});
+  return useMemo(() => (list ? new Map<string, string | undefined>(list.map((t) => [t._id, t.title])) : undefined), [list]);
 }
 
 const gid = (id: string) => id as Id<"guests">;
@@ -152,7 +164,11 @@ const backend: Backend = {
   },
 
   useGuests(f) {
-    return useQuery(api.guests.list, { search: f.search, category: f.category, rsvp: f.rsvp });
+    const list = useQuery(api.guests.list, { search: f.search, category: f.category, rsvp: f.rsvp });
+    return useMemo(() => list?.map((g) => ({ ...g, delivery: g.invitationDelivery })), [list]);
+  },
+  useGuestCounts(f) {
+    return useQuery(api.guests.counts, { search: f.search, rsvp: f.rsvp });
   },
   useGuestActions() {
     const create = useMutation(api.guests.create);
@@ -182,7 +198,7 @@ const backend: Backend = {
     const refresh = useAction(api.templates.refresh);
     return useMemo(
       () => ({
-        save: async ({ id, ...rest }) => save({ ...rest, id: id ? tid(id) : undefined }),
+        save: async ({ id, ...rest }) => save({ ...rest, title: rest.title || undefined, id: id ? tid(id) : undefined }),
         remove: (id) => remove({ id: tid(id) }),
         submit: (id) => submit({ id: tid(id) }),
         refresh: () => refresh({}),
@@ -193,11 +209,13 @@ const backend: Backend = {
 
   useCampaigns() {
     const list = useQuery(api.campaigns.list, {});
-    return useMemo(() => list?.map(toCampaign), [list]);
+    const titles = useTemplateTitles();
+    return useMemo(() => (list && titles ? list.map((c) => toCampaign(c, titles)) : undefined), [list, titles]);
   },
   useCampaign(id) {
     const c = useQuery(api.campaigns.get, id ? { id: kid(id) } : "skip");
-    return useMemo(() => (c === undefined ? undefined : c === null ? null : toCampaign(c)), [c]);
+    const titles = useTemplateTitles();
+    return useMemo(() => (c === undefined || !titles ? undefined : c === null ? null : toCampaign(c, titles)), [c, titles]);
   },
   useRecipients(id, status) {
     const list = useQuery(api.campaigns.recipients, id ? { campaignId: kid(id), status } : "skip");
@@ -209,29 +227,39 @@ const backend: Backend = {
     const pause = useMutation(api.campaigns.pause);
     const resume = useMutation(api.campaigns.resume);
     const retryFailed = useMutation(api.campaigns.retryFailed);
-    const markUncertainFailed = useMutation(api.campaigns.markUncertainFailed);
+    const resolveUncertain = useMutation(api.campaigns.resolveUncertain);
     const testSend = useAction(api.campaigns.testSend);
     return useMemo(
       () => ({
         preview: async (templateId, audience) => {
           const p = await client.query(api.campaigns.preview, { templateId: tid(templateId), audience });
           return {
+            previewToken: p.previewToken,
             count: p.count,
             audienceCount: p.audienceCount,
             alreadySent: p.alreadySent,
+            skippedInvitedAlready: p.skippedInvitedAlready,
             testModeLimited: p.testModeLimited,
             samples: p.samples,
             buttons: p.buttons,
           };
         },
-        start: (templateId, audience) => start({ templateId: tid(templateId), audience }),
+        // previewToken ties the start to the preview the admin saw; a stale one is refused by the server
+        start: (templateId, audience, previewToken) => start({ templateId: tid(templateId), audience, previewToken: previewToken ?? "" }),
         pause: (id) => pause({ campaignId: kid(id) }),
         resume: (id) => resume({ campaignId: kid(id) }),
         retryFailed: (id) => retryFailed({ campaignId: kid(id) }),
-        markUncertainFailed: (id) => markUncertainFailed({ campaignId: kid(id) }),
+        resolveUncertain: (target, as, confirmPhrase) =>
+          resolveUncertain({
+            ...("campaignId" in target
+              ? { campaignId: kid(target.campaignId) }
+              : { recipientId: target.recipientId as Id<"campaignRecipients"> }),
+            as,
+            confirmPhrase,
+          }),
         testSend: async (templateId, sampleName) => toOutcome(await testSend({ templateId: tid(templateId), sampleName })),
       }),
-      [client, start, pause, resume, retryFailed, markUncertainFailed, testSend],
+      [client, start, pause, resume, retryFailed, resolveUncertain, testSend],
     );
   },
 

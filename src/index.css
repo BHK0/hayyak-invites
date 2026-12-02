@@ -38,6 +38,17 @@
   --color-odd: #6d4f93;
   --color-odd-soft: #efe8f6;
 
+  /* Sending pipeline: neutral while waiting, one blue getting stronger as it moves
+     sent -> delivered -> read, then the problems. Counters and bar segments share these. */
+  --color-st-queued: #d3dad2;
+  --color-st-sending: #9fa9a3;
+  --color-st-sent: #a8c4e3;
+  --color-st-delivered: #5689c2;
+  --color-st-read: #1f4f8a;
+  --color-st-failed: #b23b35;
+  --color-st-blocked: #5f6864;
+  --color-st-uncertain: #d4962a;
+
   /* WhatsApp-like chat surfaces, softened to sit in the palette */
   --color-chat: #ece6dc;
   --color-bubble-out: #d9f2d0;
@@ -85,7 +96,7 @@
 
 @layer components {
   .field {
-    @apply w-full rounded-xl border border-line-strong bg-surface px-3.5 text-[16px] text-ink placeholder:text-muted/70;
+    @apply w-full rounded-xl border border-line-strong bg-surface px-3.5 text-[16px] text-ink placeholder:text-muted/60;
     min-height: 48px;
   }
   .field:focus {
@@ -109,6 +120,23 @@
   .section-title {
     @apply text-[15px] font-semibold text-ink;
   }
+}
+
+/* Desktop: body text never below 15px (the phone keeps its compact sizes). Unlayered on
+   purpose so it wins over the utility layer. */
+@media (min-width: 1024px) {
+  .text-\[13px\],
+  .text-\[14px\],
+  .text-sm {
+    font-size: 15px;
+  }
+  .text-\[12px\] {
+    font-size: 13px;
+  }
+}
+
+.text-balance {
+  text-wrap: balance;
 }
 
 @media (prefers-reduced-motion: reduce) {

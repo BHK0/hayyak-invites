@@ -10,7 +10,7 @@ export const DEFAULT_DECLINE_TEXT = "نشكر لكم ردّكم الكريم، �
 export function defaultSettings(): Omit<Doc<"settings">, "_id" | "_creationTime"> {
   return {
     testMode: true,
-    autoReplyEnabled: false,
+    autoReplyEnabled: true, // the user chose auto-reply ON for new installs
     autoReplyConfirmText: DEFAULT_CONFIRM_TEXT,
     autoReplyDeclineText: DEFAULT_DECLINE_TEXT,
     mirrorEnabled: false,
@@ -99,7 +99,7 @@ export async function recountCampaign(ctx: MutationCtx, campaignId: Id<"campaign
     .query("campaignRecipients")
     .withIndex("by_campaign_status", (q) => q.eq("campaignId", campaignId))
     .collect();
-  const counts = { total: rows.length, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0 };
+  const counts = { total: rows.length, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 };
   for (const r of rows) counts[r.status]++;
   await ctx.db.patch(campaignId, { counts });
   return counts;

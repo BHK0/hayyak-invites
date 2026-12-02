@@ -128,6 +128,7 @@ export const accountInfo = internalAction({
 
 const vMetaPhone = v.object({
   verifiedName: v.optional(v.string()),
+  displayPhoneNumber: v.optional(v.string()),
   nameStatus: v.optional(v.string()),
   newNameStatus: v.optional(v.string()),
   qualityRating: v.optional(v.string()),
@@ -141,7 +142,7 @@ export const saveMetaPhone = internalMutation({
   handler: async (ctx, { phone }) => {
     const s = await ensureSettings(ctx);
     const prev = s.metaPhone;
-    await ctx.db.patch(s._id, { metaPhone: phone });
+    await ctx.db.patch(s._id, { metaPhone: phone.error ? { ...prev, ...phone, checkedAt: phone.checkedAt } : phone });
     if (phone.error) return;
     const changes: string[] = [];
     if (prev?.nameStatus !== phone.nameStatus) changes.push(`حالة اسم العرض: ${prev?.nameStatus ?? "—"} ← ${phone.nameStatus ?? "—"}`);
@@ -168,11 +169,12 @@ export const pollPhone = internalAction({
     const checkedAt = Date.now();
     try {
       const p = await graphGet(String(process.env.WHATSAPP_PHONE_NUMBER_ID), {
-        fields: "verified_name,name_status,new_name_status,quality_rating,throughput",
+        fields: "verified_name,display_phone_number,name_status,new_name_status,quality_rating,throughput",
       });
       await ctx.runMutation(internal.whatsapp.graph.saveMetaPhone, {
         phone: {
           verifiedName: p.verified_name,
+          displayPhoneNumber: p.display_phone_number ? String(p.display_phone_number).replace(/\D/g, "") : undefined,
           nameStatus: p.name_status,
           newNameStatus: p.new_name_status,
           qualityRating: p.quality_rating,

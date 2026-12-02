@@ -9,6 +9,7 @@ import type {
   Dashboard,
   DryRunResult,
   Guest,
+  GuestCounts,
   GuestInput,
   ImportResult,
   Me,
@@ -48,6 +49,7 @@ export interface Backend {
   useDashboard(): Dashboard | undefined;
 
   useGuests(filter: { search?: string; category?: string; rsvp?: Rsvp }): Guest[] | undefined;
+  useGuestCounts(filter: { search?: string; rsvp?: Rsvp }): GuestCounts | undefined;
   useGuestActions(): {
     create(input: GuestInput): Promise<unknown>;
     update(id: string, input: GuestInput): Promise<unknown>;
@@ -68,11 +70,16 @@ export interface Backend {
   useRecipients(campaignId: string | undefined, status?: RecipientStatus): Recipient[] | undefined;
   useCampaignActions(): {
     preview(templateId: string, audience: Audience): Promise<CampaignPreview>;
-    start(templateId: string, audience: Audience): Promise<string>;
+    start(templateId: string, audience: Audience, previewToken?: string): Promise<string>;
     pause(id: string): Promise<unknown>;
     resume(id: string): Promise<unknown>;
     retryFailed(id: string): Promise<unknown>;
-    markUncertainFailed(id: string): Promise<unknown>;
+    /** For recipients whose result is unknown: record them as not delivered, or send again (may duplicate). */
+    resolveUncertain(
+      target: { campaignId: string } | { recipientId: string },
+      as: "failed_no_resend" | "resend",
+      confirmPhrase?: string,
+    ): Promise<{ resolved: number; skippedDuplicates: number }>;
     testSend(templateId: string, sampleName: string): Promise<SendOutcome>;
   };
 
@@ -90,7 +97,10 @@ export interface Backend {
   useAuditLog(enabled: boolean): AuditEntry[] | undefined;
   useAccountEvents(enabled: boolean): AccountEvent[] | undefined;
   useSettingsActions(): {
-    setTestMode(on: boolean, confirmPhrase?: string): Promise<unknown>;
+    setTestMode(
+      on: boolean,
+      confirmPhrase?: string,
+    ): Promise<{ testMode: boolean; pausedCampaigns?: number; cancelledMessages?: number }>;
     setAutoReply(v: { enabled: boolean; confirmText: string; declineText: string }): Promise<unknown>;
     addEmail(email: string, role: Role): Promise<unknown>;
     removeEmail(email: string): Promise<unknown>;

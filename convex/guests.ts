@@ -3,20 +3,78 @@ import { mutation, query } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { requireAdmin, requireUser } from "./lib/access";
-import { isCategory } from "./lib/categories";
+import { CATEGORIES, isCategory } from "./lib/categories";
 import { userError } from "./lib/errors";
 import { normalizeSaudiMobile } from "./lib/phone";
 import { sortForSheet } from "./lib/mirror";
 import { audit, markMirrorDirty } from "./lib/store";
 import { vRsvp } from "./schema";
 
-async function withConversation(ctx: QueryCtx, g: Doc<"guests">) {
+export type InvitationDelivery = "none" | "sending" | "sent" | "delivered" | "read" | "failed" | "uncertain";
+
+/** Map a message status to the guest list's invitation delivery state. Pure. */
+export function deliveryOf(status: Doc<"messages">["status"] | undefined): InvitationDelivery {
+  switch (status) {
+    case undefined:
+    case "blocked":
+    case "received":
+      return "none";
+    case "queued":
+    case "dispatching":
+      return "sending";
+    default:
+      return status;
+  }
+}
+
+async function withConversation(ctx: QueryCtx, g: Doc<"guests">, invitationTemplates: Set<string>) {
   const conv = await ctx.db
     .query("conversations")
     .withIndex("by_phone", (q) => q.eq("phone", g.phone))
     .unique();
-  return { ...g, conversationId: conv?._id };
+  let invitationDelivery: InvitationDelivery = "none";
+  if (conv && invitationTemplates.size > 0) {
+    const msgs = await ctx.db
+      .query("messages")
+      .withIndex("by_conversation", (q) => q.eq("conversationId", conv._id))
+      .order("desc")
+      .take(50);
+    const latest = msgs.find((m) => m.direction === "out" && m.templateId && invitationTemplates.has(m.templateId) && m.status !== "blocked");
+    invitationDelivery = deliveryOf(latest?.status);
+  }
+  return { ...g, conversationId: conv?._id, invitationDelivery };
 }
+
+async function invitationTemplateIds(ctx: QueryCtx) {
+  return new Set<string>((await ctx.db.query("templates").collect()).filter((t) => t.purpose === "invitation").map((t) => t._id));
+}
+
+function matchesSearch(g: Doc<"guests">, search: string | undefined) {
+  const s = (search ?? "").trim();
+  if (!s) return true;
+  const digits = s.replace(/\D/g, "");
+  return (
+    g.name.includes(s) ||
+    (g.greetingName ?? "").includes(s) ||
+    (g.notes ?? "").includes(s) ||
+    (digits.length >= 3 && (g.phone.includes(digits) || ("0" + g.phone.slice(3)).includes(digits)))
+  );
+}
+
+/** Category chip counts for the current search/RSVP filter. Test guests are counted separately. */
+export const counts = query({
+  args: { search: v.optional(v.string()), rsvp: v.optional(vRsvp) },
+  handler: async (ctx, { search, rsvp }) => {
+    await requireUser(ctx);
+    const all = (await ctx.db.query("guests").collect()).filter((g) => (!rsvp || g.rsvp === rsvp) && matchesSearch(g, search));
+    const real = all.filter((g) => !g.isTest);
+    return {
+      total: real.length,
+      byCategory: CATEGORIES.map((category) => ({ category, count: real.filter((g) => g.category === category).length })),
+      testGuests: all.length - real.length,
+    };
+  },
+});
 
 export const list = query({
   args: { search: v.optional(v.string()), category: v.optional(v.string()), rsvp: v.optional(vRsvp) },
@@ -29,20 +87,11 @@ export const list = query({
           .collect()
       : await ctx.db.query("guests").collect();
     if (rsvp) guests = guests.filter((g) => g.rsvp === rsvp);
-    const s = (search ?? "").trim();
-    if (s) {
-      const digits = s.replace(/\D/g, "");
-      guests = guests.filter(
-        (g) =>
-          g.name.includes(s) ||
-          (g.greetingName ?? "").includes(s) ||
-          (g.notes ?? "").includes(s) ||
-          (digits.length >= 3 && (g.phone.includes(digits) || ("0" + g.phone.slice(3)).includes(digits))),
-      );
-    }
+    guests = guests.filter((g) => matchesSearch(g, search));
     // Test guests first (badge), then the sheet order.
     const sorted = [...guests.filter((g) => g.isTest), ...sortForSheet(guests.filter((g) => !g.isTest))];
-    return await Promise.all(sorted.map((g) => withConversation(ctx, g)));
+    const inv = await invitationTemplateIds(ctx);
+    return await Promise.all(sorted.map((g) => withConversation(ctx, g, inv)));
   },
 });
 
@@ -51,7 +100,7 @@ export const get = query({
   handler: async (ctx, { id }) => {
     await requireUser(ctx);
     const g = await ctx.db.get(id);
-    return g ? await withConversation(ctx, g) : null;
+    return g ? await withConversation(ctx, g, await invitationTemplateIds(ctx)) : null;
   },
 });
 
@@ -95,6 +144,15 @@ async function nextOrder(ctx: MutationCtx, category: string) {
 }
 
 /** Link an existing conversation for this number to the guest. */
+/** Detach the conversation of a guest's old number (if it pointed at this guest). */
+async function unlinkConversation(ctx: MutationCtx, phone: string, guestId: Id<"guests">) {
+  const conv = await ctx.db
+    .query("conversations")
+    .withIndex("by_phone", (q) => q.eq("phone", phone))
+    .unique();
+  if (conv && conv.guestId === guestId) await ctx.db.patch(conv._id, { guestId: undefined });
+}
+
 async function linkConversation(ctx: MutationCtx, phone: string, guestId: Id<"guests">) {
   const conv = await ctx.db
     .query("conversations")
@@ -149,7 +207,11 @@ export const update = mutation({
       patch.rsvpSource = "manual";
     }
     await ctx.db.patch(id, patch);
-    if (c.phone !== g.phone) await linkConversation(ctx, c.phone, id);
+    if (c.phone !== g.phone) {
+      // Same transaction: the old number's conversation no longer belongs to this guest.
+      await unlinkConversation(ctx, g.phone, id);
+      await linkConversation(ctx, c.phone, id);
+    }
     await audit(ctx, me.email, "guest.update", c.name);
     if (!g.isTest) await markMirrorDirty(ctx);
     return null;

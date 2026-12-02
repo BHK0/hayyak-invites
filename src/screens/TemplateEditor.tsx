@@ -1,26 +1,45 @@
-import { forwardRef, useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowRight, Lock, Plus, Send, Trash2, UserRound, X } from "lucide-react";
+import { ArrowRight, Lock, Plus, Reply, Send, Trash2, UserRound, X } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
-import { Button, ConfirmSheet, EmptyState, Field, IconButton, Panel, Segmented, Spinner } from "../components/ui";
+import {
+  Button,
+  ConfirmSheet,
+  EmptyState,
+  ErrorNote,
+  Field,
+  IconButton,
+  Panel,
+  Segmented,
+  Spinner,
+  useAutoGrow,
+} from "../components/ui";
 import { useRun } from "../components/toast";
-import { ChatBackdrop, WaBubble } from "../components/WaBubble";
+import { BodyWithName, ChatBackdrop, NameChip, WaBubble } from "../components/WaBubble";
 import { NAME_TOKEN } from "../lib/format";
-import { BUTTON_ACTION_LABEL, PURPOSE_LABEL } from "../lib/labels";
+import { BUTTON_ACTION_LABEL, PURPOSE_LABEL, templateTitle } from "../lib/labels";
 import type { ButtonAction, MetaCategory, Template, TemplateInput, TemplatePurpose } from "../lib/types";
-import { CategoryChangeNote, TemplateMeta } from "./Templates";
+import { CategoryChangeNote, META_CATEGORY_LABEL, TemplateMeta, effectiveCategory, rejectReasonArabic } from "./Templates";
 
 const BLANK: TemplateInput = {
+  title: "",
   name: "",
-  metaCategory: "UTILITY",
+  metaCategory: "MARKETING",
   purpose: "invitation",
   bodyText: "",
   exampleName: "أبو محمد",
   buttons: [],
 };
 
+const NAME_RE = /^[a-z0-9_]{1,512}$/;
+/** A system name WhatsApp accepts, made from the purpose, when the organiser leaves it empty. */
+function autoName(purpose: TemplatePurpose) {
+  return `hayyak_${purpose}_${Date.now().toString(36).slice(-5)}`;
+}
+
 export function TemplateEditor() {
   const { id } = useParams();
+  const { isAdmin } = useSession();
   const templates = useBackend().useTemplates();
   if (templates === undefined)
     return (
@@ -35,41 +54,178 @@ export function TemplateEditor() {
         icon={<X className="size-6" />}
         title="القالب غير موجود"
         text="ربما حُذف."
-        action={<Link to="/templates" className="font-medium text-pine">العودة إلى القوالب</Link>}
+        action={
+          <Link to="/templates" className="font-medium text-pine">
+            العودة إلى القوالب
+          </Link>
+        }
       />
     );
-  return <Editor key={t?._id ?? "new"} t={t} />;
+  const editable = isAdmin && (!t || t.status === "draft" || t.status === "REJECTED");
+  return editable ? <Editor key={t?._id ?? "new"} t={t} /> : <ReadOnlyTemplate t={t!} />;
 }
+
+function Header({ title, onDelete }: { title: string; onDelete?: () => void }) {
+  return (
+    <div className="flex items-center gap-2 pt-4 pb-3 lg:pt-7">
+      <Link
+        to="/templates"
+        className="-ms-2 inline-flex size-11 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-sunk"
+        aria-label="العودة إلى القوالب"
+      >
+        <ArrowRight className="size-5" />
+      </Link>
+      <h1 className="min-w-0 flex-1 text-[22px] leading-8 font-bold">{title}</h1>
+      {onDelete && (
+        <IconButton label="حذف القالب" tone="danger" onClick={onDelete}>
+          <Trash2 className="size-5" />
+        </IconButton>
+      )}
+    </div>
+  );
+}
+
+function StatusBlock({ t }: { t: Template }) {
+  return (
+    <div className="mb-4 space-y-2">
+      <TemplateMeta t={t} />
+      {t.status === "REJECTED" && t.rejectedReason && (
+        <ErrorNote
+          arabic={`رفضته واتساب: ${rejectReasonArabic(t.rejectedReason)}. عدّل النص ثم أرسله من جديد.`}
+          raw={t.rejectedReason}
+        />
+      )}
+      <CategoryChangeNote t={t} />
+    </div>
+  );
+}
+
+function DeleteSheet({ t, open, onClose }: { t: Template; open: boolean; onClose: () => void }) {
+  const { remove } = useBackend().useTemplateActions();
+  const { run } = useRun();
+  const nav = useNavigate();
+  return (
+    <ConfirmSheet
+      open={open}
+      onClose={onClose}
+      title="حذف القالب؟"
+      danger
+      confirmLabel="حذف القالب"
+      text={t.status === "draft" ? "تُحذف المسودة من التطبيق." : "يُحذف القالب من التطبيق فقط. الحملات السابقة تبقى كما هي."}
+      onConfirm={async () => {
+        await run("delete", () => remove(t._id), "حُذف القالب");
+        nav("/templates", { replace: true });
+      }}
+    />
+  );
+}
+
+/* ---------------- Read-only (submitted, approved, or a member viewing) ---------------- */
+
+function ReadOnlyTemplate({ t }: { t: Template }) {
+  const { isAdmin } = useSession();
+  const [askDelete, setAskDelete] = useState(false);
+  return (
+    <>
+      <Header title={templateTitle(t)} onDelete={isAdmin ? () => setAskDelete(true) : undefined} />
+      <StatusBlock t={t} />
+
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,360px)]">
+        <div className="space-y-4">
+          <p className="flex items-start gap-2 text-[14px] leading-6 text-muted">
+            <Lock className="mt-1 size-4 shrink-0" aria-hidden />
+            {isAdmin
+              ? "أُرسل إلى واتساب، فلا يمكن تعديل نصه. لتغيير النص أنشئ قالبًا جديدًا."
+              : "للعرض فقط. تعديل القوالب للمشرف."}
+          </p>
+          <section>
+            <h2 className="section-title mb-2">نص الرسالة</h2>
+            <p className="text-[16px] leading-8 whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
+              <BodyWithName body={t.bodyText} />
+            </p>
+          </section>
+          {t.buttons.length > 0 && (
+            <section>
+              <h2 className="section-title mb-2">أزرار الرد</h2>
+              <ul className="space-y-1.5">
+                {t.buttons.map((x, i) => (
+                  <li key={i} className="flex items-center gap-2 text-[15px]">
+                    <Reply className="size-4 shrink-0 text-[#027eb5]" aria-hidden />
+                    <span className="font-medium">{x.text}</span>
+                    {x.action !== "none" && <span className="text-[13px] text-muted">يسجّل {BUTTON_ACTION_LABEL[x.action]}</span>}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          <dl className="divide-y divide-line border-y border-line text-[14px]">
+            <div className="flex justify-between gap-3 py-2.5">
+              <dt className="text-muted">الغرض</dt>
+              <dd>{PURPOSE_LABEL[t.purpose]}</dd>
+            </div>
+            <div className="flex justify-between gap-3 py-2.5">
+              <dt className="text-muted">الفئة لدى واتساب</dt>
+              <dd>{META_CATEGORY_LABEL[effectiveCategory(t)] ?? effectiveCategory(t)}</dd>
+            </div>
+            <div className="flex justify-between gap-3 py-2.5">
+              <dt className="text-muted">الاسم التقني</dt>
+              <dd className="min-w-0 truncate text-[13px] text-muted" dir="ltr">
+                {t.name}
+              </dd>
+            </div>
+          </dl>
+        </div>
+        <div className="space-y-2 lg:sticky lg:top-14">
+          <p className="section-title">كما يراها الضيف</p>
+          <ChatBackdrop>
+            <WaBubble body={t.bodyText} name={t.exampleName || "اسم الضيف"} buttons={t.buttons.map((x) => x.text)} />
+          </ChatBackdrop>
+        </div>
+      </div>
+      <DeleteSheet t={t} open={askDelete} onClose={() => setAskDelete(false)} />
+    </>
+  );
+}
+
+/* ---------------- Editor (drafts and rejected templates, admin only) ---------------- */
 
 function Editor({ t }: { t: Template | null }) {
   const b = useBackend();
-  const { isAdmin } = useSession();
   const actions = b.useTemplateActions();
   const nav = useNavigate();
   const { run, busy } = useRun();
   const [form, setForm] = useState<TemplateInput>(() =>
     t
-      ? { id: t._id, name: t.name, metaCategory: t.metaCategory, purpose: t.purpose, bodyText: t.bodyText, exampleName: t.exampleName, buttons: t.buttons }
+      ? {
+          id: t._id,
+          title: t.title ?? "",
+          name: t.name,
+          metaCategory: t.metaCategory,
+          purpose: t.purpose,
+          bodyText: t.bodyText,
+          exampleName: t.exampleName,
+          buttons: t.buttons,
+        }
       : BLANK,
   );
   const [touched, setTouched] = useState(false);
   const [ask, setAsk] = useState<null | "submit" | "delete">(null);
   const body = useRef<HTMLTextAreaElement>(null);
 
-  const editable = isAdmin && (!t || t.status === "draft" || t.status === "REJECTED");
   const set = <K extends keyof TemplateInput>(k: K, v: TemplateInput[K]) => setForm((f) => ({ ...f, [k]: v }));
-  const nameErr = touched && !/^[a-z0-9_]{1,512}$/.test(form.name) ? "حروف إنجليزية صغيرة وأرقام و _ فقط، مثل party_invite." : null;
+  const nameOk = !form.name || NAME_RE.test(form.name);
+  const titleErr = touched && !form.title?.trim() ? "اكتب عنوانًا يميّز القالب، مثل «دعوة الحفل»." : null;
   const bodyErr = touched && !form.bodyText.trim() ? "اكتب نص الرسالة." : null;
   const btnErr = touched && form.buttons.some((x) => !x.text.trim()) ? "اكتب نص كل زر أو احذفه." : null;
-  const valid = /^[a-z0-9_]{1,512}$/.test(form.name) && form.bodyText.trim() && !form.buttons.some((x) => !x.text.trim());
+  const nameErr = touched && !nameOk ? "حروف إنجليزية صغيرة وأرقام و _ فقط." : null;
+  const valid = !!form.title?.trim() && !!form.bodyText.trim() && !form.buttons.some((x) => !x.text.trim()) && nameOk;
 
   const insertName = () => {
     const el = body.current;
     const v = form.bodyText;
     const start = el?.selectionStart ?? v.length;
     const end = el?.selectionEnd ?? v.length;
-    const next = v.slice(0, start) + NAME_TOKEN + v.slice(end);
-    set("bodyText", next);
+    set("bodyText", v.slice(0, start) + NAME_TOKEN + v.slice(end));
     requestAnimationFrame(() => {
       el?.focus();
       const pos = start + NAME_TOKEN.length;
@@ -80,8 +236,15 @@ function Editor({ t }: { t: Template | null }) {
   const save = async (): Promise<string | null> => {
     setTouched(true);
     if (!valid) return null;
+    const input: TemplateInput = {
+      ...form,
+      title: form.title?.trim(),
+      name: form.name || autoName(form.purpose),
+      buttons: form.buttons.map((x) => ({ ...x, text: x.text.trim() })),
+    };
     try {
-      const id = await run("save", () => actions.save({ ...form, buttons: form.buttons.map((x) => ({ ...x, text: x.text.trim() })) }), "حُفظت المسودة");
+      const id = await run("save", () => actions.save(input), "حُفظت المسودة");
+      setForm((f) => ({ ...f, name: input.name, id }));
       if (!t) nav(`/templates/${id}`, { replace: true });
       return id;
     } catch {
@@ -90,51 +253,41 @@ function Editor({ t }: { t: Template | null }) {
   };
 
   const nameCount = form.bodyText.split(NAME_TOKEN).length - 1;
+  const preview = (
+    <ChatBackdrop>
+      <WaBubble body={form.bodyText} name={form.exampleName || "اسم الضيف"} buttons={form.buttons.map((x) => x.text)} />
+    </ChatBackdrop>
+  );
 
   return (
     <>
-      <div className="flex items-center gap-2 pt-4 pb-3 lg:pt-7">
-        <Link to="/templates" className="-ms-2 inline-flex size-11 items-center justify-center rounded-xl text-ink-2 hover:bg-sunk" aria-label="العودة إلى القوالب">
-          <ArrowRight className="size-5" />
-        </Link>
-        <h1 className="min-w-0 flex-1 truncate text-[22px] font-bold">{t ? PURPOSE_LABEL[t.purpose] : "قالب جديد"}</h1>
-        {t && isAdmin && (
-          <IconButton label="حذف القالب" tone="danger" onClick={() => setAsk("delete")}>
-            <Trash2 className="size-5" />
-          </IconButton>
-        )}
-      </div>
-
-      {t && (
-        <div className="mb-4 space-y-2">
-          <TemplateMeta t={t} />
-          {t.status === "REJECTED" && t.rejectedReason && (
-            <p className="rounded-lg bg-no-soft px-3 py-2 text-[14px] leading-6 text-no">
-              رفضته Meta: {t.rejectedReason}. عدّل النص ثم أرسله من جديد.
-            </p>
-          )}
-          <CategoryChangeNote t={t} />
-        </div>
-      )}
-
-      {!editable && (
-        <p className="mb-4 flex items-start gap-2 rounded-xl bg-sunk px-3.5 py-3 text-[14px] leading-6 text-ink-2">
-          <Lock className="mt-1 size-4 shrink-0" aria-hidden />
-          {isAdmin
-            ? "أُرسل القالب إلى Meta، فلا يمكن تعديله. لتغيير النص أنشئ قالبًا جديدًا."
-            : "عرض فقط. تعديل القوالب للمشرف."}
-        </p>
-      )}
+      <Header
+        title={t ? templateTitle({ ...t, title: form.title || t.title }) : "قالب جديد"}
+        onDelete={t ? () => setAsk("delete") : undefined}
+      />
+      {t && <StatusBlock t={t} />}
 
       <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,360px)]">
-        <fieldset disabled={!editable} className="space-y-4">
+        <div className="space-y-4">
           <Panel className="space-y-4 p-4">
+            <Field label="العنوان" error={titleErr} hint="للتطبيق فقط، لا يراه الضيف.">
+              {(id) => (
+                <input
+                  id={id}
+                  className="field"
+                  placeholder="مثل: دعوة الحفل"
+                  value={form.title ?? ""}
+                  onChange={(e) => set("title", e.target.value)}
+                  autoComplete="off"
+                />
+              )}
+            </Field>
             <Field label="نص الرسالة" error={bodyErr}>
               {(id) => (
                 <>
                   <TokenTextarea
                     id={id}
-                    ref={body}
+                    inputRef={body}
                     value={form.bodyText}
                     onChange={(v) => set("bodyText", v)}
                     placeholder="السلام عليكم، يسعدنا دعوتكم…"
@@ -148,7 +301,7 @@ function Editor({ t }: { t: Template | null }) {
                         "لم يُدرج اسم الضيف بعد"
                       ) : (
                         <>
-                          المظلَّل <span className="rounded bg-brass-soft px-1 text-ink-2 ring-1 ring-brass/40" dir="ltr">{NAME_TOKEN}</span> يُستبدل باسم كل ضيف
+                          المظلَّل يصير <NameChip /> عند كل ضيف
                         </>
                       )}
                     </span>
@@ -156,16 +309,14 @@ function Editor({ t }: { t: Template | null }) {
                 </>
               )}
             </Field>
-            <Field label="اسم للمعاينة" hint="يُعرض في المعاينة ويُرسل إلى Meta مثالًا عند المراجعة.">
+            <Field label="اسم للمعاينة" hint="يظهر في المعاينة، ويُرسل إلى واتساب مثالًا عند المراجعة.">
               {(id) => <input id={id} className="field" value={form.exampleName} onChange={(e) => set("exampleName", e.target.value)} />}
             </Field>
           </Panel>
 
           <div className="space-y-2 lg:hidden">
             <p className="section-title px-1">كما يراها الضيف</p>
-            <ChatBackdrop>
-              <WaBubble body={form.bodyText} name={form.exampleName || "اسم الضيف"} buttons={form.buttons.map((x) => x.text)} />
-            </ChatBackdrop>
+            {preview}
           </div>
 
           <Panel className="space-y-3 p-4">
@@ -201,7 +352,12 @@ function Editor({ t }: { t: Template | null }) {
             ))}
             {btnErr && <p className="text-[13px] text-no">{btnErr}</p>}
             {form.buttons.length < 3 && (
-              <Button size="sm" variant="ghost" icon={<Plus className="size-[18px]" />} onClick={() => set("buttons", [...form.buttons, { text: "", action: "none" }])}>
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<Plus className="size-[18px]" />}
+                onClick={() => set("buttons", [...form.buttons, { text: "", action: "none" }])}
+              >
                 إضافة زر
               </Button>
             )}
@@ -220,57 +376,61 @@ function Editor({ t }: { t: Template | null }) {
               )}
             </Field>
             <div>
-              <p className="label">فئة Meta</p>
+              <p className="label">الفئة لدى واتساب</p>
               <Segmented<MetaCategory>
-                label="فئة Meta"
+                label="الفئة لدى واتساب"
                 value={form.metaCategory}
                 onChange={(v) => set("metaCategory", v)}
                 options={[
-                  { value: "UTILITY", label: "خدمي" },
                   { value: "MARKETING", label: "تسويقي" },
+                  { value: "UTILITY", label: "خدمي" },
                 ]}
               />
-              <p className="hint">قد تغيّر Meta الفئة عند المراجعة، ويتغيّر معها السعر.</p>
+              <p className="hint">قد تغيّر واتساب الفئة عند المراجعة، ويتغيّر معها السعر.</p>
             </div>
-            <Field label="الاسم عند Meta" error={nameErr} hint="بالإنجليزية، ولا يتغيّر بعد الإرسال.">
-              {(id) => (
-                <input
-                  id={id}
-                  className="field"
-                  dir="ltr"
-                  placeholder="party_invite"
-                  value={form.name}
-                  onChange={(e) => set("name", e.target.value.toLowerCase().replace(/\s+/g, "_"))}
-                  autoComplete="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                />
-              )}
-            </Field>
+            <details className="rounded-xl border border-line px-3.5" open={!!nameErr}>
+              <summary className="flex min-h-11 cursor-pointer items-center text-[14px] font-medium text-ink-2 select-none">
+                تفاصيل تقنية
+              </summary>
+              <div className="pb-3">
+                <Field label="الاسم التقني" error={nameErr} hint="يُنشأ تلقائيًا إن تركته فارغًا، ولا يتغيّر بعد الإرسال.">
+                  {(id) => (
+                    <input
+                      id={id}
+                      className="field"
+                      dir="ltr"
+                      placeholder="hayyak_invitation"
+                      value={form.name}
+                      disabled={!!t && t.status !== "draft"}
+                      onChange={(e) => set("name", e.target.value.toLowerCase().replace(/\s+/g, "_"))}
+                      autoComplete="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                    />
+                  )}
+                </Field>
+              </div>
+            </details>
           </Panel>
-        </fieldset>
+        </div>
 
         <div className="space-y-3 lg:sticky lg:top-14">
           <p className="section-title hidden lg:block">كما يراها الضيف</p>
-          <ChatBackdrop className="hidden min-h-48 lg:block">
-            <WaBubble body={form.bodyText} name={form.exampleName || "اسم الضيف"} buttons={form.buttons.map((x) => x.text)} />
-          </ChatBackdrop>
-          {editable && (
-            <div className="flex flex-col gap-2 pt-1">
-              <Button variant="secondary" busy={busy === "save"} onClick={save}>
-                حفظ المسودة
-              </Button>
-              <Button
-                icon={<Send className="size-[18px]" />}
-                onClick={() => {
-                  setTouched(true);
-                  if (valid) setAsk("submit");
-                }}
-              >
-                إرسال إلى Meta للمراجعة
-              </Button>
-            </div>
-          )}
+          <div className="hidden lg:block">{preview}</div>
+          <div className="flex flex-col gap-2 pt-1">
+            <Button variant="secondary" busy={busy === "save"} onClick={save}>
+              حفظ المسودة
+            </Button>
+            <Button
+              icon={<Send className="size-[18px] -scale-x-100" />}
+              onClick={() => {
+                setTouched(true);
+                if (valid) setAsk("submit");
+              }}
+            >
+              إرسال إلى واتساب للمراجعة
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -278,46 +438,43 @@ function Editor({ t }: { t: Template | null }) {
         open={ask === "submit"}
         onClose={() => setAsk(null)}
         title="إرسال القالب للمراجعة؟"
-        confirmLabel="إرسال إلى Meta"
+        confirmLabel="إرسال للمراجعة"
         text={
           <>
-            <p>يُحفظ القالب ثم يُرسل إلى Meta. تستغرق المراجعة عادة من دقائق إلى ساعات، وتظهر النتيجة هنا.</p>
+            <p>يُحفظ القالب ثم يُرسل إلى واتساب. تستغرق المراجعة عادة من دقائق إلى ساعات، وتظهر النتيجة هنا.</p>
             <p className="mt-2">لا يمكن تعديل النص بعد الإرسال.</p>
           </>
         }
         onConfirm={async () => {
           const id = await save();
           if (!id) throw new Error("not saved");
-          await run("submit", () => actions.submit(id), "أُرسل القالب إلى Meta");
+          await run("submit", () => actions.submit(id), "أُرسل القالب للمراجعة");
         }}
       />
-      {t && (
-        <ConfirmSheet
-          open={ask === "delete"}
-          onClose={() => setAsk(null)}
-          title="حذف القالب؟"
-          danger
-          confirmLabel="حذف القالب"
-          text={t.status === "draft" ? "تُحذف المسودة من التطبيق." : "يُحذف القالب من التطبيق. الحملات السابقة تبقى كما هي."}
-          onConfirm={async () => {
-            await run("delete", () => actions.remove(t._id), "حُذف القالب");
-            nav("/templates", { replace: true });
-          }}
-        />
-      )}
+      {t && <DeleteSheet t={t} open={ask === "delete"} onClose={() => setAsk(null)} />}
     </>
   );
 }
 
 /**
- * A textarea that highlights every {{1}} (the guest-name variable) in place.
+ * A textarea that highlights every guest-name variable in place and grows with its text.
  * A mirror layer behind the transparent textarea draws the highlight with the same metrics.
  */
-const TokenTextarea = forwardRef<
-  HTMLTextAreaElement,
-  { id: string; value: string; onChange: (v: string) => void; placeholder?: string }
->(function TokenTextarea({ id, value, onChange, placeholder }, ref) {
+function TokenTextarea({
+  id,
+  inputRef,
+  value,
+  onChange,
+  placeholder,
+}: {
+  id: string;
+  inputRef: RefObject<HTMLTextAreaElement | null>;
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+}) {
   const mirror = useRef<HTMLDivElement>(null);
+  useAutoGrow(inputRef, value, 520);
   const parts = value.split(NAME_TOKEN);
   return (
     <div className="relative rounded-xl bg-surface">
@@ -336,9 +493,9 @@ const TokenTextarea = forwardRef<
       </div>
       <textarea
         id={id}
-        ref={ref}
-        rows={7}
-        className="field relative !bg-transparent [overflow-wrap:break-word]"
+        ref={inputRef}
+        rows={4}
+        className="field relative min-h-32 resize-none !bg-transparent [overflow-wrap:break-word]"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onScroll={(e) => {
@@ -348,4 +505,4 @@ const TokenTextarea = forwardRef<
       />
     </div>
   );
-});
+}

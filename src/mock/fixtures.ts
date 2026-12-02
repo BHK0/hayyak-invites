@@ -52,6 +52,7 @@ function buildGuests(): Guest[] {
     const r = (i * 37) % 10;
     const rsvp = r < 4 ? "confirmed" : r < 6 ? "declined" : "none";
     const sent = i % 9 !== 0;
+    const delivery = !sent ? "none" : (["read", "read", "delivered", "sent", "read", "delivered", "failed", "read", "uncertain", "read"] as const)[i % 10];
     guests.push({
       _id: `g${pad(i + 2)}`,
       name: i === 5 ? "الأستاذ الدكتور عبدالرحمن بن عبدالعزيز بن محمد آل الفلاني" : `${first} ${fam}`,
@@ -63,6 +64,7 @@ function buildGuests(): Guest[] {
       rsvpAt: sent && rsvp !== "none" ? MOCK_NOW - (i + 1) * 2 * H : undefined,
       rsvpSource: sent && rsvp !== "none" ? (i % 5 === 0 ? "manual" : "button") : undefined,
       invitationSentAt: sent ? MOCK_NOW - 30 * H : undefined,
+      delivery,
       isTest: false,
       conversationId: i < 9 ? `c${pad(i + 1)}` : undefined,
     });
@@ -77,6 +79,7 @@ function buildTemplates(): Template[] {
   return [
     {
       _id: "t1",
+      title: "دعوة الحفل",
       name: "retirement_invitation",
       language: "ar",
       metaCategory: "UTILITY",
@@ -86,10 +89,13 @@ function buildTemplates(): Template[] {
       buttons: [],
       status: "APPROVED",
       quality: "GREEN",
+      effectiveCategory: "UTILITY",
+      categoryChange: { from: "UTILITY", to: "MARKETING", effectiveAt: MOCK_NOW + 72 * H, pending: true },
       lastSyncedAt: MOCK_NOW - 2 * H,
     },
     {
       _id: "t2",
+      title: "تأكيد الحضور",
       name: "retirement_rsvp",
       language: "ar",
       metaCategory: "UTILITY",
@@ -102,11 +108,13 @@ function buildTemplates(): Template[] {
       ],
       status: "APPROVED",
       quality: "YELLOW",
+      effectiveCategory: "MARKETING",
       categoryChange: { from: "UTILITY", to: "MARKETING", at: MOCK_NOW - 6 * H, pending: false },
       lastSyncedAt: MOCK_NOW - 2 * H,
     },
     {
       _id: "t3",
+      title: "تذكير يوم الحفل",
       name: "retirement_reminder",
       language: "ar",
       metaCategory: "UTILITY",
@@ -119,6 +127,7 @@ function buildTemplates(): Template[] {
     },
     {
       _id: "t4",
+      title: "موقع الحفل",
       name: "retirement_location",
       language: "ar",
       metaCategory: "MARKETING",
@@ -127,11 +136,12 @@ function buildTemplates(): Template[] {
       exampleName: "أبو محمد",
       buttons: [],
       status: "REJECTED",
-      rejectedReason: "INVALID_FORMAT: الرابط غير مسموح في نص القالب",
+      rejectedReason: "INVALID_FORMAT",
       lastSyncedAt: MOCK_NOW - 5 * H,
     },
     {
       _id: "t5",
+      title: "شكر بعد الحفل",
       name: "thank_you_after",
       language: "ar",
       metaCategory: "UTILITY",
@@ -186,17 +196,18 @@ function buildConversations(guests: Guest[]): Conversation[] {
     guestId: guests[0]._id,
     guestName: guests[0].name,
     lastMessageAt: MOCK_NOW - 3 * H,
-    lastPreview: "قالب: retirement_rsvp",
+    lastPreview: "قالب: تأكيد الحضور",
     unreadCount: 0,
   });
   return convs.sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
 }
 
-function buildMessages(convs: Conversation[], templates: Template[]): Record<string, Message[]> {
+function buildMessages(convs: Conversation[], templates: Template[], guests: Guest[]): Record<string, Message[]> {
   const out: Record<string, Message[]> = {};
   for (const c of convs) {
     const t0 = (c.lastMessageAt ?? MOCK_NOW) - 26 * H;
-    const name = c.guestName?.split(" ")[0] ?? "";
+    const g = guests.find((x) => x._id === c.guestId);
+    const name = g?.greetingName ?? c.guestName?.split(" ")[0] ?? "";
     const msgs: Message[] = [];
     if (c.guestId) {
       msgs.push({
@@ -207,6 +218,7 @@ function buildMessages(convs: Conversation[], templates: Template[]): Record<str
         status: "read",
         createdAt: t0,
         sentByEmail: "organiser@example.com",
+        sentByName: "عبدالرحمن",
       });
       msgs.push({
         _id: `${c._id}-m2`,
@@ -214,9 +226,18 @@ function buildMessages(convs: Conversation[], templates: Template[]): Record<str
         kind: "template",
         body: templates[1].bodyText.replace("{{1}}", name),
         buttons: templates[1].buttons.map((b) => b.text),
-        status: c._id === "c00" ? "blocked" : "read",
-        errorMessage: c._id === "c00" ? "وضع التجربة: الرقم ليس رقم التجربة" : undefined,
+        status: c._id === "c00" ? "blocked" : c._id === "c03" ? "uncertain" : c._id === "c02" ? "delivered" : "read",
+        errorArabic:
+          c._id === "c00"
+            ? "حُجبت لأن وضع التجربة مفعّل والرقم ليس رقم التجربة."
+            : c._id === "c03"
+              ? "لا نعرف إن وصلت: انقطع الاتصال بواتساب قبل أن يصل الرد. تحقّق قبل إعادة الإرسال."
+              : undefined,
+        errorCode: c._id === "c03" ? "network_timeout" : undefined,
+        errorMessage: c._id === "c03" ? "fetch failed: ETIMEDOUT after 30000ms" : undefined,
         createdAt: t0 + 60_000,
+        sentByEmail: "organiser@example.com",
+        sentByName: "عبدالرحمن",
       });
     }
     if (c.lastInboundAt) {
@@ -238,6 +259,7 @@ function buildMessages(convs: Conversation[], templates: Template[]): Record<str
         status: "delivered",
         createdAt: c.lastInboundAt! + 60_000,
         sentByEmail: "helper@example.com",
+        sentByName: "سارة",
       });
     }
     if (c._id === "c04") {
@@ -248,19 +270,21 @@ function buildMessages(convs: Conversation[], templates: Template[]): Record<str
         body: "الموقع: قاعة الفرح، حي الياسمين",
         status: "failed",
         errorCode: 131047,
+        errorArabic: "كانت نافذة الرد مغلقة وقت الإرسال (مرّت 24 ساعة على آخر رسالة من الضيف)، فلم تصل. أرسل قالبًا معتمدًا.",
         errorMessage: "Re-engagement message: more than 24 hours have passed since the customer last replied.",
-        createdAt: c.lastInboundAt! + 120_000,
+        createdAt: c.lastInboundAt! - 26 * H,
         sentByEmail: "organiser@example.com",
+        sentByName: "عبدالرحمن",
       });
     }
-    out[c._id] = msgs;
+    out[c._id] = msgs.sort((x, y) => x.createdAt - y.createdAt);
   }
   return out;
 }
 
 function buildCampaigns(guests: Guest[]): { campaigns: Campaign[]; recipients: Record<string, Recipient[]> } {
   const real = guests.filter((g) => !g.isTest);
-  const statuses: Recipient["status"][] = ["read", "delivered", "sent", "read", "failed", "read", "delivered", "queued", "sending", "blocked"];
+  const statuses: Recipient["status"][] = ["read", "delivered", "sent", "read", "failed", "read", "delivered", "queued", "uncertain", "blocked", "read", "queued"];
   const rec1: Recipient[] = real.slice(0, 40).map((g, i) => {
     const status = statuses[i % statuses.length];
     return {
@@ -269,19 +293,26 @@ function buildCampaigns(guests: Guest[]): { campaigns: Campaign[]; recipients: R
       name: g.name,
       phone: g.phone,
       status,
-      uncertain: status === "sending",
-      errorCode: status === "failed" ? 131026 : undefined,
+      errorCode: status === "failed" ? 131026 : status === "uncertain" ? "network_timeout" : undefined,
+      errorArabic:
+        status === "failed"
+          ? "تعذّر التسليم: الرقم غير مسجّل في واتساب، أو تطبيقه قديم، أو لم يقبل الشروط الجديدة."
+          : status === "blocked"
+            ? "حُجبت لأن وضع التجربة مفعّل والرقم ليس رقم التجربة."
+            : status === "uncertain"
+              ? "لا نعرف إن وصلت: انقطع الاتصال بواتساب قبل أن يصل الرد."
+              : undefined,
       errorMessage:
         status === "failed"
           ? "Message undeliverable: receiver is incapable of receiving this message."
-          : status === "blocked"
-            ? "وضع التجربة: الرقم ليس رقم التجربة"
+          : status === "uncertain"
+            ? "fetch failed: ETIMEDOUT after 30000ms"
             : undefined,
       updatedAt: MOCK_NOW - i * 60_000,
     };
   });
   const count = (rs: Recipient[]) => {
-    const c = { total: rs.length, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0 };
+    const c = { total: rs.length, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 };
     for (const r of rs) c[r.status]++;
     return c;
   };
@@ -299,6 +330,7 @@ function buildCampaigns(guests: Guest[]): { campaigns: Campaign[]; recipients: R
         _id: "k1",
         templateId: "t2",
         templateName: "retirement_rsvp",
+        templateTitle: "تأكيد الحضور",
         purpose: "rsvp",
         audience: { kind: "notSent" },
         status: "paused",
@@ -307,12 +339,12 @@ function buildCampaigns(guests: Guest[]): { campaigns: Campaign[]; recipients: R
         createdAt: MOCK_NOW - 3 * H,
         testMode: false,
         pausedReason: "أوقفه المنظّم",
-        uncertain: rec1.filter((r) => r.status === "sending").length,
       },
       {
         _id: "k2",
         templateId: "t1",
         templateName: "retirement_invitation",
+        templateTitle: "دعوة الحفل",
         purpose: "invitation",
         audience: { kind: "all" },
         status: "done",
@@ -330,7 +362,7 @@ export function buildFixtures() {
   const guests = buildGuests();
   const templates = buildTemplates();
   const conversations = buildConversations(guests);
-  const messages = buildMessages(conversations, templates);
+  const messages = buildMessages(conversations, templates, guests);
   const { campaigns, recipients } = buildCampaigns(guests);
   const settings: Settings = {
     testMode: true,
@@ -346,9 +378,9 @@ export function buildFixtures() {
     { _id: "e2", email: "helper.two@example.com", role: "admin", permanent: false, addedBy: "organiser@example.com", addedAt: MOCK_NOW - 48 * H },
   ];
   const audit: AuditEntry[] = [
-    { _id: "a1", at: MOCK_NOW - 3 * H, actorEmail: "organiser@example.com", action: "campaign.pause", detail: "retirement_rsvp" },
-    { _id: "a2", at: MOCK_NOW - 3.2 * H, actorEmail: "organiser@example.com", action: "campaign.start", detail: "retirement_rsvp، 40 مستلمًا" },
-    { _id: "a3", at: MOCK_NOW - 30 * H, actorEmail: "helper.two@example.com", action: "guest.remove", detail: "ضيف مكرر" },
+    { _id: "a1", at: MOCK_NOW - 3 * H, actorEmail: "organiser@example.com", action: "campaign.pause", detail: "retirement_rsvp", text: "أوقف عبدالرحمن حملة «تأكيد الحضور» مؤقتًا" },
+    { _id: "a2", at: MOCK_NOW - 3.2 * H, actorEmail: "organiser@example.com", action: "campaign.start", detail: "retirement_rsvp", text: "بدأ عبدالرحمن حملة «تأكيد الحضور» إلى 40 ضيفًا" },
+    { _id: "a3", at: MOCK_NOW - 30 * H, actorEmail: "helper.two@example.com", action: "guest.remove", detail: "ضيف مكرر", text: "حذفت سارة ضيفًا مكررًا من القائمة" },
     { _id: "a4", at: MOCK_NOW - 48 * H, actorEmail: "organiser@example.com", action: "allowedEmails.add", detail: "helper.two@example.com (admin)" },
     { _id: "a5", at: MOCK_NOW - 72 * H, actorEmail: "organiser@example.com", action: "settings.testMode", detail: "on" },
   ];
@@ -388,13 +420,18 @@ export function buildFixtures() {
       if (m.status === "blocked") {
         events[m._id] = [
           { status: "queued", at: t },
-          { status: "blocked", at: t + 400, errorMessage: m.errorMessage },
+          { status: "blocked", at: t + 400, errorArabic: m.errorArabic },
         ];
       } else if (m.status === "failed") {
         events[m._id] = [
           { status: "queued", at: t },
           { status: "api_accepted", at: t + 900 },
-          { status: "failed", at: t + 5000, errorCode: m.errorCode, errorMessage: m.errorMessage },
+          { status: "failed", at: t + 5000, errorCode: m.errorCode, errorArabic: m.errorArabic, errorMessage: m.errorMessage },
+        ];
+      } else if (m.status === "uncertain") {
+        events[m._id] = [
+          { status: "queued", at: t },
+          { status: "api_uncertain", at: t + 30_000, errorCode: m.errorCode, errorArabic: m.errorArabic, errorMessage: m.errorMessage },
         ];
       } else {
         const order = ["queued", "api_accepted", "sent", "delivered", "read"];
@@ -412,13 +449,18 @@ export function buildFixtures() {
           ? [
               { status: "queued", at: t - 4000 },
               { status: "api_accepted", at: t - 3000 },
-              { status: "failed", at: t, errorCode: r.errorCode, errorMessage: r.errorMessage },
+              { status: "failed", at: t, errorCode: r.errorCode, errorArabic: r.errorArabic, errorMessage: r.errorMessage },
             ]
           : r.status === "blocked"
-            ? [{ status: "queued", at: t - 1000 }, { status: "blocked", at: t, errorMessage: r.errorMessage }]
+            ? [{ status: "queued", at: t - 1000 }, { status: "blocked", at: t, errorArabic: r.errorArabic }]
             : r.status === "queued"
               ? []
-              : r.status === "sending"
+              : r.status === "uncertain"
+                ? [
+                    { status: "queued", at: t - 31_000 },
+                    { status: "api_uncertain", at: t, errorCode: r.errorCode, errorArabic: r.errorArabic, errorMessage: r.errorMessage },
+                  ]
+                : r.status === "sending"
                 ? [{ status: "queued", at: t - 1000 }]
                 : ["queued", "api_accepted", "sent", "delivered", "read"]
                     .slice(0, ["queued", "api_accepted", "sent", "delivered", "read"].indexOf(r.status) + 1)

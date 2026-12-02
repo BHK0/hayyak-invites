@@ -1,10 +1,13 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
-import type { QueryCtx } from "./_generated/server";
-import { adminEmail, MAX_ALLOWED_EMAILS, normalizeEmail, requireAdmin, requireUser } from "./lib/access";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
+import { components } from "./_generated/api";
+import { adminEmail, MAX_ALLOWED_EMAILS, normalizeEmail, requireAdmin, requireUser, type Access } from "./lib/access";
+import { auditSentence } from "./lib/auditText";
+import { namesFor } from "./lib/people";
 import { userError } from "./lib/errors";
 import { maskPhone } from "./lib/phone";
-import { isTestModeOn } from "./lib/sendGuard";
+import { isTestModeOn, normalizeTestRecipient } from "./lib/sendGuard";
 import { audit, defaultSettings, ensureSettings, readSettings } from "./lib/store";
 import { vRole } from "./schema";
 
@@ -108,6 +111,49 @@ export const webhookFailures = query({
   },
 });
 
+export const TEST_MODE_ON_REASON = "أُوقفت لأن وضع التجربة شُغّل";
+
+/** Pause running campaigns and cancel queued outbound messages not addressed to the test number. */
+async function stopLiveSends(ctx: MutationCtx) {
+  const now = Date.now();
+  let pausedCampaigns = 0;
+  for (const c of await ctx.db.query("campaigns").collect()) {
+    if (c.status === "running" || c.status === "queued") {
+      await ctx.db.patch(c._id, { status: "paused", pausedReason: TEST_MODE_ON_REASON });
+      pausedCampaigns++;
+    }
+  }
+  const test = normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT);
+  let cancelledMessages = 0;
+  const queued = await ctx.db
+    .query("messages")
+    .withIndex("by_status", (q) => q.eq("status", "queued"))
+    .collect();
+  for (const m of queued) {
+    if (m.direction !== "out" || (test && m.phone === test)) continue;
+    await ctx.db.patch(m._id, { status: "blocked", errorCode: "test_mode_on", errorMessage: TEST_MODE_ON_REASON, statusAt: now });
+    await ctx.db.insert("messageEvents", {
+      messageId: m._id,
+      status: "blocked",
+      source: "local",
+      at: now,
+      receivedAt: now,
+      matched: true,
+      errorCode: "test_mode_on",
+      errorMessage: TEST_MODE_ON_REASON,
+    });
+    if (m.recipientId) {
+      const r = await ctx.db.get(m.recipientId);
+      // Never dispatched: the recipient goes back to the queue of its (now paused) campaign.
+      if (r && r.status === "sending" && r.messageId === m._id) {
+        await ctx.db.patch(r._id, { status: "queued", attemptId: undefined, attemptAt: undefined, messageId: undefined, updatedAt: now });
+      }
+    }
+    cancelledMessages++;
+  }
+  return { pausedCampaigns, cancelledMessages };
+}
+
 export const setTestMode = mutation({
   args: { on: v.boolean(), confirmPhrase: v.optional(v.string()) },
   handler: async (ctx, { on, confirmPhrase }) => {
@@ -115,8 +161,10 @@ export const setTestMode = mutation({
     const s = await ensureSettings(ctx);
     if (on) {
       await ctx.db.patch(s._id, { testMode: true });
-      await audit(ctx, me.email, "testMode.on", "تشغيل وضع التجربة");
-      return { testMode: true };
+      // In the same transaction: nothing prepared under live mode may dispatch afterwards.
+      const r = await stopLiveSends(ctx);
+      await audit(ctx, me.email, "testMode.on", `أُوقفت ${r.pausedCampaigns} حملة وأُلغيت ${r.cancelledMessages} رسالة`);
+      return { testMode: true, ...r };
     }
     if (confirmPhrase !== TEST_MODE_OFF_PHRASE) {
       throw userError(`لإيقاف وضع التجربة اكتب العبارة بالضبط: ${TEST_MODE_OFF_PHRASE}`);
@@ -169,6 +217,17 @@ export const allowedEmails = query({
   },
 });
 
+/** Rules shared by every allowlist change. */
+function assertAllowlistChange(me: Access, target: string, after: "admin" | "member" | "removed") {
+  const admin = adminEmail();
+  if (!admin) throw userError("لا يمكن تعديل قائمة المسموح لهم قبل ضبط بريد المشرف الدائم في الخادم");
+  if (target === admin) throw userError("لا يمكن تغيير المشرف الدائم");
+  if (target === normalizeEmail(me.email) && after !== "admin") {
+    throw userError("لا يمكنك إزالة صلاحية المشرف عن نفسك");
+  }
+  // ADMIN_EMAIL is always an admin, so a configured deployment never reaches zero admins.
+}
+
 function checkEmail(email: string): string {
   const e = normalizeEmail(email);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw userError("البريد الإلكتروني غير صالح");
@@ -180,11 +239,11 @@ export const addEmail = mutation({
   handler: async (ctx, { email, role }) => {
     const me = await requireAdmin(ctx);
     const e = checkEmail(email);
-    const admin = adminEmail();
-    if (e === admin) throw userError("هذا البريد هو المشرف الدائم");
+    assertAllowlistChange(me, e, role);
+    const admin = adminEmail()!;
     const rows = await ctx.db.query("allowedEmails").collect();
     if (rows.some((r) => r.email === e)) throw userError("البريد موجود في القائمة");
-    const total = (admin ? 1 : 0) + rows.filter((r) => r.email !== admin).length;
+    const total = 1 + rows.filter((r) => r.email !== admin).length; // ADMIN_EMAIL always counts
     if (total >= MAX_ALLOWED_EMAILS) throw userError(`الحد الأقصى ${MAX_ALLOWED_EMAILS} عناوين بريد`);
     await ctx.db.insert("allowedEmails", { email: e, role, addedBy: me.email, addedAt: Date.now() });
     await audit(ctx, me.email, "allowedEmails.add", `${e} (${role === "admin" ? "مشرف" : "عضو"})`);
@@ -197,15 +256,16 @@ export const removeEmail = mutation({
   handler: async (ctx, { email }) => {
     const me = await requireAdmin(ctx);
     const e = normalizeEmail(email);
-    if (e === adminEmail()) throw userError("لا يمكن إزالة المشرف الدائم");
+    assertAllowlistChange(me, e, "removed");
     const row = await ctx.db
       .query("allowedEmails")
       .withIndex("by_email", (q) => q.eq("email", e))
       .unique();
     if (!row) throw userError("البريد غير موجود في القائمة");
     await ctx.db.delete(row._id);
+    const revokedSessions = await revokeSessionsFor(ctx, e);
     await audit(ctx, me.email, "allowedEmails.remove", e);
-    return null;
+    return { revokedSessions };
   },
 });
 
@@ -214,7 +274,7 @@ export const setRole = mutation({
   handler: async (ctx, { email, role }) => {
     const me = await requireAdmin(ctx);
     const e = normalizeEmail(email);
-    if (e === adminEmail()) throw userError("لا يمكن تغيير دور المشرف الدائم");
+    assertAllowlistChange(me, e, role);
     const row = await ctx.db
       .query("allowedEmails")
       .withIndex("by_email", (q) => q.eq("email", e))
@@ -226,15 +286,32 @@ export const setRole = mutation({
   },
 });
 
+/** Sign the person out everywhere (their Convex Auth sessions are revoked). */
+async function revokeSessionsFor(ctx: MutationCtx, email: string): Promise<number> {
+  const user = await ctx.db
+    .query("users")
+    .withIndex("by_email", (q) => q.eq("email", email))
+    .unique();
+  if (!user) return 0;
+  const sessions = await ctx.runQuery(components.auth.public.listSessions, { userId: user._id });
+  if (sessions.length === 0) return 0;
+  const revoked = await ctx.runMutation(components.auth.public.revokeSessions, {
+    sessionIds: sessions.map((x: { sessionId: string }) => x.sessionId),
+  });
+  return revoked.length;
+}
+
 export const auditLog = query({
   args: { limit: v.optional(v.number()) },
   handler: async (ctx, { limit }) => {
     await requireAdmin(ctx);
-    return await ctx.db
+    const rows = await ctx.db
       .query("auditLog")
       .withIndex("by_at")
       .order("desc")
       .take(Math.min(Math.max(limit ?? 100, 1), 500));
+    const names = await namesFor(ctx, rows.map((r) => r.actorEmail));
+    return rows.map((r) => ({ ...r, text: auditSentence(r.action, names.get(r.actorEmail) ?? "", r.detail) }));
   },
 });
 

@@ -39,6 +39,7 @@ export const vCampaignStatus = v.union(
 export const vRecipientStatus = v.union(
   v.literal("queued"),
   v.literal("sending"),
+  v.literal("uncertain"),
   v.literal("sent"),
   v.literal("delivered"),
   v.literal("read"),
@@ -54,6 +55,7 @@ export const vCampaignCounts = v.object({
   read: v.number(),
   failed: v.number(),
   blocked: v.number(),
+  uncertain: v.optional(v.number()),
 });
 export const vMessageKind = v.union(
   v.literal("text"),
@@ -65,6 +67,8 @@ export const vMessageKind = v.union(
 );
 export const vMessageStatus = v.union(
   v.literal("queued"),
+  v.literal("dispatching"),
+  v.literal("uncertain"),
   v.literal("sent"),
   v.literal("delivered"),
   v.literal("read"),
@@ -108,6 +112,7 @@ export default defineSchema({
     metaPhone: v.optional(
       v.object({
         verifiedName: v.optional(v.string()),
+        displayPhoneNumber: v.optional(v.string()),
         nameStatus: v.optional(v.string()),
         newNameStatus: v.optional(v.string()),
         qualityRating: v.optional(v.string()),
@@ -149,6 +154,8 @@ export default defineSchema({
 
   templates: defineTable({
     name: v.string(),
+    /** Arabic display name for the UI; `name` is Meta's technical name. */
+    title: v.optional(v.string()),
     language: v.string(),
     metaCategory: vMetaCategory,
     purpose: vTemplatePurpose,
@@ -165,6 +172,9 @@ export default defineSchema({
     /** GREEN | YELLOW | RED | UNKNOWN from message_template_quality_update. */
     qualityScore: v.optional(v.string()),
     qualityUpdatedAt: v.optional(v.number()),
+    /** Latest provider timestamps applied, so an older webhook never overwrites newer state. */
+    statusEventAt: v.optional(v.number()),
+    categoryEventAt: v.optional(v.number()),
     /** Category change reported by Meta (template_category_update). Changes the price. */
     categoryChange: v.optional(
       v.object({
@@ -210,6 +220,13 @@ export default defineSchema({
     messageId: v.optional(v.id("messages")),
     errorCode: v.optional(v.string()),
     errorMessage: v.optional(v.string()),
+    /** Per-recipient claim: a new id each time the worker takes this row to send it. */
+    attemptId: v.optional(v.string()),
+    attemptAt: v.optional(v.number()),
+    /** Set by campaigns.resolveUncertain(resend): the admin accepted a possible duplicate for this row. */
+    resendApprovedAt: v.optional(v.number()),
+    /** An uncertain row the admin closed as "failed, do not resend": retryFailed never re-queues it. */
+    noResend: v.optional(v.boolean()),
     queuedAt: v.number(),
     claimedAt: v.optional(v.number()),
     sentAt: v.optional(v.number()),
@@ -222,6 +239,7 @@ export default defineSchema({
     .index("by_campaign_guest", ["campaignId", "guestId"])
     .index("by_guest", ["guestId"])
     .index("by_phone", ["phone"])
+    .index("by_status_attemptAt", ["status", "attemptAt"])
     .index("by_waMessageId", ["waMessageId"]),
 
   conversations: defineTable({
@@ -256,10 +274,14 @@ export default defineSchema({
     sendState: v.optional(v.string()),
     pricingCategory: v.optional(v.string()),
     billable: v.optional(v.boolean()),
+    /** The campaign attempt this message belongs to (campaign sends only). */
+    attemptId: v.optional(v.string()),
+    dispatchAt: v.optional(v.number()),
     createdAt: v.number(),
     statusAt: v.optional(v.number()),
   })
     .index("by_conversation", ["conversationId", "createdAt"])
+    .index("by_status", ["status", "createdAt"])
     .index("by_waMessageId", ["waMessageId"]),
 
   // Full per-message history: local steps (queued, blocked, api_accepted, api_error) and
@@ -284,7 +306,11 @@ export default defineSchema({
     conversationOriginType: v.optional(v.string()),
     metaConversationId: v.optional(v.string()),
     sendState: v.optional(v.string()),
+    /** Stable de-duplication key for webhook events (waMessageId|status|provider timestamp). */
+    eventKey: v.optional(v.string()),
+    repeats: v.optional(v.number()),
   })
+    .index("by_eventKey", ["eventKey"])
     .index("by_message", ["messageId", "at"])
     .index("by_waMessageId", ["waMessageId"])
     .index("by_matched", ["matched", "receivedAt"]),
@@ -307,7 +333,11 @@ export default defineSchema({
     severity: v.union(v.literal("info"), v.literal("warning"), v.literal("critical")),
     handled: v.boolean(),
     raw: v.string(), // JSON of change.value (truncated to 8 KB)
+    /** field|provider time|content hash; a repeat increments `repeats` instead of a new row. */
+    eventKey: v.optional(v.string()),
+    repeats: v.optional(v.number()),
   })
+    .index("by_eventKey", ["eventKey"])
     .index("by_receivedAt", ["receivedAt"])
     .index("by_field", ["field", "receivedAt"]),
 });

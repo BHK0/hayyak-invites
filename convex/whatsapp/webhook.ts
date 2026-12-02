@@ -54,20 +54,21 @@ export const reprocessFailure = internalMutation({
 });
 
 /** Shared by ingest (signed HTTP) and the dev simulator. */
-export async function applyWebhook(ctx: MutationCtx, json: unknown) {
+export type ApplyOptions = { /** The dev simulator never schedules a send (no auto-reply). */ noSend?: boolean };
+
+export async function applyWebhook(ctx: MutationCtx, json: unknown, opts: ApplyOptions = {}) {
+  const settings = await ctx.db.query("settings").first();
   const parsed = parseWebhook(json, {
     phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID,
     wabaId: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID,
+    displayPhoneNumber: settings?.metaPhone?.displayPhoneNumber,
   });
-  for (const m of parsed.messages) await handleInbound(ctx, m);
+  for (const m of parsed.messages) await handleInbound(ctx, m, opts);
   const touchedCampaigns = new Set<Id<"campaigns">>();
   for (const s of parsed.statuses) await handleStatus(ctx, s, touchedCampaigns);
   for (const c of touchedCampaigns) await recountCampaign(ctx, c);
   for (const t of parsed.templateEvents) await handleTemplateEvent(ctx, t);
-  const now = Date.now();
-  for (const e of parsed.accountEvents) {
-    await ctx.db.insert("accountEvents", { ...e, receivedAt: now });
-  }
+  for (const e of parsed.accountEvents) await insertAccountEvent(ctx, e);
   return {
     ok: true,
     messages: parsed.messages.length,
@@ -78,7 +79,24 @@ export async function applyWebhook(ctx: MutationCtx, json: unknown) {
   };
 }
 
-async function handleInbound(ctx: MutationCtx, m: InboundMessage) {
+/** Insert an account-level event once; a repeat (same key) only bumps `repeats` on the first row. */
+async function insertAccountEvent(
+  ctx: MutationCtx,
+  e: { eventKey: string; field: string; at: number; summary: string; severity: "info" | "warning" | "critical"; handled: boolean; raw: string },
+): Promise<boolean> {
+  const existing = await ctx.db
+    .query("accountEvents")
+    .withIndex("by_eventKey", (q) => q.eq("eventKey", e.eventKey))
+    .first();
+  if (existing) {
+    await ctx.db.patch(existing._id, { repeats: (existing.repeats ?? 0) + 1 });
+    return false;
+  }
+  await ctx.db.insert("accountEvents", { ...e, receivedAt: Date.now() });
+  return true;
+}
+
+async function handleInbound(ctx: MutationCtx, m: InboundMessage, opts: ApplyOptions) {
   const dup = await ctx.db
     .query("messages")
     .withIndex("by_waMessageId", (q) => q.eq("waMessageId", m.waMessageId))
@@ -129,11 +147,11 @@ async function handleInbound(ctx: MutationCtx, m: InboundMessage) {
   });
 
   if ((m.kind === "button" || m.kind === "interactive") && guest) {
-    await handleRsvpPress(ctx, guest, m);
+    await handleRsvpPress(ctx, guest, m, opts);
   }
 }
 
-async function handleRsvpPress(ctx: MutationCtx, guest: Doc<"guests">, m: InboundMessage) {
+async function handleRsvpPress(ctx: MutationCtx, guest: Doc<"guests">, m: InboundMessage, opts: ApplyOptions) {
   // Fallback match on label text: buttons of the template the guest replied to, else all templates.
   let known: { text: string; action: "confirm" | "decline" | "none" }[] = [];
   if (m.contextWaMessageId) {
@@ -155,7 +173,7 @@ async function handleRsvpPress(ctx: MutationCtx, guest: Doc<"guests">, m: Inboun
 
   // Auto-reply only when the answer changed (a second press of the same button gets no second thank-you).
   const settings = await ensureSettings(ctx);
-  if (settings.autoReplyEnabled && changed) {
+  if (settings.autoReplyEnabled && changed && !opts.noSend) {
     const text = rsvp === "confirmed" ? settings.autoReplyConfirmText : settings.autoReplyDeclineText;
     if (text.trim()) {
       await ctx.scheduler.runAfter(0, internal.whatsapp.send.send, {
@@ -173,6 +191,15 @@ async function handleStatus(ctx: MutationCtx, s: StatusEvent, touched: Set<Id<"c
     .query("messages")
     .withIndex("by_waMessageId", (q) => q.eq("waMessageId", s.waMessageId))
     .first();
+  // A repeat of the same provider event is counted, never re-applied or appended.
+  const repeat = await ctx.db
+    .query("messageEvents")
+    .withIndex("by_eventKey", (q) => q.eq("eventKey", s.eventKey))
+    .first();
+  if (repeat) {
+    await ctx.db.patch(repeat._id, { repeats: (repeat.repeats ?? 0) + 1 });
+    return;
+  }
   const { recipient: _recipient, ...eventFields } = s;
   await ctx.db.insert("messageEvents", {
     ...eventFields,
@@ -252,7 +279,17 @@ const SEVERITY_FOR_EVENT: Record<string, "info" | "warning" | "critical"> = {
 
 async function handleTemplateEvent(ctx: MutationCtx, e: TemplateEvent) {
   const now = Date.now();
+  const repeat = await ctx.db
+    .query("accountEvents")
+    .withIndex("by_eventKey", (q) => q.eq("eventKey", e.eventKey))
+    .first();
+  if (repeat) {
+    await ctx.db.patch(repeat._id, { repeats: (repeat.repeats ?? 0) + 1 });
+    return;
+  }
   const t = await findTemplate(ctx, e);
+  // Each kind of template state keeps its latest provider time; an older event is history only.
+  let stale = false;
   const label = e.name ?? e.templateId ?? "?";
   let summary = "";
   let severity: "info" | "warning" | "critical" = "info";
@@ -260,10 +297,12 @@ async function handleTemplateEvent(ctx: MutationCtx, e: TemplateEvent) {
   if (e.type === "status") {
     summary = `قالب ${label}: ${e.event}${e.reason && e.reason !== "NONE" ? ` — ${e.reason}` : ""}${e.detail ? ` (${e.detail})` : ""}`;
     severity = SEVERITY_FOR_EVENT[e.event] ?? "info";
-    if (t) {
+    stale = !!t && (t.statusEventAt ?? 0) > e.at;
+    if (t && !stale) {
       const status = mapMetaTemplateStatus(e.event, t.status);
       await ctx.db.patch(t._id, {
         status,
+        statusEventAt: e.at,
         metaStatusRaw: e.event,
         metaTemplateId: t.metaTemplateId ?? e.templateId,
         rejectedReason: e.event === "REJECTED" ? [e.reason, e.detail].filter(Boolean).join(" — ") || undefined : status === "APPROVED" ? undefined : t.rejectedReason,
@@ -274,7 +313,8 @@ async function handleTemplateEvent(ctx: MutationCtx, e: TemplateEvent) {
   } else if (e.type === "quality") {
     summary = `جودة القالب ${label}: ${e.previous ?? "?"} ← ${e.next}`;
     severity = e.next === "RED" ? "warning" : "info";
-    if (t) await ctx.db.patch(t._id, { qualityScore: e.next, qualityUpdatedAt: e.at, updatedAt: now });
+    stale = !!t && (t.qualityUpdatedAt ?? 0) > e.at;
+    if (t && !stale) await ctx.db.patch(t._id, { qualityScore: e.next, qualityUpdatedAt: e.at, updatedAt: now });
   } else if (e.type === "components") {
     summary = `تعديل مكوّنات القالب ${label}`;
     if (t) await ctx.db.patch(t._id, { metaBodyText: e.bodyText, updatedAt: now });
@@ -284,8 +324,10 @@ async function handleTemplateEvent(ctx: MutationCtx, e: TemplateEvent) {
       ? `سيتغيّر تصنيف القالب ${label} إلى ${e.correct ?? e.next} (يغيّر السعر)`
       : `تغيّر تصنيف القالب ${label}: ${e.previous ?? "?"} ← ${e.next} (يغيّر السعر)`;
     severity = "warning";
-    if (t) {
+    stale = !!t && (t.categoryEventAt ?? 0) > e.at;
+    if (t && !stale) {
       const patch: Partial<Doc<"templates">> = {
+        categoryEventAt: e.at,
         categoryChange: {
           kind: impending ? "impending" : "completed",
           previousCategory: e.previous,
@@ -310,5 +352,6 @@ async function handleTemplateEvent(ctx: MutationCtx, e: TemplateEvent) {
         : e.type === "components"
           ? "message_template_components_update"
           : "template_category_update";
-  await ctx.db.insert("accountEvents", { at: e.at, receivedAt: now, field, summary, severity, handled: true, raw: e.raw });
+  if (stale) summary += " (حدث أقدم من الحالة الحالية؛ حُفظ في السجل فقط)";
+  await ctx.db.insert("accountEvents", { eventKey: e.eventKey, at: e.at, receivedAt: now, field, summary, severity, handled: true, raw: e.raw });
 }

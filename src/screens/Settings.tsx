@@ -4,7 +4,8 @@ import { useBackend, useSession } from "../backend/context";
 import { Badge, Button, ConfirmSheet, IconButton, PageHeader, Panel, Segmented, Spinner, Switch } from "../components/ui";
 import { useRun, useToast } from "../components/toast";
 import { cx, formatAgo, formatDateTime } from "../lib/format";
-import type { AccountEvent, DryRunResult, Role } from "../lib/types";
+import type { AccountEvent, AuditEntry, DryRunResult, Role } from "../lib/types";
+import { campaignsText, messagesText } from "../lib/arabic";
 import type { Tone } from "../lib/labels";
 
 const OFF_PHRASE = "إيقاف وضع التجربة";
@@ -44,7 +45,7 @@ export function SettingsScreen() {
         <Section title="حسابك">
           <Panel className="flex flex-wrap items-center gap-3 p-4">
             <div className="min-w-0 flex-1">
-              <p className="truncate text-[15px] font-medium" dir="ltr">
+              <p className="text-right text-[15px] font-medium [overflow-wrap:anywhere]" dir="ltr">
                 {email}
               </p>
               <p className="text-[13px] text-muted">{isAdmin ? "مشرف" : "مساعد"}</p>
@@ -72,8 +73,11 @@ function TestModeSection() {
   const { isAdmin } = useSession();
   const s = b.useSettings();
   const { setTestMode } = b.useSettingsActions();
-  const { run, act, busy } = useRun();
+  const { run, busy } = useRun();
+  const toast = useToast();
   const [askOff, setAskOff] = useState(false);
+  const [askOn, setAskOn] = useState(false);
+  const lastDigits = s?.testRecipientMasked?.match(/(\d{2,4})\s*$/)?.[1];
 
   return (
     <Section title="وضع التجربة">
@@ -91,13 +95,7 @@ function TestModeSection() {
                 {s.testMode ? (
                   <>
                     لا تُرسل أي رسالة إلا إلى رقم التجربة
-                    {s.testRecipientMasked && (
-                      <>
-                        {" "}
-                        <span className="num">{s.testRecipientMasked}</span>
-                      </>
-                    )}
-                    . أي رسالة لغيره تُحجب وتظهر «محجوبة».
+                    {lastDigits && <> (المنتهي بـ {lastDigits})</>}، وأي رسالة لغيره تُحجب وتظهر «محجوبة».
                   </>
                 ) : (
                   "كل الرسائل تُرسل فعلًا إلى أرقام الضيوف."
@@ -109,7 +107,7 @@ function TestModeSection() {
                 label="وضع التجربة"
                 checked={s.testMode}
                 disabled={busy === "on"}
-                onChange={(v) => (v ? act("on", () => setTestMode(true), "فُعّل وضع التجربة") : setAskOff(true))}
+                onChange={(v) => (v ? setAskOn(true) : setAskOff(true))}
               />
             )}
           </div>
@@ -132,6 +130,28 @@ function TestModeSection() {
           </div>
         }
         onConfirm={(typed) => run("off", () => setTestMode(false, typed), "أُوقف وضع التجربة")}
+      />
+      <ConfirmSheet
+        open={askOn}
+        onClose={() => setAskOn(false)}
+        title="تفعيل وضع التجربة؟"
+        confirmLabel="تفعيل وضع التجربة"
+        text={
+          <div className="space-y-2">
+            <p>تتوقف كل الحملات الجارية فورًا، ولا يُرسل بعدها شيء إلا إلى رقم التجربة.</p>
+            <p className="rounded-xl bg-warn-soft px-3 py-2.5 text-warn">
+              الرسائل التي سُلّمت لواتساب قبل لحظة التفعيل لا يمكن إيقافها ولا استرجاعها.
+            </p>
+          </div>
+        }
+        onConfirm={async () => {
+          const r = await run("on", () => setTestMode(true));
+          const bits = [
+            r.pausedCampaigns ? `أُوقفت ${campaignsText(r.pausedCampaigns)}` : "",
+            r.cancelledMessages ? `أُلغيت ${messagesText(r.cancelledMessages)}` : "",
+          ].filter(Boolean);
+          toast.ok(`فُعّل وضع التجربة${bits.length ? `. ${bits.join("، ")}.` : "."}`);
+        }}
       />
     </Section>
   );
@@ -165,7 +185,7 @@ function PhoneStatus() {
   if (!s) return null;
   const p = s.phone;
   if (!p)
-    return <p className="border-b border-line px-4 py-3 text-[14px] text-muted">لم تُقرأ حالة الرقم من Meta بعد. تُحدَّث كل 30 دقيقة.</p>;
+    return <p className="border-b border-line px-4 py-3 text-[14px] text-muted">لم تُقرأ حالة الرقم من واتساب بعد. تُحدَّث كل 30 دقيقة.</p>;
   const name = p.nameStatus ? (NAME_STATUS[p.nameStatus] ?? { label: p.nameStatus, tone: "wait" as Tone }) : null;
   const q = p.qualityRating ? (PHONE_QUALITY[p.qualityRating] ?? { label: p.qualityRating, tone: "wait" as Tone }) : null;
   return (
@@ -192,7 +212,7 @@ function PhoneStatus() {
 function AccountEventsSection() {
   const events = useBackend().useAccountEvents(true);
   return (
-    <Section id="account" title="حساب واتساب" sub="حالة الرقم وما تبلغ به Meta: اسم العرض، الجودة، والتنبيهات.">
+    <Section id="account" title="حساب واتساب" sub="حالة الرقم وما تبلغ به واتساب: اسم العرض، الجودة، والتنبيهات.">
       <Panel>
         <PhoneStatus />
         {events === undefined ? (
@@ -200,7 +220,7 @@ function AccountEventsSection() {
             <Spinner />
           </div>
         ) : events.length === 0 ? (
-          <p className="px-4 py-5 text-[14px] text-muted">لا تنبيهات من Meta.</p>
+          <p className="px-4 py-5 text-[14px] text-muted">لا تنبيهات من واتساب.</p>
         ) : (
           <ul className="divide-y divide-line">
             {events.map((e) => {
@@ -252,7 +272,7 @@ function EmailsSection() {
             {list.map((e) => (
               <li key={e.email} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
                 <div className="min-w-0 flex-1 basis-48">
-                  <p className="truncate text-right text-[15px]" dir="ltr">
+                  <p className="text-right text-[15px] [overflow-wrap:anywhere]" dir="ltr">
                     {e.email}
                   </p>
                   <p className="text-[12px] text-muted">
@@ -563,12 +583,33 @@ const ACTION_LABEL: Record<string, string> = {
   "campaign.pause": "إيقاف حملة",
   "campaign.resume": "استئناف حملة",
   "campaign.retryFailed": "إعادة الفاشلة",
-  "template.submit": "إرسال قالب إلى Meta",
+  "template.submit": "إرسال قالب للمراجعة",
   "template.remove": "حذف قالب",
   "guest.remove": "حذف ضيف",
   "sheet.import": "استيراد من الجدول",
   "sheet.mirror": "مزامنة الجدول",
 };
+
+/** The server sends a ready Arabic sentence (`text`); this is the fallback for older rows. */
+function auditSentence(e: AuditEntry): string {
+  if (e.text) return e.text;
+  const d = (e.detail ?? "").trim();
+  const role = /\(admin\)/.test(d) ? "مشرفًا" : /\(member\)/.test(d) ? "مساعدًا" : "";
+  const clean = d.replace(/\((admin|member)\)/g, "").trim();
+  switch (e.action) {
+    case "settings.testMode":
+    case "settings.setTestMode":
+      return d === "off" || d === "false" ? "أُوقف وضع التجربة" : "فُعّل وضع التجربة";
+    case "allowedEmails.add":
+      return `أُضيف ${clean}${role ? ` ${role}` : ""}`;
+    case "allowedEmails.remove":
+      return `أُزيل ${clean}`;
+    case "allowedEmails.role":
+      return `صار ${clean}${role ? ` ${role}` : ""}`;
+  }
+  const label = ACTION_LABEL[e.action] ?? "عملية";
+  return clean && !/^(on|off|true|false)$/.test(clean) ? `${label}: ${clean}` : label;
+}
 
 function AuditSection() {
   const log = useBackend().useAuditLog(true);
@@ -587,17 +628,12 @@ function AuditSection() {
           <ul className="divide-y divide-line">
             {shown.map((e) => (
               <li key={e._id} className="px-4 py-3">
-                <div className="flex items-baseline justify-between gap-3">
-                  <p className="min-w-0 text-[15px] font-medium">{ACTION_LABEL[e.action] ?? e.action}</p>
-                  <p className="shrink-0 text-[12px] text-muted">{formatAgo(e.at)}</p>
-                </div>
-                {e.detail && (
-                  <p className="truncate text-[13px] text-ink-2" dir="auto">
-                    {e.detail}
-                  </p>
-                )}
-                <p className="truncate text-start text-[12px] text-muted" dir="ltr">
-                  {e.actorEmail}
+                <p className="text-[15px] leading-6">{auditSentence(e)}</p>
+                <p className="mt-0.5 flex flex-wrap gap-x-2 text-[12px] text-muted">
+                  <span>{formatAgo(e.at)}</span>
+                  <span dir="ltr" className="[overflow-wrap:anywhere]">
+                    {e.actorEmail}
+                  </span>
                 </p>
               </li>
             ))}

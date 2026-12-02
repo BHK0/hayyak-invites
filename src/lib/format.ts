@@ -72,3 +72,9 @@ export function renderBody(body: string, name: string): string {
 export function cx(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(" ");
 }
+
+const dateFmt = new Intl.DateTimeFormat("ar-SA-u-nu-latn-ca-gregory", { day: "numeric", month: "long" });
+/** "5 ديسمبر" */
+export function formatDate(ts: number): string {
+  return dateFmt.format(ts);
+}

@@ -19,6 +19,15 @@ export const GUARD_REASONS = {
   settingsError: "تعذّرت قراءة إعداد وضع التجربة؛ تم إيقاف الإرسال",
 } as const;
 
+/**
+ * The one way to read WHATSAPP_TEST_RECIPIENT: digits only, and it must be a Saudi mobile in
+ * stored form 9665XXXXXXXX. Anything else => null => every send is refused.
+ */
+export function normalizeTestRecipient(raw: string | null | undefined): string | null {
+  const d = digitsOnly(raw);
+  return /^9665\d{8}$/.test(d) ? d : null;
+}
+
 /** Test mode is ON unless the stored value is exactly the boolean `false`. */
 export function isTestModeOn(testMode: unknown): boolean {
   return testMode !== false;
@@ -26,9 +35,9 @@ export function isTestModeOn(testMode: unknown): boolean {
 
 export function checkRecipient(input: GuardInput): GuardResult {
   try {
-    const test = digitsOnly(input.testRecipient);
-    // A missing test recipient refuses everything, even with test mode off.
-    if (test.length < 8) return { allowed: false, reason: GUARD_REASONS.noTestRecipient };
+    const test = normalizeTestRecipient(input.testRecipient);
+    // A missing or malformed test recipient refuses everything, even with test mode off.
+    if (!test) return { allowed: false, reason: GUARD_REASONS.noTestRecipient };
     const to = digitsOnly(input.recipient);
     if (to.length < 8 || to.length > 15) return { allowed: false, reason: GUARD_REASONS.badRecipient };
     if (isTestModeOn(input.testMode)) {
