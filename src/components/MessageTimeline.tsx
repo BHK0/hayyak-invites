@@ -42,8 +42,12 @@ export function MessageTimeline({
 }) {
   const events = useBackend().useMessageEvents(open ? messageId : undefined);
   return (
-    <Sheet open={open} onClose={onClose} title={title ?? "حالة الرسالة"}>
-      {subtitle && <p className="-mt-2 mb-3 text-[14px] text-muted tabular-nums">{subtitle}</p>}
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={title ?? "حالة الرسالة"}
+      subtitle={subtitle && <span className="tabular-nums">{subtitle}</span>}
+    >
       {!messageId ? (
         <p className="py-6 text-center text-[15px] text-muted">لم تُرسل بعد، فلا يوجد سجل لها.</p>
       ) : events === undefined ? (

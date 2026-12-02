@@ -344,6 +344,8 @@ function buildCampaigns(guests: Guest[]): { campaigns: Campaign[]; recipients: R
         pausedReason: "أوقفه المنظّم",
         // one failed recipient already has a WhatsApp id, so only the others can be retried
         retryableFailed: Math.max(0, rec1.filter((r) => r.status === "failed").length - 1),
+        failedClosedNoResend: 0,
+        failedDuplicateBlocked: 1,
       },
       {
         _id: "k2",

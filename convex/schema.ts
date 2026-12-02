@@ -207,6 +207,11 @@ export default defineSchema({
     /** Body text Meta reports after a components update (message_template_components_update). */
     metaBodyText: v.optional(v.string()),
     componentsEventAt: v.optional(v.number()),
+    /** Content ordering between refresh and webhook. */
+    contentRevision: v.optional(v.number()),
+    contentRevisionAt: v.optional(v.number()), // our clock when the revision last moved
+    contentObservedAt: v.optional(v.number()), // latest observation applied (webhook provider time or refresh start)
+    refetchScheduledAt: v.optional(v.number()),
     /** Earlier bodies replaced by Meta's approved text. */
     bodyHistory: v.optional(v.array(v.object({ bodyText: v.string(), replacedAt: v.number(), source: v.string() }))),
     contentChangedAt: v.optional(v.number()),
@@ -248,6 +253,12 @@ export default defineSchema({
     attemptAt: v.optional(v.number()),
     /** Set by campaigns.resolveUncertain(resend): the admin accepted a possible duplicate for this row. */
     resendApprovedAt: v.optional(v.number()),
+    /**
+     * Resend approval: these earlier uncertain attempts are waived for exactly ONE new attempt of this row.
+     * `resendWaiverAttempt` is that attempt's id once claimed; the waiver ends when it finishes.
+     */
+    resendWaiver: v.optional(v.array(v.id("messages"))),
+    resendWaiverAttempt: v.optional(v.string()),
     /** An uncertain row the admin closed as "failed, do not resend": retryFailed never re-queues it. */
     noResend: v.optional(v.boolean()),
     queuedAt: v.number(),
@@ -303,6 +314,11 @@ export default defineSchema({
     isTest: v.optional(v.boolean()),
     /** A manual template send the user confirmed despite a possible duplicate. */
     duplicateConfirmed: v.optional(v.boolean()),
+    /** Attempt record (kept even if the template is deleted): the template's purpose and the guest when known. */
+    templatePurpose: v.optional(vTemplatePurpose),
+    guestId: v.optional(v.id("guests")),
+    /** Manual sends: who asked for it (re-authorised at dispatch). */
+    actorUserId: v.optional(v.id("users")),
     dispatchAt: v.optional(v.number()),
     createdAt: v.number(),
     statusAt: v.optional(v.number()),
@@ -310,6 +326,7 @@ export default defineSchema({
     .index("by_conversation", ["conversationId", "createdAt"])
     .index("by_status", ["status", "createdAt"])
     .index("by_phone", ["phone", "createdAt"])
+    .index("by_guest", ["guestId"])
     .index("by_waMessageId", ["waMessageId"]),
 
   // Full per-message history: local steps (queued, blocked, api_accepted, api_error) and

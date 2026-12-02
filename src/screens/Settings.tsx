@@ -97,7 +97,8 @@ function TestModeSection() {
                 <p role="status" className="mt-1.5 flex items-start gap-2 rounded-lg bg-warn-soft px-3 py-2 text-[14px] leading-6 text-warn">
                   <Spinner className="mt-1 size-4 shrink-0 text-warn" />
                   <span>
-                    جارٍ التفعيل: {messagesText(settling)} سُلّمت إلى واتساب قبل التفعيل ولا يمكن استرجاعها. يكتمل خلال دقائق.
+                    جارٍ التفعيل: {messagesText(settling)} أُذن بإرسالها قبل التفعيل، وقد تكون في الطريق ولا يمكن إيقافها. يكتمل خلال
+                    دقائق.
                   </span>
                 </p>
               )}
@@ -150,7 +151,7 @@ function TestModeSection() {
           <div className="space-y-2">
             <p>تتوقف كل الحملات الجارية فورًا، ولا يُرسل بعدها شيء إلا إلى رقم التجربة.</p>
             <p className="rounded-xl bg-warn-soft px-3 py-2.5 text-warn">
-              الرسائل التي سُلّمت لواتساب قبل لحظة التفعيل لا يمكن إيقافها ولا استرجاعها.
+              الرسائل التي أُذن بإرسالها قبل لحظة التفعيل قد تكون في الطريق، ولا يمكن إيقافها ولا استرجاعها.
             </p>
           </div>
         }
@@ -161,7 +162,7 @@ function TestModeSection() {
             r.cancelledMessages ? `أُلغيت ${messagesText(r.cancelledMessages)}` : "",
           ].filter(Boolean);
           const inFlight = r.inFlight
-            ? ` ${messagesText(r.inFlight)} سُلّمت إلى واتساب قبل التفعيل ولا يمكن استرجاعها.`
+            ? ` ${messagesText(r.inFlight)} أُذن بإرسالها قبل التفعيل وقد تكون في الطريق.`
             : "";
           toast.ok(`فُعّل وضع التجربة${bits.length ? `. ${bits.join("، ")}.` : "."}${inFlight}`);
         }}
@@ -531,8 +532,12 @@ function AssigneeSheet({ owner, onClose }: { owner: Assignee; onClose: () => voi
 
   const save = async () => {
     try {
-      if (name.trim() && name.trim() !== owner.name) await run("owner", () => a.renameAssignee(owner._id, name.trim()));
-      if ((email || null) !== (owner.email ?? null)) await run("owner", () => a.setAssigneeEmail(owner._id, email || null));
+      // one save: the name and the link change together, or not at all
+      const change: { name?: string; email?: string | null } = {};
+      if (name.trim() && name.trim() !== owner.name) change.name = name.trim();
+      if ((email || null) !== (owner.email ?? null)) change.email = email || null;
+      if (change.name !== undefined || change.email !== undefined)
+        await run("owner", () => a.updateAssignee(owner._id, change), "حُفظ");
       onClose();
     } catch {
       /* toast shown */
@@ -580,7 +585,7 @@ function AssigneeSheet({ owner, onClose }: { owner: Assignee; onClose: () => voi
                   </span>
                   <span className="min-w-0 flex-1">
                     {x.email ? <EmailText email={x.email} className="text-[15px]" /> : <span className="text-[15px]">بلا ربط</span>}
-                    {other && <span className="block text-[12px] text-warn">مربوط الآن بـ{other}، وسيُفكّ عنه</span>}
+                    {other && <span className="block text-[12px] text-warn">مرتبط حاليًا بـ{other} وسيُنقل الربط إلى هنا</span>}
                   </span>
                 </button>
               );

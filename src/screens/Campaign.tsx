@@ -15,6 +15,9 @@ import { audienceText } from "./Send";
 
 export const RESEND_PHRASE = "إعادة الإرسال";
 
+/** "رسالة واحدة" / "رسالتان" / "3 رسائل" for the not-retried line */
+const notResent = (n: number) => messagesText(n);
+
 export function campaignTitle(c: Pick<Campaign, "templateTitle" | "purpose">) {
   return c.templateTitle ?? PURPOSE_LABEL[c.purpose];
 }
@@ -58,6 +61,10 @@ export function CampaignScreen() {
   const running = c.status === "running" || c.status === "queued";
   // only definite failures without a WhatsApp id can be retried; the button names that exact number
   const retryable = c.retryableFailed ?? k.failed;
+  const notRetried = [
+    c.failedClosedNoResend ? `لا تُعاد ${notResent(c.failedClosedNoResend)}: أُغلقت دون إعادة إرسال.` : "",
+    c.failedDuplicateBlocked ? `لا تُعاد ${notResent(c.failedDuplicateBlocked)}: سبق إرسالها إلى الرقم نفسه في حملة أخرى.` : "",
+  ].filter(Boolean);
   // the server refuses to resume or retry a real campaign while test mode is on
   const lockedByTestMode = !!settings?.testMode && !c.testMode;
   const resumeLabel = `استئناف الإرسال (${k.queued} في الانتظار)`;
@@ -158,6 +165,14 @@ export function CampaignScreen() {
                   </Button>
                 )}
               </div>
+            )}
+            {isAdmin && notRetried.length > 0 && (
+              // explains why "failed" and the retry count differ
+              <ul className="mt-3 space-y-1 text-[13px] leading-5 text-muted">
+                {notRetried.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
             )}
           </Panel>
 

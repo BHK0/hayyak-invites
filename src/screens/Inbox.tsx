@@ -9,6 +9,7 @@ import { MessageTimeline } from "../components/MessageTimeline";
 import { StateIcon } from "../components/status";
 import { cx, formatStamp, formatTime, toLocalPhone, windowHoursLeft, windowOpen } from "../lib/format";
 import { hoursText } from "../lib/arabic";
+import { ConvexError } from "convex/values";
 import { errorText } from "../lib/errors";
 import { STATE_LABEL, templateTitle } from "../lib/labels";
 import { arabicError } from "../lib/metaErrors";
@@ -312,6 +313,7 @@ function ChatView({ c }: { c: Conversation }) {
   const [text, setText] = useState("");
   const [tplOpen, setTplOpen] = useState(false);
   const [inspect, setInspect] = useState<Message | null>(null);
+  const [fullName, setFullName] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -368,9 +370,22 @@ function ChatView({ c }: { c: Conversation }) {
         </button>
         <Avatar name={titleOf(c)} className="size-9 text-[14px]" />
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[16px] font-semibold">{titleOf(c)}</p>
+          <button
+            type="button"
+            onClick={() => setFullName((v) => !v)}
+            aria-expanded={fullName}
+            className={cx("block max-w-full text-start text-[16px] leading-6 font-semibold", fullName ? "[overflow-wrap:anywhere]" : "truncate")}
+            title={titleOf(c)}
+          >
+            {titleOf(c)}
+          </button>
           <p className="flex flex-wrap items-center gap-x-2 text-[12px] text-muted">
             <span className="tabular-nums">{toLocalPhone(c.phone)}</span>
+            {c.guestIsTest && (
+              <Badge tone="brass" className="text-[11px] leading-5">
+                تجربة
+              </Badge>
+            )}
             {c.guestCategory && <span>{c.guestCategory}</span>}
             {!c.guestId && <span>ليس في قائمة الضيوف</span>}
           </p>
@@ -479,16 +494,32 @@ function ChatView({ c }: { c: Conversation }) {
 }
 
 /** The server refuses a template already sent to this number unless asked to send it again. */
-const isDuplicateRefusal = (e: unknown) => /من قبل|ربما أُرسل/.test(errorText(e));
+type DuplicateReason = "sent" | "pending" | "uncertain" | "other_invitation";
+/** The server refuses a template already sent (or queued, or maybe sent) to this number; data carries the reason. */
+function duplicateReason(e: unknown): DuplicateReason | null {
+  if (e instanceof ConvexError && e.data && typeof e.data === "object" && (e.data as { code?: string }).code === "duplicate") {
+    const r = (e.data as { reason?: string }).reason;
+    return r === "pending" || r === "uncertain" || r === "other_invitation" ? r : "sent";
+  }
+  // older servers sent a plain Arabic string
+  return /من قبل|ربما أُرسل/.test(errorText(e)) ? "sent" : null;
+}
+const DUPLICATE_TEXT: Record<DuplicateReason, string> = {
+  sent: "سبق إرسال هذا القالب إلى هذا الرقم.",
+  pending: "هذا القالب في قائمة الإرسال لهذا الرقم، ولم يُرسل بعد.",
+  uncertain: "أُرسل هذا القالب سابقًا ولم تُعرف نتيجته؛ ربما وصل.",
+  other_invitation: "سبق إرسال دعوة أخرى إلى هذا الرقم.",
+};
 
 function SendTemplateSheet({ open, onClose, c }: { open: boolean; onClose: () => void; c: Conversation }) {
   const b = useBackend();
   const templates = b.useTemplates();
   const { sendTemplate } = b.useInboxActions();
   const { busy, report } = useRun();
+  const { isAdmin } = useSession();
   const toast = useToast();
   const [sending, setSending] = useState(false);
-  const [askDuplicate, setAskDuplicate] = useState(false);
+  const [duplicate, setDuplicate] = useState<DuplicateReason | null>(null);
   const approved = templates?.filter((t) => t.status === "APPROVED");
   const [sel, setSel] = useState<string | null>(null);
   const tpl = approved?.find((t) => t._id === sel);
@@ -500,10 +531,11 @@ function SendTemplateSheet({ open, onClose, c }: { open: boolean; onClose: () =>
     try {
       const r = await sendTemplate(c._id, tpl._id, confirmDuplicate);
       report(r, "أُرسل القالب");
-      setAskDuplicate(false);
+      setDuplicate(null);
       onClose();
     } catch (e) {
-      if (!confirmDuplicate && isDuplicateRefusal(e)) setAskDuplicate(true);
+      const reason = confirmDuplicate ? null : duplicateReason(e);
+      if (reason) setDuplicate(reason);
       else toast.error(e);
       if (confirmDuplicate) throw e;
     } finally {
@@ -514,7 +546,7 @@ function SendTemplateSheet({ open, onClose, c }: { open: boolean; onClose: () =>
   return (
     <>
       <Sheet
-        open={open && !askDuplicate}
+        open={open && !duplicate}
         onClose={onClose}
         title="إرسال قالب"
         footer={
@@ -556,14 +588,32 @@ function SendTemplateSheet({ open, onClose, c }: { open: boolean; onClose: () =>
           </div>
         )}
       </Sheet>
-      <ConfirmSheet
-        open={askDuplicate}
-        onClose={() => setAskDuplicate(false)}
-        title="إرسال القالب مرة أخرى؟"
-        confirmLabel="نعم، أرسله مرة أخرى"
-        text="سبق إرسال هذا القالب إلى هذا الرقم، هل تريد إرساله مرة أخرى؟"
-        onConfirm={() => doSend(true)}
-      />
+      {duplicate && (isAdmin || tpl?.purpose !== "invitation") ? (
+        <ConfirmSheet
+          open
+          onClose={() => setDuplicate(null)}
+          title="إرسال القالب مرة أخرى؟"
+          confirmLabel="نعم، أرسله مرة أخرى"
+          text={`${DUPLICATE_TEXT[duplicate]} هل تريد إرساله مرة أخرى؟`}
+          onConfirm={() => doSend(true)}
+        />
+      ) : (
+        // an invitation may only be re-sent by an admin: explain, without the option
+        <Sheet
+          open={!!duplicate}
+          onClose={() => setDuplicate(null)}
+          title="لم يُرسل القالب"
+          footer={
+            <Button variant="secondary" className="w-full" onClick={() => setDuplicate(null)}>
+              حسنًا
+            </Button>
+          }
+        >
+          <p className="text-[15px] leading-7 text-ink-2">
+            {duplicate && DUPLICATE_TEXT[duplicate]} إعادة إرسال الدعوة للمشرف فقط.
+          </p>
+        </Sheet>
+      )}
     </>
   );
 }

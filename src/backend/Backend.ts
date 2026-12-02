@@ -112,9 +112,8 @@ export interface Backend {
     addEmail(email: string, role: Role): Promise<unknown>;
     removeEmail(email: string): Promise<unknown>;
     setRole(email: string, role: Role): Promise<unknown>;
-    /** link one of the allowed emails to an owner, or unlink with null */
-    setAssigneeEmail(assigneeId: string, email: string | null): Promise<unknown>;
-    renameAssignee(assigneeId: string, name: string): Promise<unknown>;
+    /** rename and/or link in one save; an email linked to another owner is moved here */
+    updateAssignee(assigneeId: string, change: { name?: string; email?: string | null }): Promise<unknown>;
   };
 
   useSheetStatus(): SheetStatus | undefined;

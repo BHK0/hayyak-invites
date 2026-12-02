@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
+import type { Doc } from "./_generated/dataModel";
 import { components } from "./_generated/api";
 import { adminEmail, effectiveRows, MAX_ALLOWED_EMAILS, normalizeEmail, requireAdmin, requireStaff, type Access, type Role } from "./lib/access";
 import { listAssignees } from "./lib/assignees";
@@ -340,26 +341,44 @@ export const assignees = query({
   },
 });
 
+/** Link (or unlink) an owner's email. An email linked to another owner MOVES here (one owner per email). */
+async function linkAssigneeEmail(ctx: MutationCtx, me: Access, owner: Doc<"assignees">, email: string | null) {
+  if (email === null) {
+    if (owner.email) {
+      await ctx.db.patch(owner._id, { email: undefined });
+      await audit(ctx, me.email, "assignee.email", `${owner.name}: بلا بريد`);
+    }
+    return;
+  }
+  const e = checkEmail(email);
+  const admin = adminEmail();
+  const rows = await ctx.db.query("allowedEmails").collect();
+  const allowed = e === admin || effectiveRows(rows, admin).some((r) => r.email === e);
+  if (!allowed) throw userError("البريد ليس ضمن قائمة المسموح لهم الفعّالة");
+  if (owner.email === e) return;
+  for (const other of await listAssignees(ctx)) {
+    if (other._id !== owner._id && other.email === e) {
+      await ctx.db.patch(other._id, { email: undefined });
+      await audit(ctx, me.email, "assignee.email", `${other.name}: نُقل البريد ${e} إلى ${owner.name}`);
+    }
+  }
+  await ctx.db.patch(owner._id, { email: e });
+  await audit(ctx, me.email, "assignee.email", `${owner.name} ← ${e}`);
+}
+
+function checkOwnerName(name: string) {
+  const n = name.trim();
+  if (!n || n.length > 60) throw userError("اكتب اسماً صالحاً");
+  return n;
+}
+
 export const setAssigneeEmail = mutation({
   args: { assigneeId: v.id("assignees"), email: v.union(v.string(), v.null()) },
   handler: async (ctx, { assigneeId, email }) => {
     const me = await requireAdmin(ctx);
     const owner = await ctx.db.get(assigneeId);
     if (!owner) throw userError("المسؤول غير موجود");
-    if (email === null) {
-      await ctx.db.patch(assigneeId, { email: undefined });
-      await audit(ctx, me.email, "assignee.email", `${owner.name}: بلا بريد`);
-      return null;
-    }
-    const e = checkEmail(email);
-    const admin = adminEmail();
-    const rows = await ctx.db.query("allowedEmails").collect();
-    const allowed = e === admin || effectiveRows(rows, admin).some((r) => r.email === e);
-    if (!allowed) throw userError("البريد ليس ضمن قائمة المسموح لهم الفعّالة");
-    const other = (await listAssignees(ctx)).find((a) => a.email === e && a._id !== assigneeId);
-    if (other) throw userError(`هذا البريد مرتبط بالمسؤول: ${other.name}`);
-    await ctx.db.patch(assigneeId, { email: e });
-    await audit(ctx, me.email, "assignee.email", `${owner.name} ← ${e}`);
+    await linkAssigneeEmail(ctx, me, owner, email);
     return null;
   },
 });
@@ -370,10 +389,28 @@ export const renameAssignee = mutation({
     const me = await requireAdmin(ctx);
     const owner = await ctx.db.get(assigneeId);
     if (!owner) throw userError("المسؤول غير موجود");
-    const n = name.trim();
-    if (!n || n.length > 60) throw userError("اكتب اسماً صالحاً");
+    const n = checkOwnerName(name);
     await ctx.db.patch(assigneeId, { name: n });
     await audit(ctx, me.email, "assignee.rename", `${owner.name} ← ${n}`);
+    return null;
+  },
+});
+
+/** Rename and (un)link in ONE mutation, so the editor saves once. Omitted fields stay as they are. */
+export const updateAssignee = mutation({
+  args: { assigneeId: v.id("assignees"), name: v.optional(v.string()), email: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, { assigneeId, name, email }) => {
+    const me = await requireAdmin(ctx);
+    const owner = await ctx.db.get(assigneeId);
+    if (!owner) throw userError("المسؤول غير موجود");
+    if (name !== undefined) {
+      const n = checkOwnerName(name);
+      if (n !== owner.name) {
+        await ctx.db.patch(assigneeId, { name: n });
+        await audit(ctx, me.email, "assignee.rename", `${owner.name} ← ${n}`);
+      }
+    }
+    if (email !== undefined) await linkAssigneeEmail(ctx, me, (await ctx.db.get(assigneeId))!, email);
     return null;
   },
 });

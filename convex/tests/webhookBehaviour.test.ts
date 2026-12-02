@@ -117,7 +117,7 @@ describe("HTTP endpoint", () => {
 });
 
 describe("guests and inbox views", () => {
-  it("editing a guest's phone moves the conversation link in the same mutation, and sendTemplate stops greeting by that guest's name", async () => {
+  it("editing a guest's phone moves the conversation link in the same mutation, and sendTemplate greets the now non-guest number neutrally", async () => {
     const t = newT();
     await settingsRow(t, false);
     const { as: admin } = await signIn(t, ADMIN);
@@ -135,7 +135,7 @@ describe("guests and inbox views", () => {
     const calls = mockFetch([ACCEPTED("wamid.G1")]);
     await admin.action(api.inbox.sendTemplate, { conversationId: convOld, templateId: tpl });
     const params = (calls[0].body as { template: { components: { type: string; parameters: { text?: string }[] }[] } }).template.components[0].parameters;
-    expect(params[0].text).toBe("صاحب الرقم القديم");
+    expect(params[0].text).toBe("ضيفنا الكريم"); // not a guest any more: neutral greeting, never the profile name
   });
 
   it("guests.list shows invitation delivery; guests.counts excludes test guests", async () => {

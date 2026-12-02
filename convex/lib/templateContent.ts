@@ -1,9 +1,13 @@
-// Item: what the organiser sees is what Meta sends. When Meta reports an approved body that differs
+// What the organiser sees is what Meta sends. When Meta reports an approved body that differs
 // from ours (components webhook, templates.refresh, cron), we ADOPT Meta's text as `bodyText`,
 // keep the old text in `bodyHistory`, and flag the change until an admin acknowledges it.
-// Previews, stored message bodies and per-message rendering all read `bodyText`, so they always
-// show Meta's current text. (Chosen over "block until acknowledged": it can never show one text
-// and send another, and it does not stop a running campaign.)
+//
+// Ordering between refresh and webhook:
+//   contentObservedAt  the latest observation applied (webhook: Meta's provider time; refresh: the time
+//                      the refresh STARTED its Graph request). An older observation is history only.
+//   contentRevision    +1 each time the body actually changes; contentRevisionAt = our clock at that moment.
+// A refresh whose start is older than the latest revision discards its body for that template (statuses
+// still apply) and schedules one re-fetch (see templates.applyMetaStatuses).
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 
@@ -11,16 +15,22 @@ export function normalizeBody(text: string): string {
   return text.replace(/\r\n/g, "\n").trim();
 }
 
-/** Returns true when the template's body was replaced. */
+export type AdoptResult = "adopted" | "same" | "stale" | "empty";
+
 export async function adoptMetaBody(
   ctx: MutationCtx,
   t: Doc<"templates">,
   metaBody: string | undefined,
   source: "webhook" | "refresh",
-): Promise<boolean> {
-  if (!metaBody || !metaBody.trim()) return false;
+  observedAt: number,
+): Promise<AdoptResult> {
+  if (!metaBody || !metaBody.trim()) return "empty";
+  if (observedAt < (t.contentObservedAt ?? 0)) return "stale";
   const next = normalizeBody(metaBody);
-  if (next === normalizeBody(t.bodyText)) return false;
+  if (next === normalizeBody(t.bodyText)) {
+    await ctx.db.patch(t._id, { contentObservedAt: observedAt, metaBodyText: next });
+    return "same";
+  }
   const now = Date.now();
   await ctx.db.patch(t._id, {
     bodyText: next,
@@ -28,6 +38,9 @@ export async function adoptMetaBody(
     bodyHistory: [...(t.bodyHistory ?? []), { bodyText: t.bodyText, replacedAt: now, source }].slice(-20),
     contentChangedAt: now,
     contentChangeAcknowledgedAt: undefined,
+    contentRevision: (t.contentRevision ?? 0) + 1,
+    contentRevisionAt: now,
+    contentObservedAt: observedAt,
     updatedAt: now,
   });
   await ctx.db.insert("auditLog", {
@@ -36,5 +49,5 @@ export async function adoptMetaBody(
     action: "template.content",
     detail: `${t.title ?? t.name}: اعتُمد نص واتساب الحالي بدلاً من النص المحفوظ`,
   });
-  return true;
+  return "adopted";
 }

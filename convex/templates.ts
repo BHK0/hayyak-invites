@@ -119,6 +119,11 @@ export const remove = mutation({
     if (!t) throw userError("القالب غير موجود");
     const used = (await ctx.db.query("campaigns").collect()).some((c) => c.templateId === id);
     if (used) throw userError("القالب مستخدم في حملة، لا يمكن حذفه");
+    // The duplicate rule needs this template's real send history: never delete a template that was sent for real.
+    const realSends = (await ctx.db.query("messages").collect()).some(
+      (m) => m.templateId === id && m.direction === "out" && !m.isTest && m.status !== "blocked" && !(m.status === "failed" && !m.waMessageId),
+    );
+    if (realSends) throw userError("أُرسل هذا القالب من قبل؛ لا يمكن حذفه");
     await ctx.db.delete(id);
     // Only removed from the app. A template already at Meta stays there.
     await audit(ctx, me.email, "template.remove", t.name);
@@ -205,10 +210,14 @@ export const applyMetaStatuses = internalMutation({
         bodyText: v.optional(v.string()),
       }),
     ),
+    /** When the refresh STARTED its Graph request (our clock). Defaults to now (tests, old callers). */
+    startedAt: v.optional(v.number()),
   },
-  handler: async (ctx, { items }) => {
+  handler: async (ctx, { items, startedAt: started }) => {
     const now = Date.now();
+    const startedAt = started ?? now;
     let updated = 0;
+    let refetch = false;
     const templates = await ctx.db.query("templates").collect();
     for (const t of templates) {
       if (t.status === "draft" && !t.metaTemplateId) continue; // never submitted from here
@@ -232,9 +241,17 @@ export const applyMetaStatuses = internalMutation({
       }
       await ctx.db.patch(t._id, patch);
       // What Meta has approved is what we show and send.
-      await adoptMetaBody(ctx, (await ctx.db.get(t._id))!, m.bodyText, "refresh");
+      const fresh = (await ctx.db.get(t._id))!;
+      if ((fresh.contentRevisionAt ?? 0) > startedAt) {
+        // The body changed (e.g. a webhook) after this refresh started: its body may be older. Discard it
+        // for this template (statuses above still apply) and fetch again once.
+        if (m.bodyText) refetch = true;
+      } else {
+        await adoptMetaBody(ctx, fresh, m.bodyText, "refresh", startedAt);
+      }
       updated++;
     }
+    if (refetch) await ctx.scheduler.runAfter(30_000, internal.templates.refreshFromMeta, {});
     return updated;
   },
 });
@@ -243,6 +260,7 @@ export const applyMetaStatuses = internalMutation({
 export const refreshFromMeta = internalAction({
   args: {},
   handler: async (ctx): Promise<{ updated: number; atMeta: number }> => {
+    const startedAt = Date.now(); // recorded BEFORE the Graph request
     const rows = await listMetaTemplates();
     const items = rows.map((r) => ({
       id: String(r.id),
@@ -257,7 +275,7 @@ export const refreshFromMeta = internalAction({
         return body?.text ? String(body.text) : undefined;
       })(),
     }));
-    const updated: number = await ctx.runMutation(internal.templates.applyMetaStatuses, { items });
+    const updated: number = await ctx.runMutation(internal.templates.applyMetaStatuses, { items, startedAt });
     return { updated, atMeta: items.length };
   },
 });

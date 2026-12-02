@@ -325,11 +325,13 @@ async function handleTemplateEvent(ctx: MutationCtx, e: TemplateEvent) {
     if (t && !stale) await ctx.db.patch(t._id, { qualityScore: e.next, qualityUpdatedAt: e.at, updatedAt: now });
   } else if (e.type === "components") {
     summary = `تعديل مكوّنات القالب ${label}`;
-    stale = !!t && (t.componentsEventAt ?? 0) > e.at;
-    if (t && !stale) {
-      await ctx.db.patch(t._id, { componentsEventAt: e.at, updatedAt: now });
-      // Adopt Meta's approved body so previews and stored messages show what is actually sent.
-      if (await adoptMetaBody(ctx, (await ctx.db.get(t._id))!, e.bodyText, "webhook")) {
+    if (t) {
+      // Adopt Meta's approved body (ordered by provider time against every earlier observation,
+      // webhook or refresh). An older observation is kept in history only.
+      const r = await adoptMetaBody(ctx, t, e.bodyText, "webhook", e.at);
+      if (r === "stale") stale = true;
+      else await ctx.db.patch(t._id, { componentsEventAt: Math.max(t.componentsEventAt ?? 0, e.at), updatedAt: now });
+      if (r === "adopted") {
         summary += " — اعتُمد نص واتساب الجديد";
         severity = "warning";
       }

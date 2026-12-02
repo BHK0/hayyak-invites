@@ -14,7 +14,41 @@ Conventions
 - `(admin)` = admin only. Everything else = any allowed user (admin or member).
 - "query" = reactive (`useQuery`); "mutation" = `useMutation`; "action" = `useAction`.
 
-## Round 5 changes (guest owners replace inbox categories) — READ FIRST
+## Round 6 changes (safety review 3) — READ FIRST
+
+Status: **implemented and deployed to dev.**
+
+**Changed shapes**
+- `inbox.filters({})` now returns an OBJECT: `{ chips: Chip[], testMode: boolean, testModeSettling: number }` (`Chip` as before).
+  Inbox-only accounts cannot call `settings.get`, so use this for their test-mode banner.
+- `inbox.sendTemplate` duplicate refusal: the ConvexError `data` is now an object
+  `{ message: string /* Arabic */, code: "duplicate", reason: "sent" | "pending" | "uncertain" | "other_invitation" }`
+  (`errorText()` already reads `data.message`). Show a confirm dialog worded by `reason`, then call again with
+  `confirmDuplicate: true`. For an INVITATION template only an admin may confirm (members get an Arabic error).
+- `campaigns.get` adds `failedClosedNoResend` (closed as "do not resend") and `failedDuplicateBlocked` (definite failures that
+  retry would skip because the number was or may have been reached) next to `retryableFailed`.
+
+**New / changed functions**
+- NEW `settings.updateAssignee({ assigneeId, name?: string, email?: string | null })` (admin) → `null`: rename and link in one
+  save. `settings.setAssigneeEmail` now MOVES an email that is linked to another owner (unlinks it there) instead of refusing.
+- `guests.create`: a real guest without `assigneeId` gets an owner by the standing rule (never unowned).
+  `guests.update` refuses `assigneeId: null` for a real guest ("لا بد من مسؤول لكل ضيف"). `unassigned` counts stay (normally 0).
+- `templates.remove` refuses a template that was ever sent for real ("أُرسل هذا القالب من قبل؛ لا يمكن حذفه").
+- `campaigns.resolveUncertain({ as: "resend" })` on a live campaign while test mode is on throws the same error as resume/retry.
+- `sheet.importGuests({ replace: true })` now updates guests in place by phone (keeps owner, RSVP, conversation links),
+  removes guests no longer in the sheet (their queued rows are blocked), and gives new guests an owner. Result adds
+  `updated`, `removed` (numbers).
+
+**New refusal codes on messages/recipients (status `blocked`, `errorArabic` provided)**
+`sender_not_allowed` (the sender lost access or role before dispatch), `out_of_scope` (the guest is no longer the sender's),
+`window_closed` (the 24 h window closed before dispatch), `phone_changed` (the conversation's number changed).
+
+**Templates**: rows add `contentRevision: number` and `contentObservedAt?: number` (informational).
+
+**Wording**: `testModeSettling` counts sends authorised before test mode was turned on that **may still be in transit**
+(say "قد تكون في الطريق"), not "handed over".
+
+## Round 5 changes (guest owners replace inbox categories)
 
 Status: signatures final; being implemented now. This REPLACES the category scoping of round 4.
 
@@ -95,7 +129,7 @@ Status: **implemented and deployed to dev.** Dev has a made-up inbox account `in
 **Test mode**
 - `settings.setTestMode({ on: true })` returns `{ testMode, pausedCampaigns, cancelledMessages, inFlight }`.
 - `settings.get` adds `testModeSettling: number` — non-test messages already handed to WhatsApp (`dispatching`) when test mode
-  was turned on, falling to 0 within ≤10 min. While > 0 show "جارٍ التفعيل: N رسالة سُلّمت لواتساب قبل التفعيل".
+  was turned on, falling to 0 within ≤10 min. While > 0 show "جارٍ التفعيل: N رسالة أُذن بإرسالها قبل التفعيل وقد تكون في الطريق".
 
 **Templates**
 - If Meta reports a different approved body (webhook, refresh or cron), the app ADOPTS Meta's text as `bodyText` (so previews

@@ -52,6 +52,8 @@ function toCampaign(c: ServerCampaign, titles: Map<string, string | undefined>):
     templateName: c.templateName,
     templateTitle: titles.get(c.templateId),
     retryableFailed: "retryableFailed" in c ? (c.retryableFailed as number) : undefined,
+    failedClosedNoResend: "failedClosedNoResend" in c ? (c.failedClosedNoResend as number) : undefined,
+    failedDuplicateBlocked: "failedDuplicateBlocked" in c ? (c.failedDuplicateBlocked as number) : undefined,
     purpose: c.purpose,
     audience: c.audience,
     status: c.status,
@@ -199,7 +201,8 @@ const backend: Backend = {
     const remove = useMutation(api.guests.remove);
     return useMemo(
       () => ({
-        create: (g) => create({ ...g, assigneeId: (g.assigneeId ?? null) as Id<"assignees"> | null }),
+        // no owner chosen: send none, the server assigns one
+        create: (g) => create({ ...g, assigneeId: (g.assigneeId || undefined) as Id<"assignees"> | undefined }),
         // empty strings clear greetingName / notes on the server; null clears the owner
         update: (id, g) =>
           update({
@@ -300,19 +303,22 @@ const backend: Backend = {
     return useQuery(api.inbox.conversations, { search, filter: f });
   },
   useInboxFilters() {
-    const list = useQuery(api.inbox.filters, {});
-    return useMemo(
-      () =>
-        list && {
+    const res = useQuery(api.inbox.filters, {});
+    return useMemo(() => {
+      if (!res) return undefined;
+      const list = res.chips;
+      return {
+          // inbox-only accounts cannot read settings: the test-mode banner comes from here
+          testMode: res.testMode,
+          testModeSettling: res.testModeSettling,
           unread: list.find((f) => f.kind === "unread")?.count ?? 0,
           mine: list.find((f) => f.kind === "mine")?.count,
           categories: list.filter((f) => f.kind === "category" && f.category).map((f) => ({ category: f.category!, count: f.count })),
           assignees: list
             .filter((f) => f.kind === "assignee" && f.assigneeId)
             .map((f) => ({ assigneeId: f.assigneeId as string, name: f.name ?? "", count: f.count })),
-        },
-      [list],
-    );
+      };
+    }, [res]);
   },
   useMessages(conversationId) {
     return useQuery(api.inbox.messages, conversationId ? { conversationId: cid(conversationId), limit: 200 } : "skip");
@@ -376,8 +382,7 @@ const backend: Backend = {
     const addEmail = useMutation(api.settings.addEmail);
     const removeEmail = useMutation(api.settings.removeEmail);
     const setRole = useMutation(api.settings.setRole);
-    const setAssigneeEmail = useMutation(api.settings.setAssigneeEmail);
-    const renameAssignee = useMutation(api.settings.renameAssignee);
+    const updateAssignee = useMutation(api.settings.updateAssignee);
     return useMemo(
       () => ({
         // Turning test mode off is only possible here, by a signed-in admin, with the typed phrase.
@@ -386,10 +391,9 @@ const backend: Backend = {
         addEmail: (email, role) => addEmail({ email, role }),
         removeEmail: (email) => removeEmail({ email }),
         setRole: (email, role) => setRole({ email, role }),
-        setAssigneeEmail: (assigneeId, email) => setAssigneeEmail({ assigneeId: assigneeId as Id<"assignees">, email }),
-        renameAssignee: (assigneeId, name) => renameAssignee({ assigneeId: assigneeId as Id<"assignees">, name }),
+        updateAssignee: (assigneeId, change) => updateAssignee({ assigneeId: assigneeId as Id<"assignees">, ...change }),
       }),
-      [setTestMode, setAutoReply, addEmail, removeEmail, setRole, setAssigneeEmail, renameAssignee],
+      [setTestMode, setAutoReply, addEmail, removeEmail, setRole, updateAssignee],
     );
   },
 

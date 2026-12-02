@@ -4,7 +4,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { requireAdmin, requireStaff } from "./lib/access";
 import { CATEGORIES, isCategory } from "./lib/categories";
-import { listAssignees } from "./lib/assignees";
+import { listAssignees, ownerAssigner } from "./lib/assignees";
 import { userError } from "./lib/errors";
 import { normalizeSaudiMobile } from "./lib/phone";
 import { sortForSheet } from "./lib/mirror";
@@ -164,7 +164,7 @@ async function nextOrder(ctx: MutationCtx, category: string) {
 export const GUEST_CHANGED = "تغيّر رقم الضيف أو حُذف بعد المعاينة";
 
 /** Cancel this guest's queued campaign rows (their phone/greeting were reviewed before the change). */
-async function blockQueuedRows(ctx: MutationCtx, guestId: Id<"guests">) {
+export async function blockQueuedRows(ctx: MutationCtx, guestId: Id<"guests">) {
   const rows = await ctx.db
     .query("campaignRecipients")
     .withIndex("by_guest", (q) => q.eq("guestId", guestId))
@@ -213,7 +213,8 @@ export const create = mutation({
       rsvpSource: rsvp !== "none" ? "manual" : undefined,
       order: await nextOrder(ctx, c.category),
       isTest: false,
-      assigneeId: input.assigneeId ?? undefined,
+      // A real guest always has an owner: the standing rule when none is given.
+      assigneeId: input.assigneeId ?? (await (await ownerAssigner(ctx)).next(c.category)),
       source: "manual",
       createdAt: now,
       updatedAt: now,
@@ -244,6 +245,7 @@ export const update = mutation({
       patch.rsvpAt = now;
       patch.rsvpSource = "manual";
     }
+    if (input.assigneeId === null && !g.isTest) throw userError("لا بد من مسؤول لكل ضيف");
     if (input.assigneeId !== undefined && (input.assigneeId ?? undefined) !== g.assigneeId) {
       await checkAssignee(ctx, input.assigneeId);
       patch.assigneeId = input.assigneeId ?? undefined;

@@ -169,6 +169,10 @@ export interface Campaign {
   audience: Audience;
   /** Failed recipients that "retry" would really re-queue (definite failures, no WhatsApp id). */
   retryableFailed?: number;
+  /** failed rows that retry will not touch: closed as "do not resend" */
+  failedClosedNoResend?: number;
+  /** failed rows that retry will skip because the number was (or may have been) reached already */
+  failedDuplicateBlocked?: number;
   status: CampaignStatus;
   counts: RecipientCounts;
   createdBy: string;
@@ -239,6 +243,8 @@ export interface InboxFilters {
   assignees?: Array<{ assigneeId: string; name: string; count: number }>;
   /** For accounts that may not read settings: whether test mode is on. */
   testMode?: boolean;
+  /** sends authorised before test mode came on that may still be in transit */
+  testModeSettling?: number;
   categories: Array<{ category: string; count: number }>;
 }
 

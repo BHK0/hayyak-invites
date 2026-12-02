@@ -341,6 +341,8 @@ function GuestSheet({
     if (!form.name.trim() || !phone) return;
     const input: GuestInput = {
       ...form,
+      // "تلقائي" on a new guest: send nothing, the server picks the owner
+      assigneeId: form.assigneeId || (g ? form.assigneeId : undefined),
       name: form.name.trim(),
       phone,
       greetingName: form.greetingName?.trim() || undefined,
@@ -426,7 +428,14 @@ function GuestSheet({
             />
           )}
         </Field>
-        <Field label="المسؤول" hint="من يتابع هذا الضيف. صاحب البريد المربوط بالمسؤول يرى محادثته.">
+        <Field
+          label="المسؤول"
+          hint={
+            isNew
+              ? "من يتابع هذا الضيف. «تلقائي» يختار له مسؤولًا عند الحفظ."
+              : "من يتابع هذا الضيف. صاحب البريد المربوط بالمسؤول يرى محادثته."
+          }
+        >
           {(id) => (
             <select
               id={id}
@@ -434,7 +443,9 @@ function GuestSheet({
               value={form.assigneeId ?? ""}
               onChange={(e) => set("assigneeId", e.target.value || null)}
             >
-              <option value="">بلا مسؤول</option>
+              {/* every real guest has an owner: a new one may leave it to the server, an existing one cannot be unowned */}
+              {isNew && <option value="">تلقائي</option>}
+              {g?.isTest && <option value="">بلا مسؤول</option>}
               {owners?.map((o) => (
                 <option key={o.assigneeId} value={o.assigneeId}>
                   {o.name}

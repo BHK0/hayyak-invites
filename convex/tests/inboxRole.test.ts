@@ -68,7 +68,7 @@ describe("owners and the inbox role", () => {
     await admin.mutation(api.settings.setAssigneeEmail, { assigneeId: o.o1, email: null });
     expect(await inbox.query(api.me.get, {})).toMatchObject({ role: "inbox", assignee: null });
     expect(await inbox.query(api.inbox.conversations, {})).toEqual([]);
-    expect(await inbox.query(api.inbox.filters, {})).toEqual([
+    expect((await inbox.query(api.inbox.filters, {})).chips).toEqual([
       { kind: "all", count: 0 },
       { kind: "unread", count: 0 },
     ]);
@@ -80,7 +80,7 @@ describe("owners and the inbox role", () => {
     const list = await inbox.query(api.inbox.conversations, {});
     expect(list.map((c) => c._id).sort()).toEqual([ids.g1.c, ids.g3.c].sort());
     expect(list.every((c) => c.assigneeName === INITIAL_ASSIGNEES[0])).toBe(true);
-    expect(await inbox.query(api.inbox.filters, {})).toEqual([
+    expect((await inbox.query(api.inbox.filters, {})).chips).toEqual([
       { kind: "all", count: 2 },
       { kind: "unread", count: 2 },
       { kind: "category", category: CAT_A, count: 1 },
@@ -141,7 +141,6 @@ describe("owners and the inbox role", () => {
     const t = newT();
     const { admin, owners: o } = await world(t);
     await expect(admin.mutation(api.settings.setAssigneeEmail, { assigneeId: o.o3, email: "stranger@example.invalid" })).rejects.toThrow("قائمة المسموح");
-    await expect(admin.mutation(api.settings.setAssigneeEmail, { assigneeId: o.o3, email: INBOX })).rejects.toThrow(INITIAL_ASSIGNEES[0]);
     await admin.mutation(api.settings.setAssigneeEmail, { assigneeId: o.o3, email: ADMIN }); // ADMIN_EMAIL is allowed
     const list = await admin.query(api.settings.assignees, {});
     expect(list.map((a) => [a.name, a.email ?? null, a.guestCount])).toEqual([
@@ -160,7 +159,7 @@ describe("mine and assignee chips for staff", () => {
     const t = newT();
     const { admin, owners: o, ids } = await world(t);
     await admin.mutation(api.settings.setAssigneeEmail, { assigneeId: o.o2, email: ADMIN });
-    const chips = await admin.query(api.inbox.filters, {});
+    const chips = (await admin.query(api.inbox.filters, {})).chips;
     expect(chips.map((c) => [c.kind, c.category ?? c.name ?? null, c.count])).toEqual([
       ["all", null, 4],
       ["unread", null, 4],
@@ -176,7 +175,7 @@ describe("mine and assignee chips for staff", () => {
 
     await admin.mutation(api.settings.addEmail, { email: MEMBER, role: "member" });
     const { as: member } = await signIn(t, MEMBER);
-    expect((await member.query(api.inbox.filters, {})).map((c) => c.kind)).toEqual(["all", "unread", "category", "category"]);
+    expect((await member.query(api.inbox.filters, {})).chips.map((c) => c.kind)).toEqual(["all", "unread", "category", "category"]);
   });
 
   it("guests.list filters by owner and names it; counts and dashboard are per owner", async () => {

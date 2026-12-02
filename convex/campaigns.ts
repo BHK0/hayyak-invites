@@ -10,7 +10,7 @@ import { userError } from "./lib/errors";
 import { stableHash } from "./lib/hash";
 import { errorArabic } from "./lib/metaErrors";
 import { isTestModeOn, normalizeTestRecipient } from "./lib/sendGuard";
-import { sendEligibility, templateGroup } from "./lib/eligibility";
+import { sendEligibility } from "./lib/eligibility";
 import { audit, recountCampaign } from "./lib/store";
 import { renderBody } from "./lib/templates";
 import { vAudience, vRecipientStatus } from "./schema";
@@ -48,10 +48,9 @@ async function selectRecipients(ctx: QueryCtx, template: Doc<"templates">, audie
   let alreadySent = 0;
   let invitedAlready = 0;
   const cache = new Map<Id<"campaigns">, Doc<"campaigns"> | null>();
-  const group = await templateGroup(ctx, template);
   for (const g of candidates) {
     // Test-mode campaigns are exempt from the duplicate rule (they never count as sent either).
-    const el = testMode ? ({ ok: true } as const) : await sendEligibility(ctx, { phone: g.phone, template, guest: g, cache, group, stage: "plan" });
+    const el = testMode ? ({ ok: true } as const) : await sendEligibility(ctx, { phone: g.phone, template, guest: g, cache, stage: "plan" });
     if (el.ok) eligible.push(g);
     else if (el.code === "already_invited") invitedAlready++;
     else alreadySent++;
@@ -101,8 +100,15 @@ export const get = query({
     const uncertain = (await byStatus("uncertain")).length;
     const queued = (await byStatus("queued")).length;
     let retryableFailed = 0;
-    for (const r of await byStatus("failed")) if (await retryable(ctx, c, r)) retryableFailed++;
-    return { ...c, uncertain, queued, retryableFailed };
+    let failedClosedNoResend = 0;
+    let failedDuplicateBlocked = 0;
+    for (const r of await byStatus("failed")) {
+      if (r.noResend) failedClosedNoResend++;
+      else if (r.waMessageId) continue; // accepted by Meta, then failed to deliver: never retried
+      else if (await retryable(ctx, c, r)) retryableFailed++;
+      else failedDuplicateBlocked++;
+    }
+    return { ...c, uncertain, queued, retryableFailed, failedClosedNoResend, failedDuplicateBlocked };
   },
 });
 
@@ -283,13 +289,22 @@ export const resume = mutation({
 });
 
 /** May this row be sent again? Guest unchanged, and the duplicate rule (plan stage) allows it. */
-async function eligibleAgain(ctx: QueryCtx, c: Doc<"campaigns">, r: Doc<"campaignRecipients">) {
+async function eligibleAgain(ctx: QueryCtx, c: Doc<"campaigns">, r: Doc<"campaignRecipients">, waiveMessageIds?: Id<"messages">[]) {
   const guest = await ctx.db.get(r.guestId);
   if (!guest || guest.phone !== r.phone) return false;
   if (c.testMode) return true;
   const template = await ctx.db.get(c.templateId);
   if (!template) return false;
-  return (await sendEligibility(ctx, { phone: r.phone, template, guest, excludeRecipientId: r._id, stage: "plan" })).ok;
+  return (await sendEligibility(ctx, { phone: r.phone, template, guest, excludeRecipientId: r._id, waiveMessageIds, stage: "plan" })).ok;
+}
+
+/** This row's own earlier attempts that may have reached Meta (what a resend approval waives). */
+async function ownPossibleAttempts(ctx: QueryCtx, r: Doc<"campaignRecipients">): Promise<Id<"messages">[]> {
+  const msgs = await ctx.db
+    .query("messages")
+    .withIndex("by_phone", (q) => q.eq("phone", r.phone))
+    .collect();
+  return msgs.filter((m) => m.recipientId === r._id && (m.status === "uncertain" || m.status === "dispatching")).map((m) => m._id);
 }
 
 /** A definite failure that retryFailed would re-queue. */
@@ -299,7 +314,7 @@ async function retryable(ctx: QueryCtx, c: Doc<"campaigns">, r: Doc<"campaignRec
 
 /** Re-queue a recipient for a fresh attempt if allowed. Never starts sending by itself. */
 async function requeueIfEligible(ctx: MutationCtx, c: Doc<"campaigns">, r: Doc<"campaignRecipients">, extra: Partial<Doc<"campaignRecipients">> = {}) {
-  if (!(await eligibleAgain(ctx, c, r))) return false;
+  if (!(await eligibleAgain(ctx, c, r, extra.resendWaiver))) return false;
   await ctx.db.patch(r._id, {
     status: "queued",
     errorCode: undefined,
@@ -353,6 +368,12 @@ export const resolveUncertain = mutation({
     if (a.as === "resend" && a.confirmPhrase !== RESEND_PHRASE) {
       throw userError(`إعادة الإرسال قد تُوصل الرسالة مرتين. للتأكيد اكتب: ${RESEND_PHRASE}`);
     }
+    if (a.as === "resend") {
+      // Like resume/retry: a live campaign is never re-queued while test mode is on.
+      const campaignId = a.campaignId ?? (a.recipientId ? (await ctx.db.get(a.recipientId))?.campaignId : undefined);
+      const target = campaignId ? await ctx.db.get(campaignId) : null;
+      if (target) await refuseLiveInTestMode(ctx, target);
+    }
     let rows: Doc<"campaignRecipients">[];
     if (a.recipientId) {
       const r = await ctx.db.get(a.recipientId);
@@ -383,7 +404,7 @@ export const resolveUncertain = mutation({
           updatedAt: now,
         });
         resolved++;
-      } else if (await requeueIfEligible(ctx, c, r, { resendApprovedAt: now })) {
+      } else if (await requeueIfEligible(ctx, c, r, { resendApprovedAt: now, resendWaiver: await ownPossibleAttempts(ctx, r), resendWaiverAttempt: undefined })) {
         resolved++;
         await afterRequeue(ctx, (await ctx.db.get(c._id))!, 1);
       } else {

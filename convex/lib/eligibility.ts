@@ -1,50 +1,30 @@
 // THE duplicate rule. Used by campaigns.preview/start/retryFailed/resolveUncertain/get, by
 // inbox.sendTemplate, and by whatsapp/send.ts (prepare and beginDispatch).
 //
-// A phone is not sent a template again when that template (for purpose "invitation": ANY
-// invitation template) has reached it, may have reached it, or is about to:
+// It is built on ATTEMPTS (outbound message rows), not on the recipient row's current state: every
+// outbound message records its templateId, the template's purpose, the phone, the guest when known
+// and whether it was a test. Any earlier NON-TEST attempt for this phone (or, for invitations, this
+// guest) and this template (for purpose "invitation": ANY invitation) counts:
 //   sent      accepted by Meta (sent/delivered/read, or failed after Meta accepted it)
-//   maybe     uncertain, closed as "failed, do not resend", or handed to Meta right now
-//   pending   queued or claimed in another campaign, or a manual send not yet handed over
-// Sources: recipient rows of NON-TEST campaigns, and manual (non-campaign, non-test) messages.
-// For invitations, a non-test guest whose invitationSentAt is set counts as invited.
+//   maybe     dispatching (handed to Meta) or uncertain — including uncertain rows closed as
+//             "do not resend" (closing never changes the attempt) — whatever later attempts did
+//   pending   a queued message, or a queued/claimed recipient row not yet handed to Meta
+// A deleted template does not erase this: the purpose is stored on the attempt.
 //
-// Stage "plan" (preview, start, retry, resend, manual send) refuses on pending too. Stage
-// "dispatch" (prepare/beginDispatch) refuses only on maybe/sent: beginDispatch marks the message
-// `dispatching` atomically, so of two simultaneous sends to one guest exactly one gets through.
+// Resend approval (campaigns.resolveUncertain "resend") waives the row's earlier uncertain attempts
+// for exactly ONE new attempt of that row; once that attempt finishes the waiver is gone.
+//
+// Stage "plan" refuses on pending too; stage "dispatch" (prepare/beginDispatch) only on maybe/sent.
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 
 export type PriorSend = "none" | "pending" | "maybe" | "sent";
 export type Stage = "plan" | "dispatch";
+export type DuplicateReason = "sent" | "pending" | "uncertain" | "other_invitation";
 
 const HANDED_OVER = new Set(["dispatching", "uncertain", "sent", "delivered", "read"]);
 
-/** How one recipient row counts (its message status is needed for `sending`). Pure. */
-export function rowCountsAs(
-  r: Pick<Doc<"campaignRecipients">, "status" | "waMessageId" | "noResend">,
-  messageStatus?: string,
-): PriorSend {
-  switch (r.status) {
-    case "sent":
-    case "delivered":
-    case "read":
-      return "sent";
-    case "failed":
-      if (r.waMessageId) return "sent"; // accepted by Meta, then failed to deliver
-      return r.noResend ? "maybe" : "none"; // a closed uncertain row may have been sent
-    case "uncertain":
-      return "maybe";
-    case "sending":
-      return messageStatus && HANDED_OVER.has(messageStatus) ? "maybe" : "pending";
-    case "queued":
-      return "pending";
-    case "blocked":
-      return "none";
-  }
-}
-
-/** How one manual (non-campaign) outbound template message counts. Pure. */
+/** How one attempt (outbound message) counts. Pure. */
 export function messageCountsAs(m: Pick<Doc<"messages">, "status" | "waMessageId">): PriorSend {
   switch (m.status) {
     case "sent":
@@ -63,14 +43,39 @@ export function messageCountsAs(m: Pick<Doc<"messages">, "status" | "waMessageId
   }
 }
 
-const ORDER: PriorSend[] = ["none", "pending", "maybe", "sent"];
-const worse = (a: PriorSend, b: PriorSend) => (ORDER.indexOf(b) > ORDER.indexOf(a) ? b : a);
-
-/** Template ids that count together: the template itself, or every invitation template. */
-export async function templateGroup(ctx: QueryCtx, template: Doc<"templates">): Promise<Set<string>> {
-  if (template.purpose !== "invitation") return new Set([template._id]);
-  return new Set((await ctx.db.query("templates").collect()).filter((t) => t.purpose === "invitation").map((t) => t._id));
+/** A recipient row only adds "pending" (queued, or claimed but not yet handed to Meta). Pure. */
+export function rowPending(r: Pick<Doc<"campaignRecipients">, "status">, messageStatus?: string): boolean {
+  if (r.status === "queued") return true;
+  return r.status === "sending" && !(messageStatus && HANDED_OVER.has(messageStatus));
 }
+
+/** Kept for older callers/tests: how a recipient row alone would count. Pure. */
+export function rowCountsAs(
+  r: Pick<Doc<"campaignRecipients">, "status" | "waMessageId" | "noResend">,
+  messageStatus?: string,
+): PriorSend {
+  switch (r.status) {
+    case "sent":
+    case "delivered":
+    case "read":
+      return "sent";
+    case "failed":
+      if (r.waMessageId) return "sent";
+      return r.noResend ? "maybe" : "none";
+    case "uncertain":
+      return "maybe";
+    case "sending":
+      return messageStatus && HANDED_OVER.has(messageStatus) ? "maybe" : "pending";
+    case "queued":
+      return "pending";
+    case "blocked":
+      return "none";
+  }
+}
+
+const ORDER: PriorSend[] = ["none", "pending", "maybe", "sent"];
+
+export type PriorResult = { prior: PriorSend; otherInvitation: boolean };
 
 export async function priorSend(
   ctx: QueryCtx,
@@ -80,20 +85,62 @@ export async function priorSend(
     guest?: Doc<"guests"> | null;
     excludeRecipientId?: Id<"campaignRecipients">;
     excludeMessageId?: Id<"messages">;
+    /** Earlier attempts waived by an active resend approval (only for that row's own next attempt). */
+    waiveMessageIds?: Id<"messages">[];
     cache?: Map<Id<"campaigns">, Doc<"campaigns"> | null>;
-    group?: Set<string>;
   },
-): Promise<PriorSend> {
-  const group = args.group ?? (await templateGroup(ctx, args.template));
+): Promise<PriorResult> {
+  const invitation = args.template.purpose === "invitation";
   const cache = args.cache ?? new Map();
-  let result: PriorSend = "none";
+  const templates = new Map<string, Doc<"templates"> | null>();
+  const purposeOf = async (m: Doc<"messages">) => {
+    if (m.templatePurpose) return m.templatePurpose;
+    if (!m.templateId) return undefined;
+    if (!templates.has(m.templateId)) templates.set(m.templateId, await ctx.db.get(m.templateId));
+    return templates.get(m.templateId)?.purpose;
+  };
+  const campaignOf = async (id: Id<"campaigns">) => {
+    if (!cache.has(id)) cache.set(id, await ctx.db.get(id));
+    return cache.get(id) ?? null;
+  };
+  let best: PriorResult = { prior: "none", otherInvitation: false };
+  const consider = (p: PriorSend, other: boolean) => {
+    if (ORDER.indexOf(p) > ORDER.indexOf(best.prior)) best = { prior: p, otherInvitation: other };
+    else if (p !== "none" && p === best.prior && !other) best = { prior: p, otherInvitation: false };
+  };
 
-  // Recipient rows by phone (and, for invitations, by guest too).
+  // Attempts: by phone, and for invitations also by guest.
+  const msgs = await ctx.db
+    .query("messages")
+    .withIndex("by_phone", (q) => q.eq("phone", args.phone))
+    .collect();
+  if (invitation && args.guest) {
+    const byGuest = await ctx.db
+      .query("messages")
+      .withIndex("by_guest", (q) => q.eq("guestId", args.guest!._id))
+      .collect();
+    for (const m of byGuest) if (!msgs.some((x) => x._id === m._id)) msgs.push(m);
+  }
+  const waived = new Set(args.waiveMessageIds ?? []);
+  for (const m of msgs) {
+    if (m._id === args.excludeMessageId || waived.has(m._id)) continue;
+    if (m.direction !== "out" || !m.templateId || m.isTest) continue;
+    if (m.campaignId) {
+      const c = await campaignOf(m.campaignId);
+      if (c?.testMode) continue; // older rows without the isTest flag
+    }
+    const sameTemplate = m.templateId === args.template._id;
+    const matches = invitation ? (await purposeOf(m)) === "invitation" : sameTemplate;
+    if (!matches) continue;
+    consider(messageCountsAs(m), !sameTemplate);
+  }
+
+  // Pending recipient rows (queued, or claimed and not yet handed over) in non-test campaigns.
   const rows = await ctx.db
     .query("campaignRecipients")
     .withIndex("by_phone", (q) => q.eq("phone", args.phone))
     .collect();
-  if (args.template.purpose === "invitation" && args.guest) {
+  if (invitation && args.guest) {
     const byGuest = await ctx.db
       .query("campaignRecipients")
       .withIndex("by_guest", (q) => q.eq("guestId", args.guest!._id))
@@ -102,24 +149,16 @@ export async function priorSend(
   }
   for (const r of rows) {
     if (r._id === args.excludeRecipientId) continue;
-    if (!cache.has(r.campaignId)) cache.set(r.campaignId, await ctx.db.get(r.campaignId));
-    const c = cache.get(r.campaignId);
-    if (!c || c.testMode || !group.has(c.templateId)) continue;
+    const c = await campaignOf(r.campaignId);
+    if (!c || c.testMode) continue;
+    const sameTemplate = c.templateId === args.template._id;
+    if (!(invitation ? c.purpose === "invitation" : sameTemplate)) continue;
     const msgStatus = r.status === "sending" && r.messageId ? (await ctx.db.get(r.messageId))?.status : undefined;
-    result = worse(result, rowCountsAs(r, msgStatus));
+    if (rowPending(r, msgStatus)) consider("pending", !sameTemplate);
+    // Extra protection for rows whose attempts predate attempt records: the row's own state counts too.
+    else consider(rowCountsAs(r, msgStatus), !sameTemplate);
   }
-
-  // Manual template sends (inbox.sendTemplate) to this phone.
-  const msgs = await ctx.db
-    .query("messages")
-    .withIndex("by_phone", (q) => q.eq("phone", args.phone))
-    .collect();
-  for (const m of msgs) {
-    if (m._id === args.excludeMessageId || m.direction !== "out" || m.campaignId || m.isTest) continue;
-    if (!m.templateId || !group.has(m.templateId)) continue;
-    result = worse(result, messageCountsAs(m));
-  }
-  return result;
+  return best;
 }
 
 export function alreadyInvited(
@@ -129,7 +168,21 @@ export function alreadyInvited(
   return template.purpose === "invitation" && !!guest && !guest.isTest && guest.invitationSentAt !== undefined;
 }
 
-export type Eligibility = { ok: true } | { ok: false; code: "duplicate" | "already_invited"; prior: PriorSend };
+export type Eligibility =
+  | { ok: true }
+  | { ok: false; code: "duplicate" | "already_invited"; prior: PriorSend; reason: DuplicateReason };
+
+export function reasonFor(prior: PriorSend, otherInvitation: boolean): DuplicateReason {
+  if (otherInvitation) return "other_invitation";
+  return prior === "sent" ? "sent" : prior === "pending" ? "pending" : "uncertain";
+}
+
+/** The waiver a recipient row may use for its own next attempt (resend approval). */
+export function waiverFor(r: Doc<"campaignRecipients"> | null | undefined, attemptId?: string): Id<"messages">[] | undefined {
+  if (!r?.resendWaiver?.length) return undefined;
+  if (r.resendWaiverAttempt && r.resendWaiverAttempt !== attemptId) return undefined;
+  return r.resendWaiver;
+}
 
 export async function sendEligibility(
   ctx: QueryCtx,
@@ -140,12 +193,12 @@ export async function sendEligibility(
     stage?: Stage;
     excludeRecipientId?: Id<"campaignRecipients">;
     excludeMessageId?: Id<"messages">;
+    waiveMessageIds?: Id<"messages">[];
     cache?: Map<Id<"campaigns">, Doc<"campaigns"> | null>;
-    group?: Set<string>;
   },
 ): Promise<Eligibility> {
-  if (alreadyInvited(args.template, args.guest)) return { ok: false, code: "already_invited", prior: "sent" };
-  const prior = await priorSend(ctx, args);
+  if (alreadyInvited(args.template, args.guest)) return { ok: false, code: "already_invited", prior: "sent", reason: "other_invitation" };
+  const { prior, otherInvitation } = await priorSend(ctx, args);
   const blocking = (args.stage ?? "plan") === "dispatch" ? prior === "maybe" || prior === "sent" : prior !== "none";
-  return blocking ? { ok: false, code: "duplicate", prior } : { ok: true };
+  return blocking ? { ok: false, code: "duplicate", prior, reason: reasonFor(prior, otherInvitation) } : { ok: true };
 }

@@ -24,7 +24,9 @@ import { digitsOnly, maskPhone } from "../lib/phone";
 import { buildTemplateSendPayload, buildTextSendPayload, renderBody, RATE_LIMIT_CODES } from "../lib/templates";
 import { ensureConversation, markMirrorDirty, preview, recountCampaign, windowOpen } from "../lib/store";
 import { nextStatus, normalizeWebhookStatus } from "../lib/status";
-import { sendEligibility } from "../lib/eligibility";
+import { sendEligibility, waiverFor } from "../lib/eligibility";
+import { conversationInScope, grantForEmail } from "../lib/access";
+import { assigneeForEmail } from "../lib/assignees";
 import { errorArabic } from "../lib/metaErrors";
 import { classifySendResponse } from "../lib/sendOutcome";
 
@@ -47,7 +49,15 @@ const vSendArgs = {
   isTestSend: v.optional(v.boolean()),
   /** A manual template send the user confirmed despite a possible duplicate. */
   duplicateConfirmed: v.optional(v.boolean()),
+  /** Manual sends: who asked for it and from which conversation (re-authorised at dispatch). */
+  actorUserId: v.optional(v.id("users")),
+  conversationId: v.optional(v.id("conversations")),
 };
+
+export const NOT_ALLOWED_NOW = "لم يعد للمرسل صلاحية هذا الإرسال؛ لم تُرسل الرسالة";
+export const OUT_OF_SCOPE = "لم يعد هذا الضيف من ضيوفك؛ لم تُرسل الرسالة";
+export const PHONE_CHANGED = "تغيّر رقم هذه المحادثة؛ لم تُرسل الرسالة";
+export const WINDOW_CLOSED_NOW = "أُغلقت نافذة الـ24 ساعة قبل الإرسال؛ أرسل قالباً معتمداً";
 
 export const GUEST_CHANGED = "تغيّر رقم الضيف أو حُذف بعد المعاينة";
 
@@ -147,7 +157,11 @@ export const prepare = internalMutation({
       }
     }
 
-    const conversation = await ensureConversation(ctx, convPhone, { at: now, preview: preview(body) });
+    let conversation = args.conversationId ? await ctx.db.get(args.conversationId) : null;
+    if (args.conversationId && (!conversation || conversation.phone !== convPhone)) {
+      return { ok: false as const, result: { status: "blocked" as const, errorCode: "phone_changed", errorMessage: PHONE_CHANGED } };
+    }
+    conversation ??= await ensureConversation(ctx, convPhone, { at: now, preview: preview(body) });
     if (!problem && args.content.type === "text" && !windowOpen(conversation.lastInboundAt, now)) {
       problem = { code: "window_closed", message: "نافذة الـ24 ساعة مغلقة؛ أرسل قالباً معتمداً بدلاً من النص", status: "failed" };
     }
@@ -157,7 +171,14 @@ export const prepare = internalMutation({
     // Duplicate rule for live sends (campaign rows and manual template sends).
     if (!problem && guard.allowed && templateDoc && !isTest && !args.duplicateConfirmed) {
       const guest = recipient ? guestNow : await ctx.db.query("guests").withIndex("by_phone", (q) => q.eq("phone", convPhone)).unique();
-      const el = await sendEligibility(ctx, { phone: convPhone, template: templateDoc, guest, stage: "dispatch", excludeRecipientId: recipient?._id });
+      const el = await sendEligibility(ctx, {
+        phone: convPhone,
+        template: templateDoc,
+        guest,
+        stage: "dispatch",
+        excludeRecipientId: recipient?._id,
+        waiveMessageIds: waiverFor(recipient, args.attemptId),
+      });
       if (!el.ok) problem = { code: el.code, message: errorArabic(el.code)!, status: "blocked" };
     }
 
@@ -179,6 +200,9 @@ export const prepare = internalMutation({
       attemptId: args.attemptId,
       isTest,
       duplicateConfirmed: args.duplicateConfirmed || undefined,
+      templatePurpose: templateDoc?.purpose,
+      guestId: recipient ? recipient.guestId : ((await ctx.db.query("guests").withIndex("by_phone", (q) => q.eq("phone", convPhone)).unique())?._id ?? undefined),
+      actorUserId: args.actorUserId,
       templateId: templateDoc?._id,
       sentByEmail: args.sentByEmail,
       createdAt: now,
@@ -189,7 +213,9 @@ export const prepare = internalMutation({
 
     if (recipient) {
       if (status === "queued") {
-        await ctx.db.patch(recipient._id, { messageId, updatedAt: now });
+        // A resend approval covers exactly this one attempt.
+        const claimWaiver = recipient.resendWaiver?.length && !recipient.resendWaiverAttempt ? { resendWaiverAttempt: args.attemptId } : {};
+        await ctx.db.patch(recipient._id, { messageId, updatedAt: now, ...claimWaiver });
       } else {
         await ctx.db.patch(recipient._id, {
           status: status === "blocked" ? "blocked" : "failed",
@@ -247,6 +273,26 @@ export const beginDispatch = internalMutation({
     const guard = guardFor(await readTestMode(ctx), msg.phone);
     if (!guard.allowed) return await refuse("blocked", guard.reason, "blocked");
 
+    // Manual sends: re-authorise the sender and the conversation from the database, now.
+    const conv = await ctx.db.get(msg.conversationId);
+    if (!conv || conv.phone !== msg.phone) return await refuse("phone_changed", PHONE_CHANGED, "blocked");
+    if (msg.actorUserId) {
+      const user = await ctx.db.get(msg.actorUserId);
+      const grant = user ? await grantForEmail(ctx.db, user.email) : null;
+      if (!user || !grant) return await refuse("sender_not_allowed", NOT_ALLOWED_NOW, "blocked");
+      if (msg.kind === "template" && grant.role === "inbox") return await refuse("sender_not_allowed", NOT_ALLOWED_NOW, "blocked");
+      if (msg.duplicateConfirmed && msg.templatePurpose === "invitation" && grant.role !== "admin") {
+        return await refuse("sender_not_allowed", NOT_ALLOWED_NOW, "blocked");
+      }
+      if (grant.role === "inbox") {
+        const owner = await assigneeForEmail(ctx, user.email);
+        const inScope = owner ? await conversationInScope(ctx, conv, { assigneeId: owner._id }) : null;
+        if (!inScope) return await refuse("out_of_scope", OUT_OF_SCOPE, "blocked");
+      }
+    }
+    // Free text only inside the 24-hour window, at this moment (manual replies and auto-replies).
+    if (msg.kind === "text" && !windowOpen(conv.lastInboundAt, now)) return await refuse("window_closed", WINDOW_CLOSED_NOW, "blocked");
+
     let guest: Doc<"guests"> | null = null;
     if (msg.recipientId) {
       if (!claimHolds(recipient, msg.attemptId, messageId)) return await refuse("attempt_mismatch", errorArabic("attempt_mismatch")!, "untouched");
@@ -269,11 +315,20 @@ export const beginDispatch = internalMutation({
         stage: "dispatch",
         excludeRecipientId: recipient?._id,
         excludeMessageId: messageId,
+        waiveMessageIds: waiverFor(recipient, msg.attemptId),
       });
       if (!el.ok) return await refuse(el.code, errorArabic(el.code)!, "blocked");
     }
 
-    await ctx.db.patch(messageId, { status: "dispatching", dispatchAt: now, statusAt: now });
+    // Stamp the attempt record at dispatch (kept even if the template is deleted later).
+    const tpl = msg.templateId ? await ctx.db.get(msg.templateId) : null;
+    await ctx.db.patch(messageId, {
+      status: "dispatching",
+      dispatchAt: now,
+      statusAt: now,
+      templatePurpose: tpl?.purpose ?? msg.templatePurpose,
+      guestId: guest?._id ?? msg.guestId,
+    });
     await addEvent(ctx, messageId, "dispatching", "local");
     return { ok: true };
   },
@@ -315,6 +370,10 @@ export const record = internalMutation({
 
     // The recipient row follows only if it is still this attempt's claim.
     const r = msg.recipientId ? await ctx.db.get(msg.recipientId) : null;
+    // A resend approval covered exactly this attempt: it is used up now, whatever the outcome.
+    if (r && r.resendWaiverAttempt && r.resendWaiverAttempt === msg.attemptId) {
+      await ctx.db.patch(r._id, { resendWaiver: undefined, resendWaiverAttempt: undefined });
+    }
     if (r && claimHolds(r, msg.attemptId, msg._id)) {
       if (a.outcome === "accepted") {
         await ctx.db.patch(r._id, { status: "sent", waMessageId: a.waMessageId, sentAt: now, errorCode: undefined, errorMessage: undefined, updatedAt: now });

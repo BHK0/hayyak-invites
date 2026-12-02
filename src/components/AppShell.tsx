@@ -1,5 +1,5 @@
 import { NavLink, Outlet, useLocation } from "react-router-dom";
-import { FileText, FlaskConical, Home, LogOut, MessagesSquare, Send, Settings, UserX, Users } from "lucide-react";
+import { FileText, FlaskConical, Home, Loader2, LogOut, MessagesSquare, Send, Settings, UserX, Users } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import { cx } from "../lib/format";
 import { EmptyState, ErrorBoundary } from "./ui";
@@ -15,11 +15,14 @@ const NAV = [
 
 export function TestModeBanner() {
   const settings = useBackend().useSettings();
-  return <TestModeStrip on={!!settings?.testMode} />;
+  return <TestModeStrip on={!!settings?.testMode} settling={settings?.testModeSettling ?? 0} />;
 }
 
-/** The strip itself; the inbox-only shell feeds it from the inbox data (it may not read settings). */
-export function TestModeStrip({ on }: { on: boolean }) {
+/**
+ * The strip itself; the inbox-only shell feeds it from the inbox data (it may not read settings).
+ * While earlier live sends may still be in transit it does not claim that nothing is sent.
+ */
+export function TestModeStrip({ on, settling = 0 }: { on: boolean; settling?: number }) {
   if (!on) return null;
   return (
     <div
@@ -27,8 +30,14 @@ export function TestModeStrip({ on }: { on: boolean }) {
       className="sticky top-0 z-30 border-b-2 border-brass/60 bg-brass-soft text-[#5e430f]"
     >
       <div className="mx-auto flex max-w-5xl items-center gap-2.5 px-4 py-2.5 text-[14px] leading-6 font-medium lg:px-8">
-        <FlaskConical className="size-[18px] shrink-0 text-brass" aria-hidden />
-        <p className="min-w-0">وضع التجربة مفعّل: لا تُرسل الرسائل إلا إلى رقم التجربة</p>
+        {settling > 0 ? (
+          <Loader2 className="size-[18px] shrink-0 animate-spin text-brass" aria-hidden />
+        ) : (
+          <FlaskConical className="size-[18px] shrink-0 text-brass" aria-hidden />
+        )}
+        <p className="min-w-0">
+          {settling > 0 ? "جارٍ تفعيل وضع التجربة…" : "وضع التجربة مفعّل: لا تُرسل الرسائل إلا إلى رقم التجربة"}
+        </p>
       </div>
     </div>
   );
@@ -172,7 +181,7 @@ export function InboxShell() {
   const inChat = /^\/inbox\/[^/]+/.test(loc.pathname);
   return (
     <div className="flex h-dvh flex-col">
-      <TestModeStrip on={!!filters?.testMode} />
+      <TestModeStrip on={!!filters?.testMode} settling={filters?.testModeSettling ?? 0} />
       <header className={cx("border-b border-line bg-surface", inChat && "hidden lg:block")}>
         <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-2.5 lg:px-8">
           <Wordmark className="text-[30px]" />

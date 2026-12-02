@@ -183,10 +183,15 @@ export function createMockBackend(params: URLSearchParams): Backend {
       create: async (input) => {
         await wait();
         if (db.guests.some((g) => g.phone === input.phone)) fail("هذا الرقم مسجّل لضيف آخر.");
+        // no owner chosen: the owner with the fewest guests takes it (never unowned)
+        const auto = [...db.assignees].sort(
+          (x, y) => db.guests.filter((g) => g.assigneeId === x._id).length - db.guests.filter((g) => g.assigneeId === y._id).length,
+        )[0]._id;
+        const owner = input.assigneeId || auto;
         db.guests.push({
           ...input,
-          assigneeId: input.assigneeId ?? undefined,
-          assigneeName: ownerName(input.assigneeId),
+          assigneeId: owner,
+          assigneeName: ownerName(owner),
           _id: `g${Date.now()}`,
           isTest: false,
           rsvpSource: input.rsvp !== "none" ? "manual" : undefined,
@@ -196,6 +201,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
       update: async (id, input) => {
         await wait();
         if (db.guests.some((g) => g.phone === input.phone && g._id !== id)) fail("هذا الرقم مسجّل لضيف آخر.");
+        if (!guestOf(id).isTest && input.assigneeId === null) fail("لا بد من مسؤول لكل ضيف");
         Object.assign(guestOf(id), { ...input, assigneeId: input.assigneeId ?? undefined, assigneeName: ownerName(input.assigneeId) });
         bump();
       },
@@ -421,6 +427,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
                 .filter((a) => a.count > 0)
             : undefined,
           testMode: db.settings.testMode,
+          testModeSettling: db.settings.testMode ? (db.settings.testModeSettling ?? 0) : 0,
           categories: CATEGORIES.map((category) => ({ category, count: mine.filter((c) => c.guestCategory === category).length })).filter(
             (x) => x.count > 0,
           ),
@@ -462,8 +469,16 @@ export function createMockBackend(params: URLSearchParams): Backend {
       sendTemplate: async (id, templateId, confirmDuplicate) => {
         await wait(400);
         if (me.status === "signedIn" && me.role === "inbox") fail("هذه الصفحة غير متاحة لحسابك");
-        if (sentTemplates.has(`${id}:${templateId}`) && !confirmDuplicate)
-          fail("أُرسل هذا القالب لهذا الرقم من قبل أو ربما أُرسل. أكّد إن أردت الإرسال مرة أخرى.");
+        if (sentTemplates.has(`${id}:${templateId}`)) {
+          const tp = db.templates.find((x) => x._id === templateId)!;
+          if (!confirmDuplicate)
+            throw new ConvexError({
+              message: "أُرسل هذا القالب لهذا الرقم من قبل أو ربما أُرسل.",
+              code: "duplicate",
+              reason: templateId === "t1" ? "sent" : "uncertain",
+            });
+          if (tp.purpose === "invitation") requireAdmin();
+        }
         sentTemplates.add(`${id}:${templateId}`);
         const c = db.conversations.find((x) => x._id === id)!;
         const t = db.templates.find((x) => x._id === templateId)!;
@@ -551,22 +566,19 @@ export function createMockBackend(params: URLSearchParams): Backend {
         if (a && !a.permanent) a.role = r;
         bump();
       },
-      setAssigneeEmail: async (assigneeId, email) => {
-        await wait();
-        requireAdmin();
-        // an email links to one owner at most
-        db.assignees.forEach((a) => {
-          if (email && a.email === email) a.email = undefined;
-        });
-        db.assignees.find((a) => a._id === assigneeId)!.email = email ?? undefined;
-        bump();
-      },
-      renameAssignee: async (assigneeId, name) => {
+      updateAssignee: async (assigneeId, change) => {
         await wait();
         requireAdmin();
         const a = db.assignees.find((x) => x._id === assigneeId)!;
-        a.name = name;
-        db.guests.forEach((g) => g.assigneeId === assigneeId && (g.assigneeName = name));
+        if (change.name !== undefined) {
+          a.name = change.name;
+          db.guests.forEach((g) => g.assigneeId === assigneeId && (g.assigneeName = change.name));
+        }
+        if (change.email !== undefined) {
+          // an email links to one owner at most: linking it here moves it from the other owner
+          db.assignees.forEach((x) => change.email && x.email === change.email && (x.email = undefined));
+          a.email = change.email ?? undefined;
+        }
         bump();
       },
     }),

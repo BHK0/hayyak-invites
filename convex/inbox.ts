@@ -17,6 +17,9 @@ import { errorArabic } from "./lib/metaErrors";
 import { namesFor } from "./lib/people";
 import { sendEligibility } from "./lib/eligibility";
 import type { SendResult } from "./whatsapp/send";
+import { ConvexError } from "convex/values";
+import { isTestModeOn } from "./lib/sendGuard";
+import { inFlightLive } from "./settings";
 
 const vScope = v.union(v.literal("all"), v.literal("none"), v.object({ assigneeId: v.id("assignees") }));
 const vFilter = v.union(
@@ -29,6 +32,8 @@ const vFilter = v.union(
 
 export const NOT_FOUND = "المحادثة غير موجودة";
 export const DUPLICATE_TEMPLATE = "أُرسل هذا القالب لهذا الرقم من قبل أو ربما أُرسل. أكّد إن أردت الإرسال مرة أخرى.";
+export const INVITATION_CONFIRM_ADMIN_ONLY = "تأكيد إعادة إرسال دعوة متاح للمشرف فقط";
+export const NEUTRAL_GREETING = "ضيفنا الكريم";
 
 type Row = {
   _id: Id<"conversations">;
@@ -136,7 +141,10 @@ export const filters = query({
         chips.push({ kind: "assignee", assigneeId: a._id, name: a.name, count: rows.filter((c) => c.assigneeId === a._id).length });
       }
     }
-    return chips;
+    // Inbox-only accounts cannot call settings.get: the test-mode banner data comes with the chips.
+    const settings = await ctx.db.query("settings").first();
+    const testMode = isTestModeOn(settings?.testMode);
+    return { chips, testMode, testModeSettling: testMode ? await inFlightLive(ctx) : 0 };
   },
 });
 
@@ -254,7 +262,8 @@ export const conversationForSend = internalQuery({
     return {
       phone: c.phone,
       windowOpen: windowOpen(c.lastInboundAt, Date.now()),
-      greetingName: guest ? guest.greetingName?.trim() || guest.name : c.profileName?.trim() || undefined,
+      // A number that is not a guest is greeted neutrally, never by its WhatsApp profile name.
+      greetingName: guest ? guest.greetingName?.trim() || guest.name : undefined,
     };
   },
 });
@@ -272,7 +281,7 @@ export const templateSendCheck = internalQuery({
       .withIndex("by_phone", (q) => q.eq("phone", phone))
       .unique();
     const el = await sendEligibility(ctx, { phone, template, guest, stage: "plan" });
-    return el.ok ? { ok: true as const } : { ok: false as const, code: el.code };
+    return el.ok ? { ok: true as const } : { ok: false as const, code: el.code, reason: el.reason };
   },
 });
 
@@ -290,6 +299,8 @@ export const sendText = action({
       to: c.phone,
       content: { type: "text", text: body },
       sentByEmail: me.email,
+      actorUserId: me.userId,
+      conversationId,
     });
   },
 });
@@ -304,12 +315,17 @@ export const sendTemplate = action({
     if (!t) throw userError("القالب غير موجود");
     if (t.status !== "APPROVED") throw userError("لا يمكن الإرسال إلا بقالب معتمد من واتساب");
     const check = await ctx.runQuery(internal.inbox.templateSendCheck, { phone: c.phone, templateId });
-    if (!check.ok && !confirmDuplicate) throw userError(DUPLICATE_TEMPLATE);
+    if (!check.ok && !confirmDuplicate) {
+      throw new ConvexError({ message: DUPLICATE_TEMPLATE, code: "duplicate", reason: "reason" in check ? (check.reason ?? "sent") : "sent" });
+    }
+    if (!check.ok && t.purpose === "invitation" && me.role !== "admin") throw userError(INVITATION_CONFIRM_ADMIN_ONLY);
     return await ctx.runAction(internal.whatsapp.send.send, {
       to: c.phone,
-      content: { type: "template", templateId, greetingName: c.greetingName?.trim() || "ضيفنا الكريم" },
+      content: { type: "template", templateId, greetingName: c.greetingName?.trim() || NEUTRAL_GREETING },
       sentByEmail: me.email,
       duplicateConfirmed: !check.ok && confirmDuplicate ? true : undefined,
+      actorUserId: me.userId,
+      conversationId,
     });
   },
 });

@@ -9,6 +9,9 @@ import { userError } from "./lib/errors";
 import { a1, appendRows, clearRanges, readValues, sheetsConfigured, tabProperties, writeValuesRaw } from "./lib/google";
 import { blocks, buildMirrorRows, categoriesAreBlocks, diffCells, FIRST_DATA_ROW, lastUsedRow, SHEET_TAB, type MirrorRow } from "./lib/mirror";
 import { parseImportRows } from "./lib/sheetImport";
+import { ownerAssigner } from "./lib/assignees";
+import { blockQueuedRows } from "./guests";
+import type { Doc } from "./_generated/dataModel";
 import { audit, defaultSettings, ensureSettings, markMirrorDirty, readSettings } from "./lib/store";
 
 function sheetId(): string {
@@ -257,18 +260,64 @@ export const applyImport = internalMutation({
     if (existing.length > 0 && !replace) {
       throw userError(`يوجد ${existing.length} ضيفاً في التطبيق؛ اختر الاستبدال للاستيراد من جديد`);
     }
-    for (const g of existing) await ctx.db.delete(g._id);
     const testPhones = new Set(
       (await ctx.db.query("guests").withIndex("by_isTest", (q) => q.eq("isTest", true)).collect()).map((g) => g.phone),
     );
     const now = Date.now();
+    const byPhone = new Map(existing.map((g) => [g.phone, g]));
+    const sheetPhones = new Set(guests.map((g) => g.phone));
     let created = 0;
+    let updated = 0;
+    let removed = 0;
     const skippedRows: number[] = [];
+
+    // 1. Same phone => the same guest: update in place (keeps _id, owner, conversation links, send history).
+    const toCreate: typeof guests = [];
     for (const g of guests) {
       if (testPhones.has(g.phone)) {
         skippedRows.push(g.row);
         continue;
       }
+      const old = byPhone.get(g.phone);
+      if (!old) {
+        toCreate.push(g);
+        continue;
+      }
+      const patch: Partial<Doc<"guests">> = {
+        name: g.name,
+        category: g.category,
+        greetingName: g.greetingName,
+        notes: g.notes,
+        order: g.order,
+        updatedAt: now,
+      };
+      // RSVP rules as for a fresh import, but only when the sheet says something different.
+      if (g.rsvp !== old.rsvp) {
+        patch.rsvp = g.rsvp;
+        patch.rsvpAt = g.rsvp !== "none" ? now : undefined;
+        patch.rsvpSource = g.rsvp !== "none" ? "import" : undefined;
+      }
+      if (g.invitationSent && old.invitationSentAt === undefined) patch.invitationSentAt = now; // never cleared by an import
+      await ctx.db.patch(old._id, patch);
+      updated++;
+    }
+
+    // 2. Guests no longer in the sheet (a changed number counts as removed + new): queued sends blocked, link removed.
+    for (const old of existing) {
+      if (sheetPhones.has(old.phone)) continue;
+      await blockQueuedRows(ctx, old._id);
+      const conv = await ctx.db
+        .query("conversations")
+        .withIndex("by_phone", (q) => q.eq("phone", old.phone))
+        .unique();
+      if (conv?.guestId === old._id) await ctx.db.patch(conv._id, { guestId: undefined });
+      await ctx.db.delete(old._id);
+      removed++;
+    }
+
+    // 3. New guests, in sheet order, each with an owner by the standing rule.
+    const assign = await ownerAssigner(ctx);
+    for (const g of toCreate) {
       const id = await ctx.db.insert("guests", {
         name: g.name,
         phone: g.phone,
@@ -281,6 +330,7 @@ export const applyImport = internalMutation({
         invitationSentAt: g.invitationSent ? now : undefined,
         order: g.order,
         isTest: false,
+        assigneeId: await assign.next(g.category),
         source: "import",
         createdAt: now,
         updatedAt: now,
@@ -292,15 +342,17 @@ export const applyImport = internalMutation({
       if (conv) await ctx.db.patch(conv._id, { guestId: id });
       created++;
     }
-    const s = await ensureSettings(ctx);
-    await ctx.db.patch(s._id, { importedAt: now });
-    await audit(ctx, actorEmail, "sheet.import", `${created} ضيف${replace ? " (استبدال)" : ""}، تخطّي ${skippedRows.length}`);
-    return { created, replaced: existing.length, skippedRows };
+    const st = await ensureSettings(ctx);
+    await ctx.db.patch(st._id, { importedAt: now });
+    await audit(ctx, actorEmail, "sheet.import", `${created} جديد، ${updated} محدّث، ${removed} محذوف، تخطّي ${skippedRows.length}`);
+    return { created, updated, removed, replaced: updated + removed, skippedRows };
   },
 });
 
 type ImportResult = {
   created: number;
+  updated: number;
+  removed: number;
   replaced: number;
   skippedRows: number[];
   skipped: { row: number; reason: string }[];
@@ -311,7 +363,7 @@ async function importCore(ctx: ActionCtx, replace: boolean, actorEmail: string):
   const parsed = parseImportRows(rows);
   const r = await ctx.runMutation(internal.sheet.applyImport, { replace, actorEmail, guests: parsed.guests });
   const skipped = [...parsed.skipped, ...r.skippedRows.map((row: number) => ({ row, reason: "testNumber" }))].sort((a, b) => a.row - b.row);
-  return { created: r.created, replaced: r.replaced, skippedRows: skipped.map((s) => s.row), skipped };
+  return { created: r.created, updated: r.updated, removed: r.removed, replaced: r.replaced, skippedRows: skipped.map((s) => s.row), skipped };
 }
 
 export const importGuests = action({
