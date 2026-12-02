@@ -289,6 +289,14 @@ export default defineSchema({
     .index("by_waMessageId", ["waMessageId"])
     .index("by_matched", ["matched", "receivedAt"]),
 
+  // Signed webhook bodies whose processing threw: kept so nothing Meta sent is lost.
+  webhookFailures: defineTable({
+    at: v.number(),
+    error: v.string(),
+    body: v.string(), // raw body (truncated to 900 KB)
+    reprocessedAt: v.optional(v.number()),
+  }).index("by_at", ["at"]),
+
   // Account-level webhooks (display name, quality/limits, account updates, alerts,
   // capabilities), template webhooks (as history) and any unhandled field.
   accountEvents: defineTable({

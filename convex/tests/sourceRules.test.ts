@@ -105,3 +105,38 @@ describe("every public function checks access", () => {
     expect(missing).toEqual([]);
   });
 });
+
+describe("dev-only helpers are inert on production", () => {
+  const src = (rel: string) => files.find((f) => f.rel === rel)!.text;
+
+  it("devWebhook.simulate checks the seed marker and the import flag before applying anything", () => {
+    const t = src("devWebhook.ts");
+    const handler = t.slice(t.indexOf("handler: async"));
+    const marker = handler.indexOf("if (!settings?.devSeededAt) throw");
+    const imported = handler.indexOf("if (settings.importedAt) throw");
+    const firstApply = handler.indexOf("applyWebhook(");
+    expect(marker).toBeGreaterThan(-1);
+    expect(imported).toBeGreaterThan(marker);
+    expect(firstApply).toBeGreaterThan(imported);
+  });
+
+  it("applyWebhook (no signature check) is only called by the signed ingest path, failure replay and the dev simulator", () => {
+    const callers = files.filter((f) => /\bapplyWebhook\(/.test(f.text)).map((f) => f.rel).sort();
+    expect(callers).toEqual(["devWebhook.ts", "whatsapp/webhook.ts"]);
+  });
+
+  it("seed.clearDev and seed.run refuse without their guards", () => {
+    const t = src("seed.ts");
+    expect(t).toContain('if (!s.devSeededAt) throw new Error("clearDev refused');
+    expect(t).toContain('if (imported || settings.importedAt) throw new Error("seed refused');
+  });
+
+  it("bootstrap never patches settings", () => {
+    const t = src("bootstrap.ts");
+    const code = t.replace(/\/\/[^\n]*/g, ""); // ignore comments
+    expect(code).not.toMatch(/db\.patch\([^)]*[sS]ettings/);
+    expect(code).not.toMatch(/db\.replace\(/);
+    expect(code).not.toMatch(/testMode\s*:/);
+    expect(code).toContain('if (!existingSettings) {');
+  });
+});

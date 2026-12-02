@@ -58,3 +58,24 @@ export const onSignInGoogle = internalMutation({
     return null;
   },
 });
+
+/**
+ * CLI support (see API.md, "Running public functions from the CLI"): make sure a users row exists
+ * for an email that is ON the allowlist right now, and return its id. Grants nothing by itself:
+ * every public function still runs requireUser/requireAdmin against the allowlist.
+ *   npx convex run users:ensureForCli '{"email":"..."}'
+ */
+export const ensureForCli = internalMutation({
+  args: { email: v.string() },
+  returns: v.id("users"),
+  handler: async (ctx, { email }) => {
+    const e = normalizeEmail(email);
+    if (!(await roleForEmail(ctx.db, e))) throw new Error("refused: this email is not on the allowlist");
+    const existing = await ctx.db
+      .query("users")
+      .withIndex("by_email", (q) => q.eq("email", e))
+      .unique();
+    if (existing) return existing._id;
+    return await ctx.db.insert("users", { email: e, createdAt: Date.now() });
+  },
+});

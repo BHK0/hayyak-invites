@@ -9,6 +9,7 @@
  */
 
 import type * as auth from "../auth.js";
+import type * as bootstrap from "../bootstrap.js";
 import type * as campaigns from "../campaigns.js";
 import type * as crons from "../crons.js";
 import type * as dashboard from "../dashboard.js";
@@ -19,6 +20,7 @@ import type * as inbox from "../inbox.js";
 import type * as lib_access from "../lib/access.js";
 import type * as lib_audience from "../lib/audience.js";
 import type * as lib_categories from "../lib/categories.js";
+import type * as lib_drafts from "../lib/drafts.js";
 import type * as lib_errors from "../lib/errors.js";
 import type * as lib_google from "../lib/google.js";
 import type * as lib_mirror from "../lib/mirror.js";
@@ -48,6 +50,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
+  bootstrap: typeof bootstrap;
   campaigns: typeof campaigns;
   crons: typeof crons;
   dashboard: typeof dashboard;
@@ -58,6 +61,7 @@ declare const fullApi: ApiFromModules<{
   "lib/access": typeof lib_access;
   "lib/audience": typeof lib_audience;
   "lib/categories": typeof lib_categories;
+  "lib/drafts": typeof lib_drafts;
   "lib/errors": typeof lib_errors;
   "lib/google": typeof lib_google;
   "lib/mirror": typeof lib_mirror;

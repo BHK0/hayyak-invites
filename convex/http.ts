@@ -30,11 +30,19 @@ http.route({
     const raw = await request.arrayBuffer();
     const ok = await verifySignature(raw, request.headers.get("x-hub-signature-256"), process.env.META_APP_SECRET);
     if (!ok) return new Response("Invalid signature", { status: 401 });
+    const body = new TextDecoder().decode(raw);
     try {
-      await ctx.runMutation(internal.whatsapp.webhook.ingest, { body: new TextDecoder().decode(raw) });
+      await ctx.runMutation(internal.whatsapp.webhook.ingest, { body });
     } catch (e) {
-      // Never make Meta retry forever on a bug of ours; the error is in the Convex logs.
-      console.error("webhook ingest failed", e instanceof Error ? e.message : "unknown");
+      // The ingest transaction rolled back: keep the raw body in its own transaction.
+      const error = e instanceof Error ? e.message : "unknown";
+      console.error("webhook ingest failed", error);
+      try {
+        await ctx.runMutation(internal.whatsapp.webhook.recordFailure, { error, body });
+      } catch {
+        // Could not even store it: let Meta retry later.
+        return new Response("Temporary failure", { status: 500 });
+      }
     }
     return new Response("OK", { status: 200 });
   }),

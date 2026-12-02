@@ -9,25 +9,15 @@ import { internalMutation } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { CATEGORIES } from "./lib/categories";
-import { normalizeSaudiMobile } from "./lib/phone";
 import { ensureSettings, preview } from "./lib/store";
 import { renderBody } from "./lib/templates";
+import { RSVP_BUTTONS, RSVP_TEXT } from "./lib/drafts";
+import { bootstrapCore } from "./bootstrap";
+import { MAX_ALLOWED_EMAILS, adminEmail } from "./lib/access";
 
-export const INVITATION_TEXT = `المكرم/ {{1}}  حفظه الله
-السلام عليكم ورحمة الله وبركاته
-
-يسرّنا دعوتكم لحضور حفل تكريم أبي أيوب الفايز بمناسبة تقاعده، وذلك يوم الجمعة 18 ديسمبر 2026م.
-
-الوقت: بعد صلاة العشاء مباشرة
-المكان: قاعة …
-
-حضوركم يشرّفنا ويسعدنا، ونأمل تأكيد حضوركم بالرد على هذه الرسالة.`;
-
-export const RSVP_TEXT = `حيّاكم الله {{1}}،
-نرجو التكرّم بتأكيد حضوركم حفل تكريم أبي أيوب الفايز يوم الجمعة 18 ديسمبر 2026م بعد صلاة العشاء، باختيار أحد الزرّين أدناه.`;
-
-export const REMINDER_TEXT = `تذكير كريم يا {{1}}:
-حفل تكريم أبي أيوب الفايز غداً الجمعة 18 ديسمبر بعد صلاة العشاء مباشرة. في انتظاركم، وحضوركم يسعدنا.`;
+/** Made-up dev accounts for CLI identity tests (see API.md, "Running public functions from the CLI"). */
+export const DEV_ADMIN_EMAIL = "admin.dev@example.invalid";
+export const DEV_MEMBER_EMAIL = "member.dev@example.invalid";
 
 const FIRST = ["عبدالله", "محمد", "خالد", "سعد", "فهد", "ناصر", "تركي", "سلمان", "عبدالعزيز", "ماجد", "بندر", "سامي", "حمد", "يوسف", "إبراهيم"];
 const FAMILY = ["الحربي", "القحطاني", "العتيبي", "الشمري", "الدوسري", "المطيري", "الزهراني", "الغامدي", "السبيعي", "العنزي", "الرشيدي", "البقمي"];
@@ -40,11 +30,14 @@ function seedPhone(n: number) {
   return `9665000000${String(n).padStart(2, "0")}`;
 }
 
+/** Nothing but bootstrap data (settings, draft templates, the test guest) may exist. */
 async function isEmpty(ctx: MutationCtx) {
-  for (const t of ["guests", "templates", "campaigns", "conversations", "messages"] as const) {
+  for (const t of ["campaigns", "conversations", "messages"] as const) {
     if ((await ctx.db.query(t).first()) !== null) return false;
   }
-  return true;
+  const realGuest = (await ctx.db.query("guests").collect()).some((g) => !g.isTest);
+  const nonDraft = (await ctx.db.query("templates").collect()).some((t) => t.status !== "draft");
+  return !realGuest && !nonDraft;
 }
 
 export const run = internalMutation({
@@ -86,75 +79,27 @@ export const run = internalMutation({
         guestIds.push(id);
       }
     }
-    // The test guest: phone read at run time, never hard-coded.
-    const testPhone = normalizeSaudiMobile(process.env.WHATSAPP_TEST_RECIPIENT);
-    if (testPhone) {
-      await ctx.db.insert("guests", {
-        name: "ضيف التجربة",
-        phone: testPhone,
-        category: CATEGORIES[0],
-        greetingName: "ضيف التجربة",
-        notes: "رقم التجربة — لا يظهر في الجدول ولا في العدّادات",
-        rsvp: "none",
-        order: 0,
-        isTest: true,
-        source: "seed",
-        createdAt: now,
-        updatedAt: now,
-      });
+    // Settings, the four drafts and the test guest come from the production bootstrap.
+    const boot = await bootstrapCore(ctx);
+
+    // Made-up dev accounts (allowlist holds at most 4 emails including ADMIN_EMAIL).
+    const allowed = await ctx.db.query("allowedEmails").collect();
+    for (const [email, role] of [[DEV_ADMIN_EMAIL, "admin"], [DEV_MEMBER_EMAIL, "member"]] as const) {
+      const count = (adminEmail() ? 1 : 0) + allowed.length;
+      if (allowed.some((r) => r.email === email) || count >= MAX_ALLOWED_EMAILS) continue;
+      const id = await ctx.db.insert("allowedEmails", { email, role, addedBy: "seed", addedAt: now });
+      allowed.push((await ctx.db.get(id))!);
     }
 
     // ---- templates ----
-    const tInvite = await ctx.db.insert("templates", {
-      name: "hayyak_invitation",
-      language: "ar",
-      metaCategory: "UTILITY",
-      purpose: "invitation",
-      bodyText: INVITATION_TEXT,
-      exampleName: "محمد العتيبي",
-      buttons: [],
-      status: "draft",
-      createdAt: now,
-      updatedAt: now,
-    });
-    await ctx.db.insert("templates", {
-      name: "hayyak_rsvp",
-      language: "ar",
-      metaCategory: "UTILITY",
-      purpose: "rsvp",
-      bodyText: RSVP_TEXT,
-      exampleName: "محمد العتيبي",
-      buttons: [
-        { text: "تأكيد الحضور", action: "confirm" },
-        { text: "اعتذار", action: "decline" },
-      ],
-      status: "draft",
-      createdAt: now,
-      updatedAt: now,
-    });
-    await ctx.db.insert("templates", {
-      name: "hayyak_reminder",
-      language: "ar",
-      metaCategory: "UTILITY",
-      purpose: "reminder",
-      bodyText: REMINDER_TEXT,
-      exampleName: "محمد العتيبي",
-      buttons: [],
-      status: "draft",
-      createdAt: now,
-      updatedAt: now,
-    });
     const tApproved = await ctx.db.insert("templates", {
       name: "demo_rsvp_approved",
       language: "ar",
-      metaCategory: "UTILITY",
+      metaCategory: "MARKETING",
       purpose: "rsvp",
       bodyText: RSVP_TEXT,
       exampleName: "محمد العتيبي",
-      buttons: [
-        { text: "تأكيد الحضور", action: "confirm" },
-        { text: "اعتذار", action: "decline" },
-      ],
+      buttons: RSVP_BUTTONS,
       status: "APPROVED",
       metaStatusRaw: "APPROVED",
       metaTemplateId: "000000000000001", // fake: never submitted, exists only in this dev database
@@ -164,7 +109,6 @@ export const run = internalMutation({
       createdAt: now - 6 * DAY,
       updatedAt: now - DAY,
     });
-    void tInvite;
     const approved = (await ctx.db.get(tApproved))!;
 
     // ---- campaigns ----
@@ -294,7 +238,7 @@ export const run = internalMutation({
           campaignId: m.campaign,
           templateId: m.template,
           sentByEmail: m.dir === "out" ? (m.by ?? "seed@example.invalid") : undefined,
-          pricingCategory: m.kind === "template" ? "utility" : undefined,
+          pricingCategory: m.kind === "template" ? "marketing" : undefined,
           billable: m.kind === "template" ? true : undefined,
           createdAt: at,
           statusAt: at,
@@ -317,7 +261,7 @@ export const run = internalMutation({
               errorCode: s === "failed" ? "131026" : undefined,
               errorTitle: s === "failed" ? "Message undeliverable" : undefined,
               errorDetails: s === "failed" ? "Message Undeliverable." : undefined,
-              pricingCategory: m.kind === "template" && s === "sent" ? "utility" : undefined,
+              pricingCategory: m.kind === "template" && s === "sent" ? "marketing" : undefined,
               billable: m.kind === "template" && s === "sent" ? true : undefined,
             });
           }
@@ -362,7 +306,7 @@ export const run = internalMutation({
     ]);
 
     await ctx.db.patch(settings._id, { devSeededAt: now });
-    return { guests: guestIds.length, testGuest: !!testPhone, templates: 4, campaigns: 2, conversations: 6 };
+    return { guests: guestIds.length, bootstrap: boot, campaigns: 2, conversations: 6 };
   },
 });
 
@@ -389,6 +333,9 @@ export const clearDev = internalMutation({
       }
       await ctx.db.patch(s._id, { importedAt: undefined });
     } else {
+      for (const r of await ctx.db.query("allowedEmails").collect()) {
+        if (r.email.endsWith("@example.invalid")) await ctx.db.delete(r._id);
+      }
       await ctx.db.patch(s._id, { importedAt: undefined, devSeededAt: undefined, mirrorDirty: false, mirrorScheduledFor: undefined });
     }
     return { deleted };

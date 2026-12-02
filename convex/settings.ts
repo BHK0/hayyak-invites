@@ -75,7 +75,7 @@ export async function accountState(ctx: QueryCtx) {
 export const get = query({
   args: {},
   handler: async (ctx) => {
-    await requireUser(ctx);
+    const me = await requireUser(ctx);
     const s = (await readSettings(ctx)) ?? defaultSettings();
     const test = process.env.WHATSAPP_TEST_RECIPIENT;
     return {
@@ -86,7 +86,25 @@ export const get = query({
       autoReplyConfirmText: s.autoReplyConfirmText,
       autoReplyDeclineText: s.autoReplyDeclineText,
       account: await accountState(ctx),
+      /** Signed webhook bodies that failed to process and were stored (admins only; null for members). */
+      webhookFailures:
+        me.role === "admin"
+          ? (await ctx.db.query("webhookFailures").collect()).filter((f) => f.reprocessedAt === undefined).length
+          : null,
     };
+  },
+});
+
+export const webhookFailures = query({
+  args: { limit: v.optional(v.number()) },
+  handler: async (ctx, { limit }) => {
+    await requireAdmin(ctx);
+    const rows = await ctx.db
+      .query("webhookFailures")
+      .withIndex("by_at")
+      .order("desc")
+      .take(Math.min(Math.max(limit ?? 50, 1), 200));
+    return rows.map((r) => ({ _id: r._id, at: r.at, error: r.error, bytes: r.body.length, reprocessedAt: r.reprocessedAt }));
   },
 });
 

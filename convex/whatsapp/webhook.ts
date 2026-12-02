@@ -17,9 +17,39 @@ export const ingest = internalMutation({
     try {
       json = JSON.parse(body);
     } catch {
+      await ctx.db.insert("webhookFailures", { at: Date.now(), error: "invalid JSON", body: body.slice(0, 900_000) });
       return { ok: false, reason: "bad json" };
     }
     return await applyWebhook(ctx, json);
+  },
+});
+
+/** Called by http.ts in a separate transaction when ingest threw, so the body is never lost. */
+export const recordFailure = internalMutation({
+  args: { error: v.string(), body: v.string() },
+  handler: async (ctx, { error, body }) => {
+    const MAX = 900_000;
+    await ctx.db.insert("webhookFailures", {
+      at: Date.now(),
+      error: error.slice(0, 1000),
+      body: body.length > MAX ? body.slice(0, MAX) : body,
+    });
+  },
+});
+
+/**
+ * Re-run a stored failure through ingest (after a fix). Safe to repeat: inbound messages are
+ * de-duplicated; status events may be recorded twice in the timeline.
+ *   npx convex run whatsapp/webhook:reprocessFailure '{"id":"..."}'
+ */
+export const reprocessFailure = internalMutation({
+  args: { id: v.id("webhookFailures") },
+  handler: async (ctx, { id }) => {
+    const f = await ctx.db.get(id);
+    if (!f) throw new Error("not found");
+    const result = await applyWebhook(ctx, JSON.parse(f.body));
+    await ctx.db.patch(id, { reprocessedAt: Date.now() });
+    return result;
   },
 });
 

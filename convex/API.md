@@ -138,6 +138,7 @@ Meta's text otherwise).
     testMode: boolean, testRecipientMasked?: string /* "*********123" */, testRecipientConfigured: boolean,
     autoReplyEnabled: boolean, autoReplyConfirmText: string, autoReplyDeclineText: string,
     account: AccountState,
+    webhookFailures: number | null, // admins: signed webhook bodies that failed to process and were stored; null for members
   }
   type AccountState = {
     // Polled read-only from Meta every 30 min; null until the first poll. Prefer this for the
@@ -151,6 +152,7 @@ Meta's text otherwise).
   }
   ```
   (all `null`/0 until Meta sends the corresponding webhook)
+- `settings.webhookFailures` query `{ limit? }` → `Array<{ _id, at, error, bytes, reprocessedAt? }>` newest first (admin)
 - `settings.setTestMode` mutation `{ on: boolean, confirmPhrase?: string }` → `{ testMode }` (admin).
   Turning OFF needs `confirmPhrase === "إيقاف وضع التجربة"` exactly. Every change is audited.
 - `settings.setAutoReply` mutation `{ enabled, confirmText, declineText }` → `null` (admin)
@@ -188,9 +190,41 @@ never submitted) and `demo_rsvp_approved` (fake APPROVED, quality YELLOW, impend
 Arabic messages (open and closed windows, one non-guest number, a blocked outbound), message timelines,
 and a few account events. Test mode is ON; mirror is OFF.
 
+## Starting data on a new deployment
+
+`npx convex run bootstrap:run` (idempotent, production-safe): creates the settings row if missing (test mode
+ON; an existing row is never touched), the drafts `hayyak_invitation` / `hayyak_rsvp` / `hayyak_reminder` (each
+only if no template has that purpose), `hayyak_test_rsvp` (purpose `custom`, MARKETING, buttons تأكيد الحضور /
+اعتذار; only if absent), and the `isTest` guest "ضيف تجريبي" with the phone from `WHATSAPP_TEST_RECIPIENT`
+(only if no guest has that phone). All drafts are MARKETING (see `convex/lib/drafts.ts` for why).
+
+## Running public functions from the CLI as a signed-in user (PowerShell)
+
+The access check reads the Convex Auth session whose id is the identity's `subject`. With the deploy
+key, mint a session for an allowed email through the auth component, then pass `--identity`. Nothing in
+the app skips `requireUser`/`requireAdmin`: the allowlist and role are checked as for a browser user.
+
+```powershell
+$email = 'someone@example.com'   # must be ADMIN_EMAIL or on the allowlist (add --prod to every command for production)
+$userId = (npx convex run users:ensureForCli (@{ email = $email } | ConvertTo-Json -Compress)) | ConvertFrom-Json
+$signIn = @{ claims = @{ method = 'cli'; profile = @{} }; componentPath = 'cli'; userId = $userId; accessTokenTtlSeconds = 60; refreshInactivityTimeoutSeconds = 86400; sessionMaxLifetimeSeconds = 86400 } | ConvertTo-Json -Compress -Depth 5
+$tokens = (npx convex run --component auth public:_internal_dangerous_signIn $signIn | Out-String) | ConvertFrom-Json
+$payload = $tokens.accessToken.Split('.')[1].Replace('-', '+').Replace('_', '/'); $payload += '=' * ((4 - $payload.Length % 4) % 4)
+$sessionId = ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload)) | ConvertFrom-Json).sub
+$identity = @{ subject = $sessionId; issuer = 'cli'; tokenIdentifier = "cli|$sessionId" } | ConvertTo-Json -Compress
+
+npx convex run me:get --identity $identity
+npx convex run templates:submit (@{ id = '<templateId>' } | ConvertTo-Json -Compress) --identity $identity
+
+# when done:
+npx convex run --component auth public:revokeSessions (@{ sessionIds = @($sessionId) } | ConvertTo-Json -Compress)
+```
+
+(The session lasts 24 h unless revoked. The access token and refresh token in `$tokens` are not needed; don't print them.)
+
 ## Not public (for the lead / CLI)
 
-`npx convex run …`: `seed:run`, `seed:clearDev {"scope":"guests"|"all"}` (dev only, guarded),
+`npx convex run …`: `bootstrap:run`, `users:ensureForCli {"email"}`, `whatsapp/webhook:reprocessFailure {"id"}`, `seed:run`, `seed:clearDev {"scope":"guests"|"all"}` (dev only, guarded),
 `sheet:verifyMirror` (read-only), `sheet:mirrorOnceInternal`, `sheet:importGuestsInternal {"replace":false}`,
 `templates:refreshFromMeta` (read-only GET), `whatsapp/graph:accountInfo` and `whatsapp/graph:pollPhone`
 (read-only GET), `devWebhook:simulate {"scenario":"all"}` (dev only, guarded; made-up payloads through the real ingest code).

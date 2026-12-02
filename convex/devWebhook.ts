@@ -22,8 +22,10 @@ export const simulate = internalMutation({
     ),
   },
   handler: async (ctx, { scenario }) => {
+    // Inert on production: needs the dev seed marker, and refuses once real guests were imported.
     const settings = await ctx.db.query("settings").first();
     if (!settings?.devSeededAt) throw new Error("simulate refused: no dev seed marker on this deployment");
+    if (settings.importedAt) throw new Error("simulate refused: guests were imported on this deployment");
     const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID ?? "missing";
     const waba = process.env.WHATSAPP_BUSINESS_ACCOUNT_ID ?? "missing";
     const meta = { display_phone_number: "15550000000", phone_number_id: phoneNumberId };
