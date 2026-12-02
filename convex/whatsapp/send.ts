@@ -43,9 +43,19 @@ const vSendArgs = {
   recipientId: v.optional(v.id("campaignRecipients")),
   /** The worker's claim on the recipient row (campaign sends). */
   attemptId: v.optional(v.string()),
-  /** A test send never marks a guest's invitation as sent. */
+  /** A single test send (campaigns.testSend). Campaign sends take this from the campaign row. */
   isTestSend: v.optional(v.boolean()),
+  /** A manual template send the user confirmed despite a possible duplicate. */
+  duplicateConfirmed: v.optional(v.boolean()),
 };
+
+export const GUEST_CHANGED = "تغيّر رقم الضيف أو حُذف بعد المعاينة";
+
+/** The recipient row must still describe the guest: the guest exists and its phone is unchanged. */
+async function guestStillMatches(ctx: MutationCtx, r: Doc<"campaignRecipients">) {
+  const g = await ctx.db.get(r.guestId);
+  return g && g.phone === r.phone ? g : null;
+}
 
 export const vSendResult = v.object({
   status: v.union(v.literal("sent"), v.literal("failed"), v.literal("blocked"), v.literal("uncertain")),
@@ -110,7 +120,12 @@ export const prepare = internalMutation({
       }
     }
 
-    const guard = guardFor(await readTestMode(ctx), convPhone);
+    const testMode = await readTestMode(ctx);
+    const guard = guardFor(testMode, convPhone);
+    // Test bookkeeping comes from stored state, never from the caller: the campaign row's testMode,
+    // a single test send, or test mode being on right now (then only the test number is reachable).
+    const isTest = campaign ? campaign.testMode : !!args.isTestSend || testMode.raw !== false;
+    const guestNow = recipient ? await guestStillMatches(ctx, recipient) : null;
 
     let body = "";
     let buttons: string[] | undefined;
@@ -136,10 +151,13 @@ export const prepare = internalMutation({
     if (!problem && args.content.type === "text" && !windowOpen(conversation.lastInboundAt, now)) {
       problem = { code: "window_closed", message: "نافذة الـ24 ساعة مغلقة؛ أرسل قالباً معتمداً بدلاً من النص", status: "failed" };
     }
-    // Duplicate rule for live campaign sends.
-    if (!problem && guard.allowed && campaign && !campaign.testMode && templateDoc) {
-      const guest = await ctx.db.get(recipient!.guestId);
-      const el = await sendEligibility(ctx, { phone: convPhone, template: templateDoc, guest, excludeRecipientId: recipient!._id });
+    if (!problem && recipient && !guestNow) {
+      problem = { code: "guest_changed", message: GUEST_CHANGED, status: "blocked" };
+    }
+    // Duplicate rule for live sends (campaign rows and manual template sends).
+    if (!problem && guard.allowed && templateDoc && !isTest && !args.duplicateConfirmed) {
+      const guest = recipient ? guestNow : await ctx.db.query("guests").withIndex("by_phone", (q) => q.eq("phone", convPhone)).unique();
+      const el = await sendEligibility(ctx, { phone: convPhone, template: templateDoc, guest, stage: "dispatch", excludeRecipientId: recipient?._id });
       if (!el.ok) problem = { code: el.code, message: errorArabic(el.code)!, status: "blocked" };
     }
 
@@ -159,6 +177,8 @@ export const prepare = internalMutation({
       campaignId: args.campaignId,
       recipientId: args.recipientId,
       attemptId: args.attemptId,
+      isTest,
+      duplicateConfirmed: args.duplicateConfirmed || undefined,
       templateId: templateDoc?._id,
       sentByEmail: args.sentByEmail,
       createdAt: now,
@@ -227,16 +247,30 @@ export const beginDispatch = internalMutation({
     const guard = guardFor(await readTestMode(ctx), msg.phone);
     if (!guard.allowed) return await refuse("blocked", guard.reason, "blocked");
 
+    let guest: Doc<"guests"> | null = null;
     if (msg.recipientId) {
       if (!claimHolds(recipient, msg.attemptId, messageId)) return await refuse("attempt_mismatch", errorArabic("attempt_mismatch")!, "untouched");
       if (!campaign || campaign.status !== "running") return await refuse("campaign_paused", errorArabic("campaign_paused")!, "queued");
-      if (!campaign.testMode && msg.templateId) {
-        const template = await ctx.db.get(msg.templateId);
-        const guest = await ctx.db.get(recipient!.guestId);
-        if (!template) return await refuse("no_template", "القالب غير موجود", "blocked");
-        const el = await sendEligibility(ctx, { phone: msg.phone, template, guest, excludeRecipientId: recipient!._id });
-        if (!el.ok) return await refuse(el.code, errorArabic(el.code)!, "blocked");
-      }
+      guest = await guestStillMatches(ctx, recipient!);
+      if (!guest) return await refuse("guest_changed", GUEST_CHANGED, "blocked");
+    } else {
+      guest = await ctx.db
+        .query("guests")
+        .withIndex("by_phone", (q) => q.eq("phone", msg.phone))
+        .unique();
+    }
+    if (msg.templateId && !msg.isTest && !(campaign?.testMode ?? false) && !msg.duplicateConfirmed) {
+      const template = await ctx.db.get(msg.templateId);
+      if (!template) return await refuse("no_template", "القالب غير موجود", "blocked");
+      const el = await sendEligibility(ctx, {
+        phone: msg.phone,
+        template,
+        guest,
+        stage: "dispatch",
+        excludeRecipientId: recipient?._id,
+        excludeMessageId: messageId,
+      });
+      if (!el.ok) return await refuse(el.code, errorArabic(el.code)!, "blocked");
     }
 
     await ctx.db.patch(messageId, { status: "dispatching", dispatchAt: now, statusAt: now });
@@ -291,14 +325,17 @@ export const record = internalMutation({
       }
     }
 
-    // Invitation sent => mark the guest (not for test sends).
-    if (a.outcome === "accepted" && !a.isTestSend && msg.templateId) {
+    // Invitation accepted => mark the guest. Never for test sends (stored on the message from the
+    // campaign row / test send / test mode at prepare time). Campaign sends use the row's guestId.
+    if (a.outcome === "accepted" && !msg.isTest && !a.isTestSend && msg.templateId) {
       const t = await ctx.db.get(msg.templateId);
       if (t?.purpose === "invitation") {
-        const guest = await ctx.db
-          .query("guests")
-          .withIndex("by_phone", (q) => q.eq("phone", msg.phone))
-          .unique();
+        const guest = r
+          ? await ctx.db.get(r.guestId)
+          : await ctx.db
+              .query("guests")
+              .withIndex("by_phone", (q) => q.eq("phone", msg.phone))
+              .unique();
         if (guest && guest.invitationSentAt === undefined) {
           await ctx.db.patch(guest._id, { invitationSentAt: now, updatedAt: now });
           if (!guest.isTest) await markMirrorDirty(ctx);
@@ -366,14 +403,16 @@ export const send = internalAction({
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
-      clearTimeout(timer);
+      // The timeout also covers reading the body: a stalled body is "uncertain", never "failed".
       let json: unknown = null;
+      let bodyRead = true;
       try {
-        json = await res.json();
+        json = JSON.parse(await res.text());
       } catch {
-        json = null;
+        bodyRead = false;
       }
-      outcome = classifySendResponse({ threw: false, httpStatus: res.status, json });
+      clearTimeout(timer);
+      outcome = classifySendResponse({ threw: false, httpStatus: res.status, json: bodyRead ? json : null });
     } catch {
       outcome = classifySendResponse({ threw: true });
     }

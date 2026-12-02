@@ -1,13 +1,15 @@
 // Development-only in-memory backend for ?mock=1. Never shipped (see src/main.tsx).
 // Options in the URL: role=member to see the member view, me=out / me=denied for the
 // sign-in states, test=off to see the app without the test-mode banner (mock data only),
-// stale=1 to make the first campaign start fail as "preview out of date".
+// stale=1 to make the first campaign start fail as "preview out of date",
+// role=inbox for a "محادثات فقط" account (linked to إبراهيم المقبل; add owner=none for an unlinked one),
+// settling=2 to see test mode still settling.
 import { useMemo, useSyncExternalStore } from "react";
 import { ConvexError } from "convex/values";
 import type { Backend } from "../backend/Backend";
 import { CATEGORIES } from "../lib/categories";
 import { renderBody, toLocalPhone, windowOpen } from "../lib/format";
-import type { Audience, CountSet, Guest, Me, Recipient, Rsvp } from "../lib/types";
+import type { Audience, Conversation, CountSet, Guest, InboxFilter, Me, Recipient, Rsvp } from "../lib/types";
 import { buildFixtures, MOCK_NOW } from "./fixtures";
 
 const wait = (ms = 350) => new Promise((r) => setTimeout(r, ms));
@@ -15,13 +17,40 @@ const wait = (ms = 350) => new Promise((r) => setTimeout(r, ms));
 export function createMockBackend(params: URLSearchParams): Backend {
   const db = buildFixtures();
   if (params.get("test") === "off") db.settings.testMode = false;
-  const role = params.get("role") === "member" ? "member" : "admin";
+  if (params.get("settling")) db.settings.testModeSettling = Number(params.get("settling"));
+  const role = params.get("role") === "member" ? "member" : params.get("role") === "inbox" ? "inbox" : "admin";
+  if (role === "inbox" && params.get("owner") === "none") db.assignees.forEach((a) => a.email === "reception.desk@example.com" && (a.email = undefined));
+  const myEmail = role === "admin" ? "organiser@example.com" : role === "member" ? "helper.one@example.com" : "reception.desk@example.com";
+  const ownerFor = (email: string) => {
+    const a = db.assignees.find((x) => x.email === email);
+    return a ? { _id: a._id, name: a.name } : null;
+  };
   let me: Me =
     params.get("me") === "out"
       ? { status: "signedOut" }
       : params.get("me") === "denied"
         ? { status: "notAllowed", email: "someone@example.com" }
-        : { status: "signedIn", email: role === "admin" ? "organiser@example.com" : "helper.one@example.com", role };
+        : { status: "signedIn", email: myEmail, role, assignee: ownerFor(myEmail) };
+  const myOwner = () => (me.status === "signedIn" ? (me.assignee?._id ?? null) : null);
+  const ownerOfConv = (c: Conversation) => db.guests.find((g) => g._id === c.guestId)?.assigneeId;
+  // what this account may see: everything, or (inbox role) only its owner's guests
+  const visible = (c: Conversation) =>
+    me.status !== "signedIn" || me.role !== "inbox" || (!!myOwner() && ownerOfConv(c) === myOwner());
+  const matches = (c: Conversation, f?: InboxFilter) => {
+    if (!f || f.kind === "all") return true;
+    if (f.kind === "unread") return c.unreadCount > 0;
+    if (f.kind === "mine") return !!myOwner() && ownerOfConv(c) === myOwner();
+    if (f.kind === "assignee") return ownerOfConv(c) === f.assigneeId;
+    return c.guestCategory === f.category;
+  };
+  const withOwner = (c: Conversation): Conversation => ({
+    ...c,
+    assigneeName: db.assignees.find((a) => a._id === ownerOfConv(c))?.name,
+  });
+  const ownerName = (id?: string | null) => (id ? db.assignees.find((a) => a._id === id)?.name : undefined);
+  // templates already sent (or maybe sent) to a conversation, for the duplicate check
+  const sentTemplates = new Set<string>();
+  db.conversations.forEach((c) => c.guestId && ["t1", "t2"].forEach((t) => sentTemplates.add(`${c._id}:${t}`)));
 
   let staleOnce = params.get("stale") === "1";
   let version = 0;
@@ -49,6 +78,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
   const counts = (gs: Guest[]): CountSet => ({
     total: gs.length,
     sent: gs.filter((g) => g.invitationSentAt).length,
+    delivered: gs.filter((g) => g.delivery === "delivered" || g.delivery === "read").length,
     confirmed: gs.filter((g) => g.rsvp === "confirmed").length,
     declined: gs.filter((g) => g.rsvp === "declined").length,
     noAnswer: gs.filter((g) => g.rsvp === "none").length,
@@ -105,6 +135,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
         return {
           totals: counts(gs),
           byCategory: CATEGORIES.map((c) => ({ category: c, ...counts(gs.filter((g) => g.category === c)) })),
+          byAssignee: db.assignees.map((a) => ({ assigneeId: a._id, name: a.name, ...counts(gs.filter((g) => g.assigneeId === a._id)) })),
           unreadConversations: db.conversations.filter((c) => c.unreadCount > 0).length,
           testMode: db.settings.testMode,
         };
@@ -116,6 +147,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
         return db.guests
           .filter((g) => !f.category || g.category === f.category)
           .filter((g) => !f.rsvp || g.rsvp === f.rsvp)
+          .filter((g) => !f.assigneeId || g.assigneeId === f.assigneeId)
           .filter(
             (g) =>
               !q ||
@@ -124,7 +156,15 @@ export function createMockBackend(params: URLSearchParams): Backend {
               g.phone.includes(q.replace(/^0/, "")) ||
               toLocalPhone(g.phone).includes(q),
           );
-      }, [f.search, f.category, f.rsvp]),
+      }, [f.search, f.category, f.rsvp, f.assigneeId]),
+    useAssignees: (enabled = true) =>
+      useDerived(
+        () =>
+          enabled
+            ? db.assignees.map((a) => ({ ...a, guestCount: db.guests.filter((g) => !g.isTest && g.assigneeId === a._id).length }))
+            : undefined,
+        [enabled],
+      ),
     useGuestCounts: (f) =>
       useDerived(() => {
         const q = f.search?.trim();
@@ -135,6 +175,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
         return {
           total: real.length,
           byCategory: CATEGORIES.map((c) => ({ category: c, count: real.filter((g) => g.category === c).length })),
+          byAssignee: db.assignees.map((a) => ({ assigneeId: a._id, name: a.name, count: real.filter((g) => g.assigneeId === a._id).length })),
           testGuests: gs.length - real.length,
         };
       }, [f.search, f.rsvp]),
@@ -142,13 +183,20 @@ export function createMockBackend(params: URLSearchParams): Backend {
       create: async (input) => {
         await wait();
         if (db.guests.some((g) => g.phone === input.phone)) fail("هذا الرقم مسجّل لضيف آخر.");
-        db.guests.push({ ...input, _id: `g${Date.now()}`, isTest: false, rsvpSource: input.rsvp !== "none" ? "manual" : undefined });
+        db.guests.push({
+          ...input,
+          assigneeId: input.assigneeId ?? undefined,
+          assigneeName: ownerName(input.assigneeId),
+          _id: `g${Date.now()}`,
+          isTest: false,
+          rsvpSource: input.rsvp !== "none" ? "manual" : undefined,
+        });
         bump();
       },
       update: async (id, input) => {
         await wait();
         if (db.guests.some((g) => g.phone === input.phone && g._id !== id)) fail("هذا الرقم مسجّل لضيف آخر.");
-        Object.assign(guestOf(id), input);
+        Object.assign(guestOf(id), { ...input, assigneeId: input.assigneeId ?? undefined, assigneeName: ownerName(input.assigneeId) });
         bump();
       },
       setRsvp: async (id, rsvp: Rsvp) => {
@@ -200,6 +248,12 @@ export function createMockBackend(params: URLSearchParams): Backend {
       refresh: async () => {
         await wait(800);
         db.templates.forEach((t) => t.status !== "draft" && (t.lastSyncedAt = Date.now()));
+        bump();
+      },
+      acknowledgeContentChange: async (id) => {
+        await wait(200);
+        requireAdmin();
+        db.templates.find((x) => x._id === id)!.contentChangePending = false;
         bump();
       },
     }),
@@ -296,9 +350,23 @@ export function createMockBackend(params: URLSearchParams): Backend {
       },
       retryFailed: async (id) => {
         await wait(300);
-        db.recipients[id].forEach((r) => r.status === "failed" && ((r.status = "queued"), (r.errorMessage = undefined)));
+        requireAdmin();
+        const c = db.campaigns.find((x) => x._id === id)!;
+        if (db.settings.testMode && !c.testMode) fail("وضع التجربة مفعّل؛ أوقفه أولاً لاستئناف حملة حقيقية");
+        let requeued = 0;
+        // only definite failures that never reached WhatsApp; retrying never resumes the campaign
+        db.recipients[id].forEach((r) => {
+          if (r.status === "failed" && !r.closedUncertain && requeued < (c.retryableFailed ?? Infinity)) {
+            r.status = "queued";
+            r.errorArabic = r.errorMessage = undefined;
+            requeued++;
+          }
+        });
+        c.retryableFailed = 0;
+        if (c.status === "done") c.status = "paused";
         recount(id);
         bump();
+        return { requeued, skippedDuplicates: 0 };
       },
       resolveUncertain: async (target, as, confirmPhrase) => {
         await wait(300);
@@ -314,7 +382,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
             r.errorArabic = r.errorMessage = undefined;
           } else {
             r.status = "failed";
-            r.errorArabic = "سُجّلت على أنها لم تصل، ولن يُعاد إرسالها.";
+            r.closedUncertain = true;
           }
         });
         recount(id);
@@ -328,13 +396,36 @@ export function createMockBackend(params: URLSearchParams): Backend {
       },
     }),
 
-    useConversations: (search) =>
+    useConversations: (search, filter) =>
       useDerived(() => {
         const q = search?.trim();
         return db.conversations
+          .filter(visible)
+          .filter((c) => matches(c, filter))
           .filter((c) => !q || (c.guestName ?? c.profileName ?? "").includes(q) || toLocalPhone(c.phone).includes(q) || c.phone.includes(q))
-          .sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
-      }, [search]),
+          .sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0))
+          .map((c) => (me.status === "signedIn" && me.role === "inbox" ? c : withOwner(c)));
+      }, [search, filter?.kind, filter?.kind === "category" ? filter.category : filter?.kind === "assignee" ? filter.assigneeId : ""]),
+    useInboxFilters: () =>
+      useDerived(() => {
+        const mine = db.conversations.filter(visible);
+        const staff = me.status === "signedIn" && me.role !== "inbox";
+        const isAdmin = me.status === "signedIn" && me.role === "admin";
+        return {
+          unread: mine.filter((c) => c.unreadCount > 0).length,
+          mine: staff && myOwner() ? mine.filter((c) => ownerOfConv(c) === myOwner()).length : undefined,
+          assignees: isAdmin
+            ? db.assignees
+                .filter((a) => a._id !== myOwner())
+                .map((a) => ({ assigneeId: a._id, name: a.name, count: mine.filter((c) => ownerOfConv(c) === a._id).length }))
+                .filter((a) => a.count > 0)
+            : undefined,
+          testMode: db.settings.testMode,
+          categories: CATEGORIES.map((category) => ({ category, count: mine.filter((c) => c.guestCategory === category).length })).filter(
+            (x) => x.count > 0,
+          ),
+        };
+      }, []),
     useMessages: (id) => useDerived(() => (id ? [...(db.messages[id] ?? [])] : []), [id]),
     useMessageEvents: (id) => useDerived(() => (id ? [...(db.events[id] ?? [])] : undefined), [id]),
     useInboxActions: () => ({
@@ -356,7 +447,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
           kind: "text",
           body: text,
           status: blocked ? "blocked" : "sent",
-          errorArabic: blocked ? "حُجبت لأن وضع التجربة مفعّل والرقم ليس رقم التجربة." : undefined,
+          errorArabic: blocked ? "محجوبة: وضع التجربة مفعّل، والرسائل لا تُرسل إلا إلى رقم التجربة." : undefined,
           sentByName: "عبدالرحمن",
           createdAt: Date.now(),
           sentByEmail: me.status === "signedIn" ? me.email : undefined,
@@ -368,8 +459,12 @@ export function createMockBackend(params: URLSearchParams): Backend {
           ? { status: "blocked" as const, errorArabic: "وضع التجربة مفعّل والرقم ليس رقم التجربة" }
           : { status: "sent" as const };
       },
-      sendTemplate: async (id, templateId) => {
+      sendTemplate: async (id, templateId, confirmDuplicate) => {
         await wait(400);
+        if (me.status === "signedIn" && me.role === "inbox") fail("هذه الصفحة غير متاحة لحسابك");
+        if (sentTemplates.has(`${id}:${templateId}`) && !confirmDuplicate)
+          fail("أُرسل هذا القالب لهذا الرقم من قبل أو ربما أُرسل. أكّد إن أردت الإرسال مرة أخرى.");
+        sentTemplates.add(`${id}:${templateId}`);
         const c = db.conversations.find((x) => x._id === id)!;
         const t = db.templates.find((x) => x._id === templateId)!;
         const g = c.guestId ? db.guests.find((x) => x._id === c.guestId) : undefined;
@@ -381,7 +476,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
           body: renderBody(t.bodyText, g?.greetingName ?? g?.name ?? ""),
           buttons: t.buttons.map((b) => b.text),
           status: blocked ? "blocked" : "sent",
-          errorArabic: blocked ? "حُجبت لأن وضع التجربة مفعّل والرقم ليس رقم التجربة." : undefined,
+          errorArabic: blocked ? "محجوبة: وضع التجربة مفعّل، والرسائل لا تُرسل إلا إلى رقم التجربة." : undefined,
           sentByName: "عبدالرحمن",
           createdAt: Date.now(),
         });
@@ -414,9 +509,16 @@ export function createMockBackend(params: URLSearchParams): Backend {
               pausedCampaigns++;
             }
           });
+        const inFlight = on && pausedCampaigns ? 2 : 0;
+        db.settings.testModeSettling = inFlight;
+        if (inFlight)
+          setTimeout(() => {
+            db.settings.testModeSettling = 0;
+            bump();
+          }, 8000);
         log("settings.testMode", on ? "on" : "off");
         bump();
-        return { testMode: on, pausedCampaigns, cancelledMessages: pausedCampaigns ? 3 : 0 };
+        return { testMode: on, pausedCampaigns, cancelledMessages: pausedCampaigns ? 3 : 0, inFlight };
       },
       setAutoReply: async (v) => {
         await wait();
@@ -433,7 +535,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
         requireAdmin();
         if (db.allowed.length >= 4) fail("الحد الأقصى أربعة عناوين.");
         if (db.allowed.some((a) => a.email === email)) fail("هذا البريد مضاف من قبل.");
-        db.allowed.push({ _id: `e${Date.now()}`, email, role, permanent: false, addedAt: Date.now() });
+        db.allowed.push({ _id: `e${Date.now()}`, email, role, permanent: false, active: true, addedAt: Date.now() });
         bump();
       },
       removeEmail: async (email) => {
@@ -447,6 +549,24 @@ export function createMockBackend(params: URLSearchParams): Backend {
         requireAdmin();
         const a = db.allowed.find((x) => x.email === email);
         if (a && !a.permanent) a.role = r;
+        bump();
+      },
+      setAssigneeEmail: async (assigneeId, email) => {
+        await wait();
+        requireAdmin();
+        // an email links to one owner at most
+        db.assignees.forEach((a) => {
+          if (email && a.email === email) a.email = undefined;
+        });
+        db.assignees.find((a) => a._id === assigneeId)!.email = email ?? undefined;
+        bump();
+      },
+      renameAssignee: async (assigneeId, name) => {
+        await wait();
+        requireAdmin();
+        const a = db.assignees.find((x) => x._id === assigneeId)!;
+        a.name = name;
+        db.guests.forEach((g) => g.assigneeId === assigneeId && (g.assigneeName = name));
         bump();
       },
     }),

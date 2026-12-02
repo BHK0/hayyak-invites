@@ -3,14 +3,14 @@ import { action, internalAction, internalMutation, internalQuery, mutation, quer
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import { requireAdmin, requireUser } from "./lib/access";
+import { requireAdmin, requireStaff } from "./lib/access";
 import { matchesAudience } from "./lib/audience";
 import { isCategory } from "./lib/categories";
 import { userError } from "./lib/errors";
 import { stableHash } from "./lib/hash";
 import { errorArabic } from "./lib/metaErrors";
 import { isTestModeOn, normalizeTestRecipient } from "./lib/sendGuard";
-import { sendEligibility } from "./lib/eligibility";
+import { sendEligibility, templateGroup } from "./lib/eligibility";
 import { audit, recountCampaign } from "./lib/store";
 import { renderBody } from "./lib/templates";
 import { vAudience, vRecipientStatus } from "./schema";
@@ -23,6 +23,7 @@ export const STALE_CLAIM_MS = 15 * 60 * 1000;
 export const TEST_MODE_NOTE = "وضع التجربة: سيُرسل إلى رقم التجربة فقط";
 export const RESEND_PHRASE = "إعادة الإرسال";
 export const STALE_PREVIEW = "تغيّرت البيانات منذ المعاينة؛ اعرض المعاينة من جديد ثم أرسل";
+export const TEST_MODE_BLOCKS_LIVE = "وضع التجربة مفعّل؛ أوقفه أولاً لاستئناف حملة حقيقية";
 
 function greeting(g: Doc<"guests">) {
   return g.greetingName?.trim() || g.name;
@@ -47,9 +48,10 @@ async function selectRecipients(ctx: QueryCtx, template: Doc<"templates">, audie
   let alreadySent = 0;
   let invitedAlready = 0;
   const cache = new Map<Id<"campaigns">, Doc<"campaigns"> | null>();
+  const group = await templateGroup(ctx, template);
   for (const g of candidates) {
     // Test-mode campaigns are exempt from the duplicate rule (they never count as sent either).
-    const el = testMode ? ({ ok: true } as const) : await sendEligibility(ctx, { phone: g.phone, template, guest: g, cache });
+    const el = testMode ? ({ ok: true } as const) : await sendEligibility(ctx, { phone: g.phone, template, guest: g, cache, group, stage: "plan" });
     if (el.ok) eligible.push(g);
     else if (el.code === "already_invited") invitedAlready++;
     else alreadySent++;
@@ -63,7 +65,8 @@ async function selectRecipients(ctx: QueryCtx, template: Doc<"templates">, audie
       template.status,
       stableHash(template.bodyText + "|" + JSON.stringify(template.buttons)),
       audience,
-      eligible.map((g) => g._id),
+      // What the admin reviewed: each recipient's id, normalised phone and rendered greeting name.
+      eligible.map((g) => [g._id, g.phone, greeting(g)]),
     ]),
   );
   return { testMode, eligible, alreadySent, invitedAlready, audienceCount: audienceGuests.length, token };
@@ -79,7 +82,7 @@ async function loadTemplate(ctx: QueryCtx, templateId: Id<"templates">) {
 export const list = query({
   args: {},
   handler: async (ctx) => {
-    await requireUser(ctx);
+    await requireStaff(ctx);
     return await ctx.db.query("campaigns").withIndex("by_createdAt").order("desc").collect();
   },
 });
@@ -87,21 +90,26 @@ export const list = query({
 export const get = query({
   args: { id: v.id("campaigns") },
   handler: async (ctx, { id }) => {
-    await requireUser(ctx);
+    await requireStaff(ctx);
     const c = await ctx.db.get(id);
     if (!c) return null;
-    const uncertain = await ctx.db
-      .query("campaignRecipients")
-      .withIndex("by_campaign_status", (q) => q.eq("campaignId", id).eq("status", "uncertain"))
-      .collect();
-    return { ...c, uncertain: uncertain.length };
+    const byStatus = async (status: Doc<"campaignRecipients">["status"]) =>
+      await ctx.db
+        .query("campaignRecipients")
+        .withIndex("by_campaign_status", (q) => q.eq("campaignId", id).eq("status", status))
+        .collect();
+    const uncertain = (await byStatus("uncertain")).length;
+    const queued = (await byStatus("queued")).length;
+    let retryableFailed = 0;
+    for (const r of await byStatus("failed")) if (await retryable(ctx, c, r)) retryableFailed++;
+    return { ...c, uncertain, queued, retryableFailed };
   },
 });
 
 export const recipients = query({
   args: { campaignId: v.id("campaigns"), status: v.optional(vRecipientStatus) },
   handler: async (ctx, { campaignId, status }) => {
-    await requireUser(ctx);
+    await requireStaff(ctx);
     const rows = status
       ? await ctx.db
           .query("campaignRecipients")
@@ -214,6 +222,34 @@ export const start = mutation({
   },
 });
 
+/** A live campaign is never resumed or retried while test mode is on (it would only be blocked). */
+async function refuseLiveInTestMode(ctx: QueryCtx, c: Doc<"campaigns">) {
+  const s = await ctx.db.query("settings").first();
+  if (!c.testMode && isTestModeOn(s?.testMode)) throw userError(TEST_MODE_BLOCKS_LIVE);
+}
+
+/** After re-queueing: running stays running (with a worker); paused stays paused; done becomes paused. */
+async function afterRequeue(ctx: MutationCtx, c: Doc<"campaigns">, n: number) {
+  if (c.status === "running") {
+    await ensureWorker(ctx, c._id);
+  } else if (c.status === "done" || c.status === "queued") {
+    await ctx.db.patch(c._id, { status: "paused", finishedAt: undefined, pausedReason: `أُعيدت ${n} رسالة إلى الطابور؛ اضغط استئناف للإرسال` });
+  }
+}
+
+/** Schedule a worker for a running campaign unless one is already pending or running. */
+export async function ensureWorker(ctx: MutationCtx, campaignId: Id<"campaigns">) {
+  const jobs = await ctx.db.system.query("_scheduled_functions").collect();
+  const active = jobs.some(
+    (j) =>
+      j.name.includes("campaigns") &&
+      j.name.endsWith("work") &&
+      (j.state.kind === "pending" || j.state.kind === "inProgress") &&
+      (j.args[0] as { campaignId?: string } | undefined)?.campaignId === campaignId,
+  );
+  if (!active) await ctx.scheduler.runAfter(0, internal.campaigns.work, { campaignId });
+}
+
 async function getCampaignOrThrow(ctx: QueryCtx, id: Id<"campaigns">) {
   const c = await ctx.db.get(id);
   if (!c) throw userError("الحملة غير موجودة");
@@ -238,22 +274,32 @@ export const resume = mutation({
     const me = await requireAdmin(ctx);
     const c = await getCampaignOrThrow(ctx, campaignId);
     if (c.status !== "paused") throw userError("الحملة ليست متوقفة");
-    await ctx.db.patch(campaignId, { status: "running", pausedReason: undefined });
+    await refuseLiveInTestMode(ctx, c);
+    await ctx.db.patch(campaignId, { status: "running", pausedReason: undefined, finishedAt: undefined });
     await audit(ctx, me.email, "campaign.resume", c.templateName);
-    await ctx.scheduler.runAfter(0, internal.campaigns.work, { campaignId });
+    await ensureWorker(ctx, campaignId);
     return null;
   },
 });
 
-/** Re-queue a recipient for a fresh attempt if the duplicate rule allows it. */
+/** May this row be sent again? Guest unchanged, and the duplicate rule (plan stage) allows it. */
+async function eligibleAgain(ctx: QueryCtx, c: Doc<"campaigns">, r: Doc<"campaignRecipients">) {
+  const guest = await ctx.db.get(r.guestId);
+  if (!guest || guest.phone !== r.phone) return false;
+  if (c.testMode) return true;
+  const template = await ctx.db.get(c.templateId);
+  if (!template) return false;
+  return (await sendEligibility(ctx, { phone: r.phone, template, guest, excludeRecipientId: r._id, stage: "plan" })).ok;
+}
+
+/** A definite failure that retryFailed would re-queue. */
+async function retryable(ctx: QueryCtx, c: Doc<"campaigns">, r: Doc<"campaignRecipients">) {
+  return r.status === "failed" && !r.waMessageId && !r.noResend && (await eligibleAgain(ctx, c, r));
+}
+
+/** Re-queue a recipient for a fresh attempt if allowed. Never starts sending by itself. */
 async function requeueIfEligible(ctx: MutationCtx, c: Doc<"campaigns">, r: Doc<"campaignRecipients">, extra: Partial<Doc<"campaignRecipients">> = {}) {
-  if (!c.testMode) {
-    const template = await ctx.db.get(c.templateId);
-    const guest = await ctx.db.get(r.guestId);
-    if (!template) return false;
-    const el = await sendEligibility(ctx, { phone: r.phone, template, guest, excludeRecipientId: r._id });
-    if (!el.ok) return false;
-  }
+  if (!(await eligibleAgain(ctx, c, r))) return false;
   await ctx.db.patch(r._id, {
     status: "queued",
     errorCode: undefined,
@@ -273,6 +319,7 @@ export const retryFailed = mutation({
   handler: async (ctx, { campaignId }) => {
     const me = await requireAdmin(ctx);
     const c = await getCampaignOrThrow(ctx, campaignId);
+    await refuseLiveInTestMode(ctx, c);
     const failed = await ctx.db
       .query("campaignRecipients")
       .withIndex("by_campaign_status", (q) => q.eq("campaignId", campaignId).eq("status", "failed"))
@@ -285,10 +332,7 @@ export const retryFailed = mutation({
       if (await requeueIfEligible(ctx, c, r)) requeued++;
       else skippedDuplicates++;
     }
-    if (requeued > 0) {
-      await ctx.db.patch(campaignId, { status: "running", pausedReason: undefined, finishedAt: undefined });
-      await ctx.scheduler.runAfter(0, internal.campaigns.work, { campaignId });
-    }
+    if (requeued > 0) await afterRequeue(ctx, c, requeued);
     await recountCampaign(ctx, campaignId);
     await audit(ctx, me.email, "campaign.retryFailed", `${c.templateName}: ${requeued}`);
     return { requeued, skippedDuplicates };
@@ -341,8 +385,7 @@ export const resolveUncertain = mutation({
         resolved++;
       } else if (await requeueIfEligible(ctx, c, r, { resendApprovedAt: now })) {
         resolved++;
-        if (c.status !== "running") await ctx.db.patch(c._id, { status: "running", pausedReason: undefined, finishedAt: undefined });
-        await ctx.scheduler.runAfter(0, internal.campaigns.work, { campaignId: c._id });
+        await afterRequeue(ctx, (await ctx.db.get(c._id))!, 1);
       } else {
         skippedDuplicates++;
       }
@@ -511,6 +554,19 @@ export const sweepStaleClaims = internalMutation({
       }
     }
     for (const c of touched) await maybeFinish(ctx, c);
-    return { uncertain, notSent };
+    // Worker recovery: a running campaign with queued rows and no worker gets one.
+    let workersStarted = 0;
+    for (const c of await ctx.db.query("campaigns").collect()) {
+      if (c.status !== "running") continue;
+      const q = await ctx.db
+        .query("campaignRecipients")
+        .withIndex("by_campaign_status", (x) => x.eq("campaignId", c._id).eq("status", "queued"))
+        .first();
+      if (!q) continue;
+      const before = (await ctx.db.system.query("_scheduled_functions").collect()).length;
+      await ensureWorker(ctx, c._id);
+      if ((await ctx.db.system.query("_scheduled_functions").collect()).length > before) workersStarted++;
+    }
+    return { uncertain, notSent, workersStarted };
   },
 });

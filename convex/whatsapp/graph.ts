@@ -59,7 +59,7 @@ export async function listMetaTemplates(): Promise<Json[]> {
   let after: string | undefined;
   for (let page = 0; page < 20; page++) {
     const params: Record<string, string> = {
-      fields: "id,name,language,status,category,rejected_reason,quality_score",
+      fields: "id,name,language,status,category,rejected_reason,quality_score,components",
       limit: "100",
     };
     if (after) params.after = after;

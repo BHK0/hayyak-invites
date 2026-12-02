@@ -409,7 +409,7 @@ export function CampaignProgress({ c }: { c: Campaign }) {
       </span>
       {c.counts.failed > 0 && (
         <span className="whitespace-nowrap text-no">
-          لم تصل <span className="tabular-nums">{c.counts.failed}</span>
+          فشلت <span className="tabular-nums">{c.counts.failed}</span>
         </span>
       )}
       {c.counts.uncertain > 0 && (

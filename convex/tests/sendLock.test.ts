@@ -321,7 +321,7 @@ describe("stale claims", () => {
       await ctx.db.patch(r2, { messageId: m2 });
       return { c, r1, r2, m2 };
     });
-    expect(await t.mutation(internal.campaigns.sweepStaleClaims, {})).toEqual({ uncertain: 1, notSent: 1 });
+    expect(await t.mutation(internal.campaigns.sweepStaleClaims, {})).toMatchObject({ uncertain: 1, notSent: 1 });
     const [r1, r2, m2] = await t.run(async (ctx) => [await ctx.db.get(ids.r1), await ctx.db.get(ids.r2), await ctx.db.get(ids.m2)]);
     expect(r1!.status).toBe("uncertain");
     expect(r2!.status).toBe("failed");
@@ -348,6 +348,6 @@ describe("stale claims", () => {
       });
       await ctx.db.insert("campaignRecipients", { campaignId: c, guestId: g1, phone: "966500000001", renderedName: "1", status: "sending", attemptId: "a1", attemptAt: Date.now() - 60_000, queuedAt: 1, updatedAt: 1 });
     });
-    expect(await t.mutation(internal.campaigns.sweepStaleClaims, {})).toEqual({ uncertain: 0, notSent: 0 });
+    expect(await t.mutation(internal.campaigns.sweepStaleClaims, {})).toMatchObject({ uncertain: 0, notSent: 0 });
   });
 });

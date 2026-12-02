@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as assignments from "../assignments.js";
 import type * as auth from "../auth.js";
 import type * as bootstrap from "../bootstrap.js";
 import type * as campaigns from "../campaigns.js";
@@ -18,6 +19,7 @@ import type * as guests from "../guests.js";
 import type * as http from "../http.js";
 import type * as inbox from "../inbox.js";
 import type * as lib_access from "../lib/access.js";
+import type * as lib_assignees from "../lib/assignees.js";
 import type * as lib_audience from "../lib/audience.js";
 import type * as lib_auditText from "../lib/auditText.js";
 import type * as lib_categories from "../lib/categories.js";
@@ -37,8 +39,10 @@ import type * as lib_sheetImport from "../lib/sheetImport.js";
 import type * as lib_signature from "../lib/signature.js";
 import type * as lib_status from "../lib/status.js";
 import type * as lib_store from "../lib/store.js";
+import type * as lib_templateContent from "../lib/templateContent.js";
 import type * as lib_templates from "../lib/templates.js";
 import type * as lib_webhookParse from "../lib/webhookParse.js";
+import type * as maintenance from "../maintenance.js";
 import type * as me from "../me.js";
 import type * as seed from "../seed.js";
 import type * as settings from "../settings.js";
@@ -56,6 +60,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  assignments: typeof assignments;
   auth: typeof auth;
   bootstrap: typeof bootstrap;
   campaigns: typeof campaigns;
@@ -66,6 +71,7 @@ declare const fullApi: ApiFromModules<{
   http: typeof http;
   inbox: typeof inbox;
   "lib/access": typeof lib_access;
+  "lib/assignees": typeof lib_assignees;
   "lib/audience": typeof lib_audience;
   "lib/auditText": typeof lib_auditText;
   "lib/categories": typeof lib_categories;
@@ -85,8 +91,10 @@ declare const fullApi: ApiFromModules<{
   "lib/signature": typeof lib_signature;
   "lib/status": typeof lib_status;
   "lib/store": typeof lib_store;
+  "lib/templateContent": typeof lib_templateContent;
   "lib/templates": typeof lib_templates;
   "lib/webhookParse": typeof lib_webhookParse;
+  maintenance: typeof maintenance;
   me: typeof me;
   seed: typeof seed;
   settings: typeof settings;

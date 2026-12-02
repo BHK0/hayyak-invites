@@ -1,11 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AlertTriangle, FlaskConical, Info, LogOut, OctagonAlert, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, FlaskConical, Info, Link2, LogOut, OctagonAlert, Pencil, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
-import { Badge, Button, ConfirmSheet, IconButton, PageHeader, Panel, Segmented, Spinner, Switch } from "../components/ui";
+import { Avatar, Badge, Button, ConfirmSheet, EmailText, Field, IconButton, PageHeader, Panel, Sheet, Spinner, Switch } from "../components/ui";
 import { useRun, useToast } from "../components/toast";
 import { cx, formatAgo, formatDateTime } from "../lib/format";
-import type { AccountEvent, AuditEntry, DryRunResult, Role } from "../lib/types";
-import { campaignsText, messagesText } from "../lib/arabic";
+import type { AccountEvent, AllowedEmail, Assignee, AuditEntry, DryRunResult, Role } from "../lib/types";
+import { campaignsText, guestsText, messagesText } from "../lib/arabic";
 import type { Tone } from "../lib/labels";
 
 const OFF_PHRASE = "إيقاف وضع التجربة";
@@ -39,18 +39,17 @@ export function SettingsScreen() {
         <TestModeSection />
         {isAdmin && <AccountEventsSection />}
         <EmailsSection />
+        {isAdmin && <AssigneesSection />}
         {isAdmin && <AutoReplySection />}
         {isAdmin && <SheetSection />}
         {isAdmin && <AuditSection />}
         <Section title="حسابك">
-          <Panel className="flex flex-wrap items-center gap-3 p-4">
+          <Panel className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
             <div className="min-w-0 flex-1">
-              <p className="text-right text-[15px] font-medium [overflow-wrap:anywhere]" dir="ltr">
-                {email}
-              </p>
+              <EmailText email={email} className="text-[15px] font-medium" />
               <p className="text-[13px] text-muted">{isAdmin ? "مشرف" : "مساعد"}</p>
             </div>
-            <Button variant="secondary" size="sm" icon={<LogOut className="size-[18px]" />} onClick={() => void signOut()}>
+            <Button variant="secondary" className="w-full sm:w-auto" icon={<LogOut className="size-[18px]" />} onClick={() => void signOut()}>
               تسجيل الخروج
             </Button>
           </Panel>
@@ -77,6 +76,7 @@ function TestModeSection() {
   const toast = useToast();
   const [askOff, setAskOff] = useState(false);
   const [askOn, setAskOn] = useState(false);
+  const settling = s?.testMode ? (s.testModeSettling ?? 0) : 0;
   const lastDigits = s?.testRecipientMasked?.match(/(\d{2,4})\s*$/)?.[1];
 
   return (
@@ -90,7 +90,17 @@ function TestModeSection() {
               {s.testMode ? <FlaskConical className="size-5" /> : <ShieldCheck className="size-5" />}
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-[16px] font-semibold">{s.testMode ? "مفعّل" : "متوقف: الرسائل تصل إلى الضيوف"}</p>
+              <p className="text-[16px] font-semibold">
+                {!s.testMode ? "متوقف: الرسائل تصل إلى الضيوف" : settling ? "جارٍ التفعيل" : "مفعّل"}
+              </p>
+              {settling > 0 && (
+                <p role="status" className="mt-1.5 flex items-start gap-2 rounded-lg bg-warn-soft px-3 py-2 text-[14px] leading-6 text-warn">
+                  <Spinner className="mt-1 size-4 shrink-0 text-warn" />
+                  <span>
+                    جارٍ التفعيل: {messagesText(settling)} سُلّمت إلى واتساب قبل التفعيل ولا يمكن استرجاعها. يكتمل خلال دقائق.
+                  </span>
+                </p>
+              )}
               <p className="mt-0.5 text-[14px] leading-6 text-ink-2">
                 {s.testMode ? (
                   <>
@@ -150,7 +160,10 @@ function TestModeSection() {
             r.pausedCampaigns ? `أُوقفت ${campaignsText(r.pausedCampaigns)}` : "",
             r.cancelledMessages ? `أُلغيت ${messagesText(r.cancelledMessages)}` : "",
           ].filter(Boolean);
-          toast.ok(`فُعّل وضع التجربة${bits.length ? `. ${bits.join("، ")}.` : "."}`);
+          const inFlight = r.inFlight
+            ? ` ${messagesText(r.inFlight)} سُلّمت إلى واتساب قبل التفعيل ولا يمكن استرجاعها.`
+            : "";
+          toast.ok(`فُعّل وضع التجربة${bits.length ? `. ${bits.join("، ")}.` : "."}${inFlight}`);
         }}
       />
     </Section>
@@ -248,20 +261,31 @@ function AccountEventsSection() {
 
 /* ---------- Allowed emails ---------- */
 
+const ROLE_LABEL: Record<Role, string> = { admin: "مشرف", member: "مساعد", inbox: "محادثات فقط" };
+const ROLE_HELP: Record<Role, string> = {
+  admin: "كل شيء: الإرسال للمجموعات، القوالب، الإعدادات.",
+  member: "يرد على الضيوف، ويضيف ويعدّل بياناتهم، ويرسل قالبًا لمحادثة واحدة.",
+  inbox: "يرى محادثات ضيوف المسؤول المربوط ببريده فقط، ويرد عليهم بالكتابة ما دامت نافذة الـ24 ساعة مفتوحة، ولا يرسل قوالب.",
+};
+
 function EmailsSection() {
   const b = useBackend();
   const { isAdmin, email: myEmail } = useSession();
   const list = b.useAllowedEmails();
+  const owners = b.useAssignees(isAdmin);
   const a = b.useSettingsActions();
-  const { run, act, busy } = useRun();
-  const toast = useToast();
-  const [email, setEmail] = useState("");
-  const [role, setRole] = useState<Role>("member");
+  const { run } = useRun();
+  const [editing, setEditing] = useState<AllowedEmail | "new" | null>(null);
+  const ownerOf = (e: AllowedEmail) => e.assigneeName ?? owners?.find((o) => o.email === e.email)?.name;
   const [remove, setRemove] = useState<string | null>(null);
   const full = (list?.length ?? 0) >= 4;
 
   return (
-    <Section title="من يدخل التطبيق" sub="أربعة عناوين بحد أقصى. المساعد يرد على الضيوف ويعدّل بياناتهم، والمشرف يرسل ويغيّر الإعدادات." aside={list && <span className="num shrink-0 text-[13px] text-muted">{list.length}/4</span>}>
+    <Section
+      title="من يدخل التطبيق"
+      sub="أربعة عناوين بحد أقصى."
+      aside={list && <span className="shrink-0 text-[13px] text-muted tabular-nums">{list.length}/4</span>}
+    >
       <Panel>
         {list === undefined ? (
           <div className="p-4">
@@ -269,90 +293,60 @@ function EmailsSection() {
           </div>
         ) : (
           <ul className="divide-y divide-line">
-            {list.map((e) => (
-              <li key={e.email} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
-                <div className="min-w-0 flex-1 basis-48">
-                  <p className="text-right text-[15px] [overflow-wrap:anywhere]" dir="ltr">
-                    {e.email}
-                  </p>
-                  <p className="text-[12px] text-muted">
-                    {e.permanent ? "المشرف الدائم" : e.email === myEmail ? "أنت" : e.addedAt ? `أُضيف ${formatAgo(e.addedAt)}` : ""}
-                  </p>
-                </div>
-                {isAdmin && !e.permanent ? (
-                  <div className="flex items-center gap-1">
-                    <div className="w-40">
-                      <Segmented<Role>
-                        label={`دور ${e.email}`}
-                        value={e.role}
-                        onChange={(r) => act(`role:${e.email}`, () => a.setRole(e.email, r), "تغيّر الدور")}
-                        options={[
-                          { value: "member", label: "مساعد" },
-                          { value: "admin", label: "مشرف" },
-                        ]}
-                      />
+            {list.map((e) => {
+              const inactive = e.active === false;
+              return (
+                <li key={e.email} className={cx("px-4 py-3", inactive && "bg-sunk/50")}>
+                  <div className="flex items-start gap-3">
+                    <div className={cx("min-w-0 flex-1", inactive && "opacity-60")}>
+                      <EmailText email={e.email} className="text-[15px]" />
+                      <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted">
+                        <Badge tone={e.role === "admin" ? "pine" : e.role === "inbox" ? "info" : "wait"}>{ROLE_LABEL[e.role]}</Badge>
+                        {ownerOf(e) && <span>مسؤول: {ownerOf(e)}</span>}
+                        <span>{e.permanent ? "المشرف الدائم" : e.email === myEmail ? "أنت" : e.addedAt ? `أُضيف ${formatAgo(e.addedAt)}` : ""}</span>
+                      </p>
                     </div>
-                    <IconButton label={`إزالة ${e.email}`} tone="danger" onClick={() => setRemove(e.email)}>
-                      <Trash2 className="size-5" />
-                    </IconButton>
+                    {isAdmin && !e.permanent && (
+                      <div className="flex shrink-0 items-center">
+                        <IconButton label={`تعديل ${e.email}`} onClick={() => setEditing(e)}>
+                          <Pencil className="size-[18px]" />
+                        </IconButton>
+                        <IconButton label={`إزالة ${e.email}`} tone="danger" onClick={() => setRemove(e.email)}>
+                          <Trash2 className="size-5" />
+                        </IconButton>
+                      </div>
+                    )}
                   </div>
-                ) : (
-                  <Badge tone={e.role === "admin" ? "pine" : "wait"}>{e.role === "admin" ? "مشرف" : "مساعد"}</Badge>
-                )}
-              </li>
-            ))}
+                  {inactive && (
+                    <p className="mt-2 text-[13px] leading-5 text-warn">لا يدخل: تجاوز الحد الأقصى (أربعة عناوين). أزل عنوانًا آخر ليعمل.</p>
+                  )}
+                  {!inactive && e.role === "inbox" && owners && !ownerOf(e) && (
+                    <p className="mt-2 flex items-start gap-1.5 rounded-lg bg-warn-soft px-3 py-2 text-[13px] leading-5 text-warn">
+                      <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+                      لن يرى أي محادثة حتى يُربط بمسؤول (من قسم «المسؤولون» أدناه).
+                    </p>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
         {isAdmin && (
-          <form
-            className="space-y-2 border-t border-line p-4"
-            onSubmit={(ev) => {
-              ev.preventDefault();
-              const v = email.trim().toLowerCase();
-              if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) {
-                toast.error(new Error("اكتب بريدًا إلكترونيًا صحيحًا."));
-                return;
-              }
-              act("add", async () => {
-                await a.addEmail(v, role);
-                setEmail("");
-              }, "أُضيف البريد");
-            }}
-          >
-            <label className="label" htmlFor="new-email">
-              إضافة بريد
-            </label>
-            <input
-              id="new-email"
-              type="email"
-              dir="ltr"
-              className="field text-start"
-              placeholder="name@gmail.com"
-              value={email}
+          <div className="border-t border-line p-4">
+            <Button
+              variant="secondary"
+              className="w-full sm:w-auto"
               disabled={full}
-              onChange={(ev) => setEmail(ev.target.value)}
-              autoComplete="off"
-            />
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="min-w-44 flex-1">
-                <Segmented<Role>
-                  label="الدور"
-                  value={role}
-                  onChange={setRole}
-                  options={[
-                    { value: "member", label: "مساعد" },
-                    { value: "admin", label: "مشرف" },
-                  ]}
-                />
-              </div>
-              <Button type="submit" size="sm" disabled={full || !email.trim()} busy={busy === "add"} icon={<Plus className="size-[18px]" />}>
-                إضافة
-              </Button>
-            </div>
+              icon={<Plus className="size-[18px]" />}
+              onClick={() => setEditing("new")}
+            >
+              إضافة بريد
+            </Button>
             {full && <p className="hint">وصلت إلى الحد الأقصى. أزل بريدًا لإضافة غيره.</p>}
-          </form>
+          </div>
         )}
       </Panel>
+      {editing && <AccountSheet key={editing === "new" ? "new" : editing.email} account={editing} onClose={() => setEditing(null)} />}
       <ConfirmSheet
         open={!!remove}
         onClose={() => setRemove(null)}
@@ -361,7 +355,7 @@ function EmailsSection() {
         confirmLabel="إزالة"
         text={
           <>
-            يفقد <span dir="ltr" className="font-medium text-ink">{remove}</span> الدخول إلى التطبيق فورًا.
+            يفقد {remove && <EmailText email={remove} className="font-medium text-ink" />} الدخول إلى التطبيق فورًا، ويُسجَّل خروجه.
           </>
         }
         onConfirm={async () => {
@@ -369,6 +363,233 @@ function EmailsSection() {
         }}
       />
     </Section>
+  );
+}
+
+/** Add an email, or change its account type and (for "محادثات فقط") its categories. */
+function AccountSheet({ account, onClose }: { account: AllowedEmail | "new"; onClose: () => void }) {
+  const a = useBackend().useSettingsActions();
+  const { run, busy } = useRun();
+  const isNew = account === "new";
+  const [email, setEmail] = useState(isNew ? "" : account.email);
+  const [role, setRole] = useState<Role>(isNew ? "member" : account.role);
+  const [touched, setTouched] = useState(false);
+  const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+
+  const save = async () => {
+    setTouched(true);
+    if (!emailOk) return;
+    const e = email.trim().toLowerCase();
+    try {
+      if (isNew) await run("acct", () => a.addEmail(e, role), "أُضيف البريد");
+      else await run("acct", () => a.setRole(e, role), "حُفظ التعديل");
+      onClose();
+    } catch {
+      /* toast shown */
+    }
+  };
+
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title={isNew ? "إضافة بريد" : "تعديل الحساب"}
+      footer={
+        <div className="flex gap-2">
+          <Button className="flex-1" busy={busy === "acct"} onClick={save}>
+            {isNew ? "إضافة" : "حفظ"}
+          </Button>
+          <Button variant="secondary" onClick={onClose}>
+            إلغاء
+          </Button>
+        </div>
+      }
+    >
+      <div className="space-y-5">
+        {isNew ? (
+          <Field label="البريد (حساب Google)" error={touched && !emailOk ? "اكتب بريدًا إلكترونيًا صحيحًا." : null}>
+            {(id) => (
+              <input
+                id={id}
+                type="email"
+                dir="ltr"
+                className="field text-left"
+                placeholder="name@gmail.com"
+                value={email}
+                onChange={(ev) => setEmail(ev.target.value)}
+                autoComplete="off"
+                autoCapitalize="off"
+              />
+            )}
+          </Field>
+        ) : (
+          <EmailText email={email} className="text-[16px] font-medium" />
+        )}
+
+        <fieldset>
+          <legend className="label">نوع الحساب</legend>
+          <div role="radiogroup" className="space-y-2">
+            {(["admin", "member", "inbox"] as const).map((r) => (
+              <button
+                key={r}
+                type="button"
+                role="radio"
+                aria-checked={role === r}
+                onClick={() => setRole(r)}
+                className={cx(
+                  "flex w-full items-start gap-3 rounded-xl border px-3.5 py-3 text-start transition-colors",
+                  role === r ? "border-pine bg-pine-soft/50" : "border-line hover:border-line-strong",
+                )}
+              >
+                <span
+                  className={cx(
+                    "mt-1 flex size-5 shrink-0 items-center justify-center rounded-full border-2",
+                    role === r ? "border-pine" : "border-line-strong",
+                  )}
+                  aria-hidden
+                >
+                  {role === r && <span className="size-2.5 rounded-full bg-pine" />}
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[15px] font-semibold">{ROLE_LABEL[r]}</span>
+                  <span className="block text-[13px] leading-5 text-muted">{ROLE_HELP[r]}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </fieldset>
+
+        {role === "inbox" && (
+          <p className="rounded-lg bg-info-soft px-3 py-2.5 text-[13px] leading-5 text-info">
+            بعد الإضافة اربط هذا البريد بأحد المسؤولين في قسم «المسؤولون»، وإلا فلن يرى أي محادثة.
+          </p>
+        )}
+      </div>
+    </Sheet>
+  );
+}
+
+/* ---------- Owners ---------- */
+
+/**
+ * The four organisers who each look after a share of the guests. Linking an allowed email to an
+ * owner lets that person see the conversations of exactly those guests.
+ */
+function AssigneesSection() {
+  const b = useBackend();
+  const { isAdmin } = useSession();
+  const owners = b.useAssignees(true);
+  const [editing, setEditing] = useState<Assignee | null>(null);
+  return (
+    <Section id="owners" title="المسؤولون" sub="كل ضيف له مسؤول. من يُربط بريده بمسؤول يرى محادثات ضيوفه في صندوقه.">
+      <Panel>
+        {owners === undefined ? (
+          <div className="p-4">
+            <Spinner />
+          </div>
+        ) : (
+          <ul className="divide-y divide-line">
+            {owners.map((o) => (
+              <li key={o._id} className="flex items-start gap-3 px-4 py-3">
+                <Avatar name={o.name} className="mt-0.5" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-[15px] leading-6 font-semibold">{o.name}</p>
+                  <p className="text-[13px] text-muted">{guestsText(o.guestCount)}</p>
+                  {o.email ? (
+                    <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[13px] text-ink-2">
+                      <Link2 className="size-3.5 shrink-0 text-pine" aria-hidden />
+                      <EmailText email={o.email} />
+                    </p>
+                  ) : (
+                    <p className="mt-0.5 text-[13px] text-muted">غير مربوط ببريد</p>
+                  )}
+                </div>
+                {isAdmin && (
+                  <IconButton label={`تعديل ${o.name}`} onClick={() => setEditing(o)}>
+                    <Pencil className="size-[18px]" />
+                  </IconButton>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+      {editing && <AssigneeSheet key={editing._id} owner={editing} onClose={() => setEditing(null)} />}
+    </Section>
+  );
+}
+
+function AssigneeSheet({ owner, onClose }: { owner: Assignee; onClose: () => void }) {
+  const b = useBackend();
+  const a = b.useSettingsActions();
+  const emails = b.useAllowedEmails();
+  const owners = b.useAssignees(true);
+  const { run, busy } = useRun();
+  const [name, setName] = useState(owner.name);
+  const [email, setEmail] = useState(owner.email ?? "");
+  const takenBy = (e: string) => owners?.find((o) => o._id !== owner._id && o.email === e)?.name;
+
+  const save = async () => {
+    try {
+      if (name.trim() && name.trim() !== owner.name) await run("owner", () => a.renameAssignee(owner._id, name.trim()));
+      if ((email || null) !== (owner.email ?? null)) await run("owner", () => a.setAssigneeEmail(owner._id, email || null));
+      onClose();
+    } catch {
+      /* toast shown */
+    }
+  };
+
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title="تعديل المسؤول"
+      footer={
+        <div className="flex gap-2">
+          <Button className="flex-1" busy={busy === "owner"} disabled={!name.trim()} onClick={save}>
+            حفظ
+          </Button>
+          <Button variant="secondary" onClick={onClose}>
+            إلغاء
+          </Button>
+        </div>
+      }
+    >
+      <div className="space-y-5">
+        <Field label="الاسم">{(id) => <input id={id} className="field" value={name} onChange={(e) => setName(e.target.value)} />}</Field>
+        <fieldset>
+          <legend className="label">البريد المربوط</legend>
+          <div role="radiogroup" className="divide-y divide-line rounded-xl border border-line">
+            {[{ email: "" }, ...(emails ?? [])].map((x) => {
+              const sel = email === x.email;
+              const other = x.email ? takenBy(x.email) : undefined;
+              return (
+                <button
+                  key={x.email || "none"}
+                  type="button"
+                  role="radio"
+                  aria-checked={sel}
+                  onClick={() => setEmail(x.email)}
+                  className={cx("flex min-h-12 w-full items-center gap-3 px-3.5 py-2 text-start", sel && "bg-pine-soft/50")}
+                >
+                  <span
+                    className={cx("flex size-5 shrink-0 items-center justify-center rounded-full border-2", sel ? "border-pine" : "border-line-strong")}
+                    aria-hidden
+                  >
+                    {sel && <span className="size-2.5 rounded-full bg-pine" />}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    {x.email ? <EmailText email={x.email} className="text-[15px]" /> : <span className="text-[15px]">بلا ربط</span>}
+                    {other && <span className="block text-[12px] text-warn">مربوط الآن بـ{other}، وسيُفكّ عنه</span>}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="hint">صاحب البريد المربوط يرى محادثات ضيوف {owner.name}. يُضاف البريد أولًا في «من يدخل التطبيق».</p>
+        </fieldset>
+      </div>
+    </Sheet>
   );
 }
 
@@ -631,9 +852,7 @@ function AuditSection() {
                 <p className="text-[15px] leading-6">{auditSentence(e)}</p>
                 <p className="mt-0.5 flex flex-wrap gap-x-2 text-[12px] text-muted">
                   <span>{formatAgo(e.at)}</span>
-                  <span dir="ltr" className="[overflow-wrap:anywhere]">
-                    {e.actorEmail}
-                  </span>
+                  <EmailText email={e.actorEmail} />
                 </p>
               </li>
             ))}

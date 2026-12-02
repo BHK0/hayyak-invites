@@ -1,7 +1,7 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
-export const vRole = v.union(v.literal("admin"), v.literal("member"));
+export const vRole = v.union(v.literal("admin"), v.literal("member"), v.literal("inbox"));
 export const vRsvp = v.union(v.literal("none"), v.literal("confirmed"), v.literal("declined"));
 export const vRsvpSource = v.union(v.literal("button"), v.literal("manual"), v.literal("import"));
 export const vTemplatePurpose = v.union(
@@ -92,9 +92,21 @@ export default defineSchema({
   allowedEmails: defineTable({
     email: v.string(), // lower-case
     role: vRole,
+    /** DEPRECATED (round 4). Ignored: the inbox role is scoped by the owner linked to its email. Kept so old rows validate. */
+    categories: v.optional(v.array(v.string())),
     addedBy: v.string(),
     addedAt: v.number(),
   }).index("by_email", ["email"]),
+
+  // The people who own (follow up with) guests. An inbox-role account sees the guests of the owner
+  // linked to its email.
+  assignees: defineTable({
+    name: v.string(),
+    order: v.number(),
+    email: v.optional(v.string()), // lower-case; unique when set (enforced in settings.setAssigneeEmail)
+  })
+    .index("by_order", ["order"])
+    .index("by_email", ["email"]),
 
   settings: defineTable({
     testMode: v.boolean(),
@@ -145,11 +157,17 @@ export default defineSchema({
     order: v.number(),
     isTest: v.boolean(),
     source: v.optional(vGuestSource),
+    /** The owner who follows up with this guest (optional). */
+    assigneeId: v.optional(v.id("assignees")),
+    /** Last automatic thank-you per answer value (cooldown 12 h). */
+    autoReplyConfirmedAt: v.optional(v.number()),
+    autoReplyDeclinedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_phone", ["phone"])
     .index("by_category_order", ["category", "order"])
+    .index("by_assignee", ["assigneeId"])
     .index("by_isTest", ["isTest"]),
 
   templates: defineTable({
@@ -188,6 +206,11 @@ export default defineSchema({
     ),
     /** Body text Meta reports after a components update (message_template_components_update). */
     metaBodyText: v.optional(v.string()),
+    componentsEventAt: v.optional(v.number()),
+    /** Earlier bodies replaced by Meta's approved text. */
+    bodyHistory: v.optional(v.array(v.object({ bodyText: v.string(), replacedAt: v.number(), source: v.string() }))),
+    contentChangedAt: v.optional(v.number()),
+    contentChangeAcknowledgedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -276,12 +299,17 @@ export default defineSchema({
     billable: v.optional(v.boolean()),
     /** The campaign attempt this message belongs to (campaign sends only). */
     attemptId: v.optional(v.string()),
+    /** A test send (test-mode campaign, single test send, or any send made while test mode was on). */
+    isTest: v.optional(v.boolean()),
+    /** A manual template send the user confirmed despite a possible duplicate. */
+    duplicateConfirmed: v.optional(v.boolean()),
     dispatchAt: v.optional(v.number()),
     createdAt: v.number(),
     statusAt: v.optional(v.number()),
   })
     .index("by_conversation", ["conversationId", "createdAt"])
     .index("by_status", ["status", "createdAt"])
+    .index("by_phone", ["phone", "createdAt"])
     .index("by_waMessageId", ["waMessageId"]),
 
   // Full per-message history: local steps (queued, blocked, api_accepted, api_error) and
@@ -338,6 +366,7 @@ export default defineSchema({
     repeats: v.optional(v.number()),
   })
     .index("by_eventKey", ["eventKey"])
+    .index("by_field_at", ["field", "at"])
     .index("by_receivedAt", ["receivedAt"])
     .index("by_field", ["field", "receivedAt"]),
 });

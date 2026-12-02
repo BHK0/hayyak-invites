@@ -174,6 +174,7 @@ function buildConversations(guests: Guest[]): Conversation[] {
       phone: g.phone,
       guestId: g._id,
       guestName: g.name,
+      guestCategory: g.category,
       profileName: g.name.split(" ")[0],
       lastInboundAt: last,
       lastMessageAt: last,
@@ -195,6 +196,8 @@ function buildConversations(guests: Guest[]): Conversation[] {
     phone: guests[0].phone,
     guestId: guests[0]._id,
     guestName: guests[0].name,
+    guestIsTest: true,
+    guestCategory: guests[0].category,
     lastMessageAt: MOCK_NOW - 3 * H,
     lastPreview: "قالب: تأكيد الحضور",
     unreadCount: 0,
@@ -226,10 +229,10 @@ function buildMessages(convs: Conversation[], templates: Template[], guests: Gue
         kind: "template",
         body: templates[1].bodyText.replace("{{1}}", name),
         buttons: templates[1].buttons.map((b) => b.text),
-        status: c._id === "c00" ? "blocked" : c._id === "c03" ? "uncertain" : c._id === "c02" ? "delivered" : "read",
+        status: c._id === "c06" ? "blocked" : c._id === "c03" ? "uncertain" : c._id === "c02" ? "delivered" : "read",
         errorArabic:
-          c._id === "c00"
-            ? "حُجبت لأن وضع التجربة مفعّل والرقم ليس رقم التجربة."
+          c._id === "c06"
+            ? "محجوبة: وضع التجربة مفعّل، والرسائل لا تُرسل إلا إلى رقم التجربة."
             : c._id === "c03"
               ? "لا نعرف إن وصلت: انقطع الاتصال بواتساب قبل أن يصل الرد. تحقّق قبل إعادة الإرسال."
               : undefined,
@@ -298,7 +301,7 @@ function buildCampaigns(guests: Guest[]): { campaigns: Campaign[]; recipients: R
         status === "failed"
           ? "تعذّر التسليم: الرقم غير مسجّل في واتساب، أو تطبيقه قديم، أو لم يقبل الشروط الجديدة."
           : status === "blocked"
-            ? "حُجبت لأن وضع التجربة مفعّل والرقم ليس رقم التجربة."
+            ? "محجوبة: وضع التجربة مفعّل، والرسائل لا تُرسل إلا إلى رقم التجربة."
             : status === "uncertain"
               ? "لا نعرف إن وصلت: انقطع الاتصال بواتساب قبل أن يصل الرد."
               : undefined,
@@ -339,6 +342,8 @@ function buildCampaigns(guests: Guest[]): { campaigns: Campaign[]; recipients: R
         createdAt: MOCK_NOW - 3 * H,
         testMode: false,
         pausedReason: "أوقفه المنظّم",
+        // one failed recipient already has a WhatsApp id, so only the others can be retried
+        retryableFailed: Math.max(0, rec1.filter((r) => r.status === "failed").length - 1),
       },
       {
         _id: "k2",
@@ -375,7 +380,15 @@ export function buildFixtures() {
   const allowed: AllowedEmail[] = [
     { email: "organiser@example.com", role: "admin", permanent: true },
     { _id: "e1", email: "helper.one@example.com", role: "member", permanent: false, addedBy: "organiser@example.com", addedAt: MOCK_NOW - 72 * H },
-    { _id: "e2", email: "helper.two@example.com", role: "admin", permanent: false, addedBy: "organiser@example.com", addedAt: MOCK_NOW - 48 * H },
+    {
+      _id: "e3",
+      email: "reception.desk@example.com",
+      role: "inbox",
+      permanent: false,
+      active: true,
+      addedBy: "organiser@example.com",
+      addedAt: MOCK_NOW - 24 * H,
+    },
   ];
   const audit: AuditEntry[] = [
     { _id: "a1", at: MOCK_NOW - 3 * H, actorEmail: "organiser@example.com", action: "campaign.pause", detail: "retirement_rsvp", text: "أوقف عبدالرحمن حملة «تأكيد الحضور» مؤقتًا" },
@@ -467,6 +480,39 @@ export function buildFixtures() {
                     .map((st, i) => ({ status: st, at: t - 600_000 + i * 90_000 }));
     }
   }
-  return { guests, templates, conversations, messages, campaigns, recipients, settings, allowed, audit, sheet, accountEvents, events };
+  // A guest's invitation state follows what their chat shows (the invitation is the first template message).
+  for (const c of conversations) {
+    const g = guests.find((x) => x._id === c.guestId);
+    const invite = messages[c._id]?.find((m) => m.direction === "out" && m.kind === "template");
+    // a button press in the chat is the guest's answer
+    const press = [...(messages[c._id] ?? [])].reverse().find((m) => m.direction === "in" && m.kind === "button");
+    if (g && press) {
+      g.rsvp = press.body === "اعتذار" ? "declined" : "confirmed";
+      g.rsvpAt = press.createdAt;
+      g.rsvpSource = "button";
+    }
+    if (g && invite) {
+      g.invitationSentAt ??= invite.createdAt;
+      const st = invite.status;
+      g.delivery =
+        st === "queued" || st === "dispatching" || st === "received" ? "sending" : st === "blocked" ? "none" : st;
+    }
+  }
+  // the four organisers who each look after a share of the guests (made-up guests, real owner names)
+  const assignees: Array<{ _id: string; name: string; email?: string }> = [
+    { _id: "as1", name: "إبراهيم الدبيان", email: "organiser@example.com" },
+    { _id: "as2", name: "عبدالعزيز الأحمد" },
+    { _id: "as3", name: "إبراهيم المقبل", email: "reception.desk@example.com" },
+    { _id: "as4", name: "أبو نورة المحيميد" },
+  ];
+  guests.forEach((g, i) => {
+    if (g.isTest) return;
+    const a = assignees[i % 4];
+    g.assigneeId = a._id;
+    g.assigneeName = a.name;
+  });
+  templates[0].contentChangePending = true;
+  templates[0].contentChangedAt = MOCK_NOW - 3 * H;
+  return { guests, templates, conversations, messages, campaigns, recipients, settings, allowed, audit, sheet, accountEvents, events, assignees };
 }
 export type Fixtures = ReturnType<typeof buildFixtures>;

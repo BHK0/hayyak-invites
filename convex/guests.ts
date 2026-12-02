@@ -2,12 +2,13 @@ import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import { requireAdmin, requireUser } from "./lib/access";
+import { requireAdmin, requireStaff } from "./lib/access";
 import { CATEGORIES, isCategory } from "./lib/categories";
+import { listAssignees } from "./lib/assignees";
 import { userError } from "./lib/errors";
 import { normalizeSaudiMobile } from "./lib/phone";
 import { sortForSheet } from "./lib/mirror";
-import { audit, markMirrorDirty } from "./lib/store";
+import { audit, markMirrorDirty, recountCampaign } from "./lib/store";
 import { vRsvp } from "./schema";
 
 export type InvitationDelivery = "none" | "sending" | "sent" | "delivered" | "read" | "failed" | "uncertain";
@@ -42,7 +43,8 @@ async function withConversation(ctx: QueryCtx, g: Doc<"guests">, invitationTempl
     const latest = msgs.find((m) => m.direction === "out" && m.templateId && invitationTemplates.has(m.templateId) && m.status !== "blocked");
     invitationDelivery = deliveryOf(latest?.status);
   }
-  return { ...g, conversationId: conv?._id, invitationDelivery };
+  const owner = g.assigneeId ? await ctx.db.get(g.assigneeId) : null;
+  return { ...g, conversationId: conv?._id, invitationDelivery, assigneeName: owner?.name };
 }
 
 async function invitationTemplateIds(ctx: QueryCtx) {
@@ -65,21 +67,28 @@ function matchesSearch(g: Doc<"guests">, search: string | undefined) {
 export const counts = query({
   args: { search: v.optional(v.string()), rsvp: v.optional(vRsvp) },
   handler: async (ctx, { search, rsvp }) => {
-    await requireUser(ctx);
+    await requireStaff(ctx);
     const all = (await ctx.db.query("guests").collect()).filter((g) => (!rsvp || g.rsvp === rsvp) && matchesSearch(g, search));
     const real = all.filter((g) => !g.isTest);
     return {
       total: real.length,
       byCategory: CATEGORIES.map((category) => ({ category, count: real.filter((g) => g.category === category).length })),
+      byAssignee: (await listAssignees(ctx)).map((a) => ({ assigneeId: a._id, name: a.name, count: real.filter((g) => g.assigneeId === a._id).length })),
+      unassigned: real.filter((g) => !g.assigneeId).length,
       testGuests: all.length - real.length,
     };
   },
 });
 
 export const list = query({
-  args: { search: v.optional(v.string()), category: v.optional(v.string()), rsvp: v.optional(vRsvp) },
-  handler: async (ctx, { search, category, rsvp }) => {
-    await requireUser(ctx);
+  args: {
+    search: v.optional(v.string()),
+    category: v.optional(v.string()),
+    rsvp: v.optional(vRsvp),
+    assigneeId: v.optional(v.union(v.id("assignees"), v.literal("none"))),
+  },
+  handler: async (ctx, { search, category, rsvp, assigneeId }) => {
+    await requireStaff(ctx);
     let guests = category
       ? await ctx.db
           .query("guests")
@@ -87,6 +96,8 @@ export const list = query({
           .collect()
       : await ctx.db.query("guests").collect();
     if (rsvp) guests = guests.filter((g) => g.rsvp === rsvp);
+    // Owner filters cover real guests only (test guests never have an owner).
+    if (assigneeId) guests = guests.filter((g) => !g.isTest && (assigneeId === "none" ? !g.assigneeId : g.assigneeId === assigneeId));
     guests = guests.filter((g) => matchesSearch(g, search));
     // Test guests first (badge), then the sheet order.
     const sorted = [...guests.filter((g) => g.isTest), ...sortForSheet(guests.filter((g) => !g.isTest))];
@@ -98,7 +109,7 @@ export const list = query({
 export const get = query({
   args: { id: v.id("guests") },
   handler: async (ctx, { id }) => {
-    await requireUser(ctx);
+    await requireStaff(ctx);
     const g = await ctx.db.get(id);
     return g ? await withConversation(ctx, g, await invitationTemplateIds(ctx)) : null;
   },
@@ -111,7 +122,13 @@ const vGuestInput = {
   greetingName: v.optional(v.string()),
   notes: v.optional(v.string()),
   rsvp: v.optional(vRsvp),
+  /** Owner; null = none. On update, omit to keep the current owner. */
+  assigneeId: v.optional(v.union(v.id("assignees"), v.null())),
 };
+
+async function checkAssignee(ctx: MutationCtx, id: Id<"assignees"> | null | undefined) {
+  if (id && !(await ctx.db.get(id))) throw userError("المسؤول غير موجود");
+}
 
 function clean(input: { name: string; phone: string; category: string; greetingName?: string; notes?: string }) {
   const name = input.name.trim();
@@ -144,6 +161,25 @@ async function nextOrder(ctx: MutationCtx, category: string) {
 }
 
 /** Link an existing conversation for this number to the guest. */
+export const GUEST_CHANGED = "تغيّر رقم الضيف أو حُذف بعد المعاينة";
+
+/** Cancel this guest's queued campaign rows (their phone/greeting were reviewed before the change). */
+async function blockQueuedRows(ctx: MutationCtx, guestId: Id<"guests">) {
+  const rows = await ctx.db
+    .query("campaignRecipients")
+    .withIndex("by_guest", (q) => q.eq("guestId", guestId))
+    .collect();
+  const now = Date.now();
+  const campaigns = new Set<Id<"campaigns">>();
+  for (const r of rows) {
+    if (r.status !== "queued") continue;
+    await ctx.db.patch(r._id, { status: "blocked", errorCode: "guest_changed", errorMessage: GUEST_CHANGED, failedAt: now, updatedAt: now });
+    campaigns.add(r.campaignId);
+  }
+  for (const c of campaigns) await recountCampaign(ctx, c);
+  return rows.length;
+}
+
 /** Detach the conversation of a guest's old number (if it pointed at this guest). */
 async function unlinkConversation(ctx: MutationCtx, phone: string, guestId: Id<"guests">) {
   const conv = await ctx.db
@@ -164,9 +200,10 @@ async function linkConversation(ctx: MutationCtx, phone: string, guestId: Id<"gu
 export const create = mutation({
   args: vGuestInput,
   handler: async (ctx, input) => {
-    const me = await requireUser(ctx);
+    const me = await requireStaff(ctx);
     const c = clean(input);
     await assertPhoneFree(ctx, c.phone);
+    await checkAssignee(ctx, input.assigneeId);
     const now = Date.now();
     const rsvp = input.rsvp ?? "none";
     const id = await ctx.db.insert("guests", {
@@ -176,6 +213,7 @@ export const create = mutation({
       rsvpSource: rsvp !== "none" ? "manual" : undefined,
       order: await nextOrder(ctx, c.category),
       isTest: false,
+      assigneeId: input.assigneeId ?? undefined,
       source: "manual",
       createdAt: now,
       updatedAt: now,
@@ -190,7 +228,7 @@ export const create = mutation({
 export const update = mutation({
   args: { id: v.id("guests"), ...vGuestInput },
   handler: async (ctx, { id, ...input }) => {
-    const me = await requireUser(ctx);
+    const me = await requireStaff(ctx);
     const g = await ctx.db.get(id);
     if (!g) throw userError("الضيف غير موجود");
     const c = clean(input);
@@ -206,11 +244,19 @@ export const update = mutation({
       patch.rsvpAt = now;
       patch.rsvpSource = "manual";
     }
+    if (input.assigneeId !== undefined && (input.assigneeId ?? undefined) !== g.assigneeId) {
+      await checkAssignee(ctx, input.assigneeId);
+      patch.assigneeId = input.assigneeId ?? undefined;
+      const owner = input.assigneeId ? await ctx.db.get(input.assigneeId) : null;
+      await audit(ctx, me.email, "guest.assign", `${c.name} ← ${owner?.name ?? "بلا مسؤول"}`);
+    }
     await ctx.db.patch(id, patch);
     if (c.phone !== g.phone) {
-      // Same transaction: the old number's conversation no longer belongs to this guest.
+      // Same transaction: the old number's conversation no longer belongs to this guest, and
+      // queued sends reviewed with the old number are cancelled.
       await unlinkConversation(ctx, g.phone, id);
       await linkConversation(ctx, c.phone, id);
+      await blockQueuedRows(ctx, id);
     }
     await audit(ctx, me.email, "guest.update", c.name);
     if (!g.isTest) await markMirrorDirty(ctx);
@@ -221,7 +267,7 @@ export const update = mutation({
 export const setRsvp = mutation({
   args: { id: v.id("guests"), rsvp: vRsvp },
   handler: async (ctx, { id, rsvp }) => {
-    const me = await requireUser(ctx);
+    const me = await requireStaff(ctx);
     const g = await ctx.db.get(id);
     if (!g) throw userError("الضيف غير موجود");
     if (g.rsvp === rsvp) return null;
@@ -243,6 +289,7 @@ export const remove = mutation({
       .withIndex("by_phone", (q) => q.eq("phone", g.phone))
       .unique();
     if (conv?.guestId === id) await ctx.db.patch(conv._id, { guestId: undefined });
+    await blockQueuedRows(ctx, id);
     await ctx.db.delete(id);
     await audit(ctx, me.email, "guest.remove", g.name);
     if (!g.isTest) await markMirrorDirty(ctx);

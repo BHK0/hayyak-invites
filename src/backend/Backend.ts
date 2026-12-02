@@ -1,5 +1,6 @@
 import type {
   AccountEvent,
+  Assignee,
   AllowedEmail,
   Audience,
   AuditEntry,
@@ -11,6 +12,8 @@ import type {
   Guest,
   GuestCounts,
   GuestInput,
+  InboxFilter,
+  InboxFilters,
   ImportResult,
   Me,
   Message,
@@ -48,7 +51,9 @@ export interface Backend {
 
   useDashboard(): Dashboard | undefined;
 
-  useGuests(filter: { search?: string; category?: string; rsvp?: Rsvp }): Guest[] | undefined;
+  useGuests(filter: { search?: string; category?: string; rsvp?: Rsvp; assigneeId?: string }): Guest[] | undefined;
+  /** admin only (pass false for others so nothing is requested) */
+  useAssignees(enabled?: boolean): Assignee[] | undefined;
   useGuestCounts(filter: { search?: string; rsvp?: Rsvp }): GuestCounts | undefined;
   useGuestActions(): {
     create(input: GuestInput): Promise<unknown>;
@@ -63,6 +68,7 @@ export interface Backend {
     remove(id: string): Promise<unknown>;
     submit(id: string): Promise<unknown>;
     refresh(): Promise<unknown>;
+    acknowledgeContentChange(id: string): Promise<unknown>;
   };
 
   useCampaigns(): Campaign[] | undefined;
@@ -73,7 +79,7 @@ export interface Backend {
     start(templateId: string, audience: Audience, previewToken?: string): Promise<string>;
     pause(id: string): Promise<unknown>;
     resume(id: string): Promise<unknown>;
-    retryFailed(id: string): Promise<unknown>;
+    retryFailed(id: string): Promise<{ requeued: number; skippedDuplicates?: number }>;
     /** For recipients whose result is unknown: record them as not delivered, or send again (may duplicate). */
     resolveUncertain(
       target: { campaignId: string } | { recipientId: string },
@@ -83,13 +89,14 @@ export interface Backend {
     testSend(templateId: string, sampleName: string): Promise<SendOutcome>;
   };
 
-  useConversations(search?: string): Conversation[] | undefined;
+  useConversations(search?: string, filter?: InboxFilter): Conversation[] | undefined;
+  useInboxFilters(): InboxFilters | undefined;
   useMessages(conversationId: string | undefined): Message[] | undefined;
   useMessageEvents(messageId: string | undefined): MessageEvent[] | undefined;
   useInboxActions(): {
     markRead(conversationId: string): Promise<unknown>;
     sendText(conversationId: string, text: string): Promise<SendOutcome>;
-    sendTemplate(conversationId: string, templateId: string): Promise<SendOutcome>;
+    sendTemplate(conversationId: string, templateId: string, confirmDuplicate?: boolean): Promise<SendOutcome>;
   };
 
   useSettings(): Settings | undefined;
@@ -100,11 +107,14 @@ export interface Backend {
     setTestMode(
       on: boolean,
       confirmPhrase?: string,
-    ): Promise<{ testMode: boolean; pausedCampaigns?: number; cancelledMessages?: number }>;
+    ): Promise<{ testMode: boolean; pausedCampaigns?: number; cancelledMessages?: number; inFlight?: number }>;
     setAutoReply(v: { enabled: boolean; confirmText: string; declineText: string }): Promise<unknown>;
     addEmail(email: string, role: Role): Promise<unknown>;
     removeEmail(email: string): Promise<unknown>;
     setRole(email: string, role: Role): Promise<unknown>;
+    /** link one of the allowed emails to an owner, or unlink with null */
+    setAssigneeEmail(assigneeId: string, email: string | null): Promise<unknown>;
+    renameAssignee(assigneeId: string, name: string): Promise<unknown>;
   };
 
   useSheetStatus(): SheetStatus | undefined;

@@ -15,8 +15,17 @@ import {
   useAutoGrow,
 } from "../components/ui";
 import { useRun } from "../components/toast";
-import { BodyWithName, ChatBackdrop, NameChip, WaBubble } from "../components/WaBubble";
+import { ChatBackdrop, MessageText, NameChip, WaBubble } from "../components/WaBubble";
 import { NAME_TOKEN } from "../lib/format";
+
+/**
+ * In the editor the variable is written as a readable token instead of {{1}}: «اسم الضيف»
+ * (the space is non-breaking, so the token never splits over two lines). It is turned back
+ * into {{1}} for saving, so the stored text and what WhatsApp gets are unchanged.
+ */
+const EDIT_TOKEN = "«اسم\u00A0الضيف»";
+const toEditor = (body: string) => body.split(NAME_TOKEN).join(EDIT_TOKEN);
+const fromEditor = (text: string) => text.split(EDIT_TOKEN).join(NAME_TOKEN);
 import { BUTTON_ACTION_LABEL, PURPOSE_LABEL, templateTitle } from "../lib/labels";
 import type { ButtonAction, MetaCategory, Template, TemplateInput, TemplatePurpose } from "../lib/types";
 import { CategoryChangeNote, META_CATEGORY_LABEL, TemplateMeta, effectiveCategory, rejectReasonArabic } from "./Templates";
@@ -86,9 +95,28 @@ function Header({ title, onDelete }: { title: string; onDelete?: () => void }) {
 }
 
 function StatusBlock({ t }: { t: Template }) {
+  const { isAdmin } = useSession();
+  const { acknowledgeContentChange } = useBackend().useTemplateActions();
+  const { act, busy } = useRun();
   return (
     <div className="mb-4 space-y-2">
       <TemplateMeta t={t} />
+      {t.contentChangePending && (
+        <div className="rounded-lg bg-info-soft px-3 py-2.5 text-[14px] leading-6 text-info">
+          <p>اعتمدت واتساب نصًا يختلف قليلًا عمّا كُتب هنا، فصار نصها هو المعروض والمُرسل.</p>
+          {isAdmin && (
+            <Button
+              size="sm"
+              variant="secondary"
+              className="mt-2"
+              busy={busy === "ack"}
+              onClick={() => act("ack", () => acknowledgeContentChange(t._id), "تم")}
+            >
+              علمت بذلك
+            </Button>
+          )}
+        </div>
+      )}
       {t.status === "REJECTED" && t.rejectedReason && (
         <ErrorNote
           arabic={`رفضته واتساب: ${rejectReasonArabic(t.rejectedReason)}. عدّل النص ثم أرسله من جديد.`}
@@ -140,9 +168,9 @@ function ReadOnlyTemplate({ t }: { t: Template }) {
           </p>
           <section>
             <h2 className="section-title mb-2">نص الرسالة</h2>
-            <p className="text-[16px] leading-8 whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
-              <BodyWithName body={t.bodyText} />
-            </p>
+            <div className="text-[16px] leading-8 text-ink [overflow-wrap:anywhere]">
+              <MessageText body={t.bodyText} />
+            </div>
           </section>
           {t.buttons.length > 0 && (
             <section>
@@ -222,13 +250,14 @@ function Editor({ t }: { t: Template | null }) {
 
   const insertName = () => {
     const el = body.current;
-    const v = form.bodyText;
+    // the cursor positions are in the editor's text (with the readable token)
+    const v = toEditor(form.bodyText);
     const start = el?.selectionStart ?? v.length;
     const end = el?.selectionEnd ?? v.length;
-    set("bodyText", v.slice(0, start) + NAME_TOKEN + v.slice(end));
+    set("bodyText", fromEditor(v.slice(0, start) + EDIT_TOKEN + v.slice(end)));
     requestAnimationFrame(() => {
       el?.focus();
-      const pos = start + NAME_TOKEN.length;
+      const pos = start + EDIT_TOKEN.length;
       el?.setSelectionRange(pos, pos);
     });
   };
@@ -474,8 +503,9 @@ function TokenTextarea({
   placeholder?: string;
 }) {
   const mirror = useRef<HTMLDivElement>(null);
-  useAutoGrow(inputRef, value, 520);
-  const parts = value.split(NAME_TOKEN);
+  const shown = toEditor(value);
+  useAutoGrow(inputRef, shown, 520);
+  const parts = shown.split(EDIT_TOKEN);
   return (
     <div className="relative rounded-xl bg-surface">
       <div
@@ -486,7 +516,7 @@ function TokenTextarea({
         {parts.map((p, i) => (
           <span key={i}>
             {p}
-            {i < parts.length - 1 && <mark className="rounded bg-brass-soft text-transparent ring-1 ring-brass/50">{NAME_TOKEN}</mark>}
+            {i < parts.length - 1 && <mark className="rounded bg-brass-soft text-transparent ring-1 ring-brass/50">{EDIT_TOKEN}</mark>}
           </span>
         ))}
         {"\n"}
@@ -496,8 +526,8 @@ function TokenTextarea({
         ref={inputRef}
         rows={4}
         className="field relative min-h-32 resize-none !bg-transparent [overflow-wrap:break-word]"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
+        value={shown}
+        onChange={(e) => onChange(fromEditor(e.target.value))}
         onScroll={(e) => {
           if (mirror.current) mirror.current.scrollTop = e.currentTarget.scrollTop;
         }}

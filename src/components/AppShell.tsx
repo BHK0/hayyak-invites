@@ -1,8 +1,8 @@
 import { NavLink, Outlet, useLocation } from "react-router-dom";
-import { FileText, FlaskConical, Home, LogOut, MessagesSquare, Send, Settings, Users } from "lucide-react";
+import { FileText, FlaskConical, Home, LogOut, MessagesSquare, Send, Settings, UserX, Users } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import { cx } from "../lib/format";
-import { ErrorBoundary } from "./ui";
+import { EmptyState, ErrorBoundary } from "./ui";
 
 const NAV = [
   { to: "/", label: "الرئيسية", icon: Home, end: true },
@@ -15,7 +15,12 @@ const NAV = [
 
 export function TestModeBanner() {
   const settings = useBackend().useSettings();
-  if (!settings?.testMode) return null;
+  return <TestModeStrip on={!!settings?.testMode} />;
+}
+
+/** The strip itself; the inbox-only shell feeds it from the inbox data (it may not read settings). */
+export function TestModeStrip({ on }: { on: boolean }) {
+  if (!on) return null;
   return (
     <div
       role="status"
@@ -149,6 +154,58 @@ export function AppShell() {
           ))}
         </div>
       </nav>
+    </div>
+  );
+}
+
+/**
+ * The whole app for a "محادثات فقط" account: the inbox and nothing else.
+ * No tab bar (there is nowhere else to go): a slim header with whose guests these are, and sign-out.
+ * Without a linked owner the account sees nothing, and says so.
+ */
+export function InboxShell() {
+  const backend = useBackend();
+  const { email, assignee } = useSession();
+  const { signOut } = backend.useAuthActions();
+  const filters = backend.useInboxFilters();
+  const loc = useLocation();
+  const inChat = /^\/inbox\/[^/]+/.test(loc.pathname);
+  return (
+    <div className="flex h-dvh flex-col">
+      <TestModeStrip on={!!filters?.testMode} />
+      <header className={cx("border-b border-line bg-surface", inChat && "hidden lg:block")}>
+        <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-2.5 lg:px-8">
+          <Wordmark className="text-[30px]" />
+          <div className="min-w-0 flex-1 border-s border-line ps-3">
+            <p className="text-[13px] leading-5 text-muted">محادثات فقط</p>
+            <p className="truncate text-[15px] leading-5 font-semibold text-ink">{assignee ? `ضيوف ${assignee.name}` : "لم يُربط بمسؤول"}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void signOut()}
+            title={email}
+            className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[14px] text-ink-2 hover:bg-sunk"
+          >
+            <LogOut className="size-[18px]" aria-hidden />
+            خروج
+          </button>
+        </div>
+      </header>
+      <main className="mx-auto min-h-0 w-full max-w-6xl flex-1 lg:px-8 lg:py-6">
+        <ErrorBoundary resetKey={loc.pathname}>
+          {assignee ? (
+            <Outlet />
+          ) : (
+            <div className="px-4">
+              <EmptyState
+                icon={<UserX className="size-6" />}
+                title="حسابك غير مربوط بمسؤول بعد"
+                text="ترى هنا محادثات الضيوف الذين يتولاهم المسؤول المربوط بحسابك. اطلب من المنظّم ربط بريدك بأحد المسؤولين في الإعدادات، ثم أعد فتح الصفحة."
+              />
+            </div>
+          )}
+        </ErrorBoundary>
+      </main>
     </div>
   );
 }

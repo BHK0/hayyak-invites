@@ -135,6 +135,20 @@ export function Chip({
   );
 }
 
+/** Sideways-scrolling chips; the far edge fades so it is clear the row continues. */
+export function FadeRow({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <div
+      className={cx(
+        "-me-4 min-w-0 overflow-x-auto pe-4 [mask-image:linear-gradient(to_right,transparent_0,black_40px)] [scrollbar-width:none] lg:me-0 lg:pe-0",
+        className,
+      )}
+    >
+      <div className="flex w-max gap-2 pb-1">{children}</div>
+    </div>
+  );
+}
+
 /** Horizontally scrolling chip row that bleeds to the screen edge on phones. */
 export function ChipRow({ children }: { children: ReactNode }) {
   return (
@@ -578,6 +592,27 @@ export function Avatar({ name, className }: { name: string; className?: string }
       aria-hidden
     >
       {letter}
+    </span>
+  );
+}
+
+/**
+ * An email address, left-to-right, that may only wrap before the "@" (never one stray letter
+ * on a new line). Sits on the right edge like the Arabic text around it.
+ */
+export function EmailText({ email, className }: { email: string; className?: string }) {
+  const at = email.indexOf("@");
+  return (
+    <span dir="ltr" className={cx("inline-block max-w-full text-right [overflow-wrap:anywhere]", className)}>
+      {at > 0 ? (
+        <>
+          {email.slice(0, at)}
+          <wbr />
+          {email.slice(at)}
+        </>
+      ) : (
+        email
+      )}
     </span>
   );
 }

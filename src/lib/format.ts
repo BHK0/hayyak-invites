@@ -16,32 +16,33 @@ export function toIntlPhone(input: string): string | null {
   return null;
 }
 
-const timeFmt = new Intl.DateTimeFormat("ar-SA-u-nu-latn-ca-gregory", { hour: "numeric", minute: "2-digit" });
 const dayFmt = new Intl.DateTimeFormat("ar-SA-u-nu-latn-ca-gregory", { day: "numeric", month: "short" });
-const fullFmt = new Intl.DateTimeFormat("ar-SA-u-nu-latn-ca-gregory", {
-  day: "numeric",
-  month: "short",
-  hour: "numeric",
-  minute: "2-digit",
-});
+const dayLongFmt = new Intl.DateTimeFormat("ar-SA-u-nu-latn-ca-gregory", { day: "numeric", month: "long" });
 
+/**
+ * The one clock format in the app: "3:38 م". Starts with a right-to-left mark so the
+ * ص/م marker sits on the same side (after the digits, reading right to left) wherever it is placed.
+ */
 export function formatTime(ts: number): string {
-  return timeFmt.format(ts);
+  const d = new Date(ts);
+  const h = d.getHours();
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `\u200F${h12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "ص" : "م"}`;
 }
 
 /** Short stamp for lists: time today, "أمس", otherwise day + month. */
 export function formatStamp(ts: number, now = Date.now()): string {
   const d = new Date(ts);
   const n = new Date(now);
-  const sameDay = d.toDateString() === n.toDateString();
-  if (sameDay) return timeFmt.format(ts);
+  if (d.toDateString() === n.toDateString()) return formatTime(ts);
   const y = new Date(now - 86_400_000);
   if (d.toDateString() === y.toDateString()) return "أمس";
   return dayFmt.format(ts);
 }
 
+/** "2 ديسمبر، 3:38 م" */
 export function formatDateTime(ts: number): string {
-  return fullFmt.format(ts);
+  return `${dayLongFmt.format(ts)}، ${formatTime(ts)}`;
 }
 
 /** "قبل ٥ دقائق" style, in plain words with western digits. */
@@ -73,8 +74,7 @@ export function cx(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(" ");
 }
 
-const dateFmt = new Intl.DateTimeFormat("ar-SA-u-nu-latn-ca-gregory", { day: "numeric", month: "long" });
 /** "5 ديسمبر" */
 export function formatDate(ts: number): string {
-  return dateFmt.format(ts);
+  return dayLongFmt.format(ts);
 }

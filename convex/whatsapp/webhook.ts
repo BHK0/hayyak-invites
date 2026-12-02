@@ -9,6 +9,7 @@ import { parseWebhook, rsvpFromButton, type InboundMessage, type StatusEvent, ty
 import { nextStatus, normalizeWebhookStatus } from "../lib/status";
 import { mapMetaTemplateStatus } from "../lib/templates";
 import { audit, ensureSettings, markMirrorDirty, preview, recountCampaign } from "../lib/store";
+import { adoptMetaBody } from "../lib/templateContent";
 
 export const ingest = internalMutation({
   args: { body: v.string() },
@@ -54,6 +55,8 @@ export const reprocessFailure = internalMutation({
 });
 
 /** Shared by ingest (signed HTTP) and the dev simulator. */
+export const AUTO_REPLY_COOLDOWN_MS = 12 * 60 * 60 * 1000;
+
 export type ApplyOptions = { /** The dev simulator never schedules a send (no auto-reply). */ noSend?: boolean };
 
 export async function applyWebhook(ctx: MutationCtx, json: unknown, opts: ApplyOptions = {}) {
@@ -173,9 +176,14 @@ async function handleRsvpPress(ctx: MutationCtx, guest: Doc<"guests">, m: Inboun
 
   // Auto-reply only when the answer changed (a second press of the same button gets no second thank-you).
   const settings = await ensureSettings(ctx);
-  if (settings.autoReplyEnabled && changed && !opts.noSend) {
+  // At most one automatic thank-you per guest per answer value per 12 hours (flipping cannot spam).
+  const now = Date.now();
+  const lastAt = rsvp === "confirmed" ? guest.autoReplyConfirmedAt : guest.autoReplyDeclinedAt;
+  const coolingDown = lastAt !== undefined && now - lastAt < AUTO_REPLY_COOLDOWN_MS;
+  if (settings.autoReplyEnabled && changed && !opts.noSend && !coolingDown) {
     const text = rsvp === "confirmed" ? settings.autoReplyConfirmText : settings.autoReplyDeclineText;
     if (text.trim()) {
+      await ctx.db.patch(guest._id, rsvp === "confirmed" ? { autoReplyConfirmedAt: now } : { autoReplyDeclinedAt: now });
       await ctx.scheduler.runAfter(0, internal.whatsapp.send.send, {
         to: guest.phone,
         content: { type: "text", text },
@@ -317,7 +325,15 @@ async function handleTemplateEvent(ctx: MutationCtx, e: TemplateEvent) {
     if (t && !stale) await ctx.db.patch(t._id, { qualityScore: e.next, qualityUpdatedAt: e.at, updatedAt: now });
   } else if (e.type === "components") {
     summary = `تعديل مكوّنات القالب ${label}`;
-    if (t) await ctx.db.patch(t._id, { metaBodyText: e.bodyText, updatedAt: now });
+    stale = !!t && (t.componentsEventAt ?? 0) > e.at;
+    if (t && !stale) {
+      await ctx.db.patch(t._id, { componentsEventAt: e.at, updatedAt: now });
+      // Adopt Meta's approved body so previews and stored messages show what is actually sent.
+      if (await adoptMetaBody(ctx, (await ctx.db.get(t._id))!, e.bodyText, "webhook")) {
+        summary += " — اعتُمد نص واتساب الجديد";
+        severity = "warning";
+      }
+    }
   } else {
     const impending = e.correct !== undefined || (e.previous === undefined && e.effectiveAt !== undefined);
     summary = impending

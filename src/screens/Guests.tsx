@@ -34,7 +34,8 @@ import { useRun } from "../components/toast";
 import { CATEGORIES } from "../lib/categories";
 import { guestsText } from "../lib/arabic";
 import { cx, formatDateTime, toIntlPhone, toLocalPhone } from "../lib/format";
-import { RSVP_LABEL, RSVP_TONE } from "../lib/labels";
+import { RSVP_LABEL, RSVP_TONE, STATE_LABEL } from "../lib/labels";
+import { STATE_PILL, StateIcon } from "../components/status";
 import type { Guest, GuestInput, InviteDelivery, Rsvp } from "../lib/types";
 
 type RsvpFilter = "all" | Rsvp;
@@ -51,12 +52,18 @@ export function GuestsScreen() {
   const category = params.get("category") ?? undefined;
   const [search, setSearch] = useState("");
   const [rsvp, setRsvp] = useState<RsvpFilter>("all");
+  const [owner, setOwner] = useState<string | undefined>(undefined);
+  const [pickOwner, setPickOwner] = useState(false);
   const [editing, setEditing] = useState<Guest | "new" | null>(null);
+  // owner names and counts come with the guest counts, which every staff role may read
+  const owners = b.useGuestCounts({})?.byAssignee?.map((o) => ({ _id: o.assigneeId, name: o.name, guestCount: o.count }));
+  const ownerName = owners?.find((o) => o._id === owner)?.name;
 
   const guests = b.useGuests({
     search: search.trim() || undefined,
     category,
     rsvp: rsvp === "all" ? undefined : rsvp,
+    assigneeId: owner,
   });
   // one counting convention everywhere: the test guest is never counted, only mentioned
   const totals = b.useGuestCounts({});
@@ -70,7 +77,7 @@ export function GuestsScreen() {
     else next.delete("category");
     setParams(next, { replace: true });
   };
-  const filtered = !!(search.trim() || category || rsvp !== "all");
+  const filtered = !!(search.trim() || category || rsvp !== "all" || owner);
 
   return (
     <>
@@ -123,8 +130,22 @@ export function GuestsScreen() {
             </div>
           </div>
         </div>
-        <div className="lg:max-w-md">
-          <Segmented label="الرد" value={rsvp} onChange={setRsvp} options={RSVP_FILTERS} />
+        <div className="flex items-center gap-2 lg:max-w-xl">
+          <div className="min-w-0 flex-1">
+            <Segmented label="الرد" value={rsvp} onChange={setRsvp} options={RSVP_FILTERS} />
+          </div>
+          <button
+            type="button"
+            onClick={() => setPickOwner(true)}
+            aria-haspopup="dialog"
+            className={cx(
+              "inline-flex min-h-11 max-w-[42%] shrink-0 items-center gap-1 rounded-full border px-3.5 text-[14px] font-medium",
+              owner ? "border-pine bg-pine text-white" : "border-line-strong bg-surface text-ink",
+            )}
+          >
+            <span className="truncate">{ownerName ?? "المسؤول"}</span>
+            <ChevronDown className="size-4 shrink-0" aria-hidden />
+          </button>
         </div>
       </div>
 
@@ -144,6 +165,7 @@ export function GuestsScreen() {
                   onClick={() => {
                     setSearch("");
                     setRsvp("all");
+                    setOwner(undefined);
                     setCategory(undefined);
                   }}
                 >
@@ -173,6 +195,30 @@ export function GuestsScreen() {
           </ul>
         )}
       </div>
+
+      <Sheet open={pickOwner} onClose={() => setPickOwner(false)} title="المسؤول">
+        <div role="radiogroup" aria-label="المسؤول" className="divide-y divide-line">
+          {[undefined, ...(owners ?? [])].map((o) => (
+            <button
+              key={o?._id ?? "all"}
+              type="button"
+              role="radio"
+              aria-checked={owner === o?._id}
+              onClick={() => {
+                setOwner(o?._id);
+                setPickOwner(false);
+              }}
+              className="flex min-h-12 w-full items-center justify-between gap-3 py-2 text-start"
+            >
+              <span className={cx("text-[16px]", owner === o?._id && "font-semibold text-pine")}>{o?.name ?? "كل المسؤولين"}</span>
+              <span className="flex items-center gap-2">
+                {o && <span className="text-[14px] text-muted tabular-nums">{o.guestCount}</span>}
+                {owner === o?._id && <Check className="size-5 text-pine" aria-hidden />}
+              </span>
+            </button>
+          ))}
+        </div>
+      </Sheet>
 
       <Sheet open={pickCategory} onClose={() => setPickCategory(false)} title="الفئات">
         <div role="radiogroup" aria-label="الفئة" className="divide-y divide-line">
@@ -217,7 +263,10 @@ function GuestRow({ guest: g, onOpen }: { guest: Guest; onOpen: () => void }) {
           <span className="line-clamp-2 text-[16px] leading-6 font-medium [overflow-wrap:anywhere]">{g.name}</span>
           {g.isTest && <Badge tone="brass">تجربة</Badge>}
         </span>
-        <span className="mt-0.5 block truncate text-[13px] text-muted">{g.category}</span>
+        <span className="mt-0.5 flex min-w-0 flex-wrap gap-x-3 text-[13px] text-muted">
+          <span className="min-w-0 truncate">{g.category}</span>
+          {g.assigneeName && <span className="min-w-0 truncate">مسؤول: {g.assigneeName}</span>}
+        </span>
       </span>
       {/* reply on top, invitation below: both states read in one place */}
       <span className="flex shrink-0 flex-col items-end gap-1">
@@ -230,24 +279,17 @@ function GuestRow({ guest: g, onOpen }: { guest: Guest; onOpen: () => void }) {
   );
 }
 
-const DELIVERY: Record<InviteDelivery, { label: string; icon: typeof Mail; className: string }> = {
-  none: { label: "لم تُرسل الدعوة", icon: Mail, className: "text-muted" },
-  sending: { label: "جارٍ الإرسال", icon: Clock, className: "text-ink-2" },
-  sent: { label: "أُرسلت", icon: Check, className: "text-ink-2" },
-  delivered: { label: "وصلت", icon: CheckCheck, className: "text-ink-2" },
-  read: { label: "قُرئت", icon: CheckCheck, className: "text-st-read" },
-  failed: { label: "لم تصل", icon: XCircle, className: "text-no" },
-  uncertain: { label: "غير مؤكدة", icon: HelpCircle, className: "text-warn" },
-};
-
-/** Where the invitation got to, as an icon and a word. */
+/** Where the invitation got to: the same tick marks and words as the chat and the campaign. */
 function DeliveryMark({ state }: { state: InviteDelivery }) {
-  const d = DELIVERY[state];
-  const Icon = d.icon;
   return (
-    <span className={cx("inline-flex shrink-0 items-center gap-1 text-[12px] font-medium whitespace-nowrap", d.className)}>
-      <Icon className="size-3.5" aria-hidden />
-      <span>{state === "none" ? d.label : `الدعوة ${d.label}`}</span>
+    <span
+      className={cx(
+        "inline-flex shrink-0 items-center gap-1 rounded-full px-2 text-[12px] leading-6 font-medium whitespace-nowrap",
+        STATE_PILL[state],
+      )}
+    >
+      <StateIcon state={state} className="size-3.5" />
+      {state === "none" ? "لم تُرسل الدعوة" : `الدعوة ${STATE_LABEL[state]}`}
     </span>
   );
 }
@@ -264,6 +306,7 @@ function GuestSheet({
   onClose: () => void;
 }) {
   const b = useBackend();
+  const owners = b.useGuestCounts({})?.byAssignee;
   const { isAdmin } = useSession();
   const actions = b.useGuestActions();
   const { run, busy } = useRun();
@@ -271,7 +314,15 @@ function GuestSheet({
   const g = guest && guest !== "new" ? guest : null;
   const [form, setForm] = useState<GuestInput>(() =>
     g
-      ? { name: g.name, phone: g.phone, category: g.category, greetingName: g.greetingName ?? "", notes: g.notes ?? "", rsvp: g.rsvp }
+      ? {
+          name: g.name,
+          phone: g.phone,
+          category: g.category,
+          assigneeId: g.assigneeId ?? null,
+          greetingName: g.greetingName ?? "",
+          notes: g.notes ?? "",
+          rsvp: g.rsvp,
+        }
       : { ...EMPTY, category: defaultCategory ?? EMPTY.category },
   );
   const [phoneText, setPhoneText] = useState(g ? toLocalPhone(g.phone) : "");
@@ -373,6 +424,23 @@ function GuestSheet({
               onChange={(e) => setPhoneText(e.target.value)}
               autoComplete="off"
             />
+          )}
+        </Field>
+        <Field label="المسؤول" hint="من يتابع هذا الضيف. صاحب البريد المربوط بالمسؤول يرى محادثته.">
+          {(id) => (
+            <select
+              id={id}
+              className="field"
+              value={form.assigneeId ?? ""}
+              onChange={(e) => set("assigneeId", e.target.value || null)}
+            >
+              <option value="">بلا مسؤول</option>
+              {owners?.map((o) => (
+                <option key={o.assigneeId} value={o.assigneeId}>
+                  {o.name}
+                </option>
+              ))}
+            </select>
           )}
         </Field>
         <Field label="الفئة">

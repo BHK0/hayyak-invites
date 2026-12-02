@@ -10,14 +10,14 @@ const EVENT: Record<string, { label: string; icon: typeof Check; tone: string }>
   dispatching: { label: "جارٍ الإرسال", icon: Clock, tone: "text-wait bg-wait-soft" },
   api_accepted: { label: "استلمتها واتساب", icon: Send, tone: "text-info bg-info-soft" },
   api_error: { label: "رفضتها واتساب", icon: XCircle, tone: "text-no bg-no-soft" },
-  api_uncertain: { label: "انقطع الاتصال: لا نعرف إن وصلت", icon: HelpCircle, tone: "text-warn bg-warn-soft" },
-  uncertain: { label: "النتيجة غير معروفة", icon: HelpCircle, tone: "text-warn bg-warn-soft" },
+  api_uncertain: { label: "غير مؤكدة: انقطع الاتصال", icon: HelpCircle, tone: "text-warn bg-warn-soft" },
+  uncertain: { label: "غير مؤكدة", icon: HelpCircle, tone: "text-warn bg-warn-soft" },
   played: { label: "شُغّلت", icon: Eye, tone: "text-info bg-info-soft" },
-  sent: { label: "أُرسلت", icon: Check, tone: "text-info bg-info-soft" },
-  delivered: { label: "وصلت إلى جوال الضيف", icon: CheckCheck, tone: "text-info bg-info-soft" },
-  read: { label: "قرأها الضيف", icon: Eye, tone: "text-ok bg-ok-soft" },
-  failed: { label: "لم تصل", icon: XCircle, tone: "text-no bg-no-soft" },
-  blocked: { label: "حُجبت قبل الإرسال", icon: Ban, tone: "text-ink-2 bg-sunk" },
+  sent: { label: "أُرسلت", icon: Check, tone: "text-[#667781] bg-[#eceeec]" },
+  delivered: { label: "وصلت", icon: CheckCheck, tone: "text-[#667781] bg-[#e4eef8]" },
+  read: { label: "قُرئت", icon: CheckCheck, tone: "text-[#1a8fd6] bg-[#cfe5f7]" },
+  failed: { label: "فشلت", icon: XCircle, tone: "text-no bg-no-soft" },
+  blocked: { label: "محجوبة", icon: Ban, tone: "text-ink-2 bg-sunk" },
 };
 
 const SEND_STATE: Record<string, string> = {
@@ -30,16 +30,20 @@ export function MessageTimeline({
   open,
   messageId,
   title,
+  subtitle,
   onClose,
 }: {
   open: boolean;
   messageId: string | undefined;
   title?: string;
+  /** e.g. the recipient's phone, shown under the name */
+  subtitle?: string;
   onClose: () => void;
 }) {
   const events = useBackend().useMessageEvents(open ? messageId : undefined);
   return (
     <Sheet open={open} onClose={onClose} title={title ?? "حالة الرسالة"}>
+      {subtitle && <p className="-mt-2 mb-3 text-[14px] text-muted tabular-nums">{subtitle}</p>}
       {!messageId ? (
         <p className="py-6 text-center text-[15px] text-muted">لم تُرسل بعد، فلا يوجد سجل لها.</p>
       ) : events === undefined ? (

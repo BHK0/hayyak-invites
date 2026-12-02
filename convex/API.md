@@ -14,6 +14,99 @@ Conventions
 - `(admin)` = admin only. Everything else = any allowed user (admin or member).
 - "query" = reactive (`useQuery`); "mutation" = `useMutation`; "action" = `useAction`.
 
+## Round 5 changes (guest owners replace inbox categories) — READ FIRST
+
+Status: signatures final; being implemented now. This REPLACES the category scoping of round 4.
+
+**Owners (`assignees`)**
+- Four owners ("إبراهيم الدبيان", "عبدالعزيز الأحمد", "إبراهيم المقبل", "أبو نورة المحيميد"), each optionally linked to one
+  allowed email. Guests have optional `assigneeId`.
+- NEW `settings.assignees({})` (admin) → `Array<{ _id, name, order, email?: string, guestCount: number }>` (fixed order).
+- NEW `settings.setAssigneeEmail({ assigneeId, email: string | null })` (admin) → `null`. The email must be `ADMIN_EMAIL` or an
+  active allowlist row; one owner per email (Arabic error otherwise). `null` unlinks.
+- NEW `settings.renameAssignee({ assigneeId, name })` (admin) → `null`.
+
+**Roles**
+- `role: "admin" | "member" | "inbox"` unchanged, but the inbox role has NO categories any more:
+  `settings.addEmail({ email, role })`, `settings.setRole({ email, role })`; `settings.setCategories` is REMOVED;
+  `settings.allowedEmails` rows drop `categories` and add `assigneeName?: string` (the owner linked to that email).
+- An inbox account sees only conversations of guests whose `assigneeId` is the owner linked to its email (any category).
+  With no owner linked it sees nothing. Same 7 inbox functions + `me.get`; out-of-scope ids behave like missing ids;
+  non-guest numbers invisible; no templates. Changes apply immediately (guest reassigned, owner email changed).
+- `me.get` → `{ status: "signedIn", email, role, assignee: { id, name } | null }` (all roles; for the inbox role a `null`
+  assignee means "no guests assigned to you yet — ask the admin to link your email to an owner").
+
+**Guests**
+- `guests.create` / `guests.update` accept `assigneeId?: Id<"assignees"> | null` (`null` = no owner; omit = unchanged on update).
+- `guests.list({ search?, category?, rsvp?, assigneeId?: Id<"assignees"> | "none" })`; rows add `assigneeId?`, `assigneeName?`.
+- `guests.counts` adds `byAssignee: { assigneeId, name, count }[]` and `unassigned: number` (non-test guests).
+
+**Dashboard**
+- `dashboard.get` adds `byAssignee: Array<{ assigneeId, name, total, sent, invitationAccepted, invitationDelivered, confirmed, declined, noAnswer }>`
+  (fixed owner order) and `unassigned: CountSet`.
+
+**Inbox**
+- Filter kinds: `{ kind: "all" } | { kind: "unread" } | { kind: "mine" } | { kind: "category", category } | { kind: "assignee", assigneeId }`.
+- `inbox.filters` order: all, unread, then `mine` (staff whose email is linked to an owner; label "ضيوفي"), then categories
+  with conversations, then (admin only) each OTHER owner as `{ kind: "assignee", assigneeId, name, count }`. Inbox-role users
+  get all, unread and categories only (already limited to their guests).
+- Conversation rows add `assigneeId?`, `assigneeName?`.
+
+**CLI**: `npx convex run assignments:applyInitialSplit '{"dryRun":true}'` (then without `dryRun`; `overwrite: true` to replace
+existing owners) — returns counts per owner and per category.
+
+## Round 4 changes (safety review 2 + inbox-only accounts)
+
+Status: **implemented and deployed to dev.** Dev has a made-up inbox account `inbox.dev@example.invalid`
+(categories: المدعوين الرئيسيين، المدعوين العامين) for the CLI identity method below.
+
+**Roles and access**
+- Role `"inbox"` added: `role: "admin" | "member" | "inbox"`. An inbox account has `categories: string[]` (≥1 of the fixed
+  categories) and may call ONLY: `me.get`, `inbox.filters`, `inbox.conversations`, `inbox.conversation`, `inbox.messages`,
+  `inbox.messageEvents`, `inbox.markRead`, `inbox.sendText`. Everything else throws "هذه الصفحة غير متاحة لحسابك".
+  It sees only conversations linked to a guest whose current category is in its list (non-guest numbers are invisible);
+  an id outside its scope behaves exactly like an id that does not exist (`null` / `[]` / "المحادثة غير موجودة").
+- `me.get` → `{ status: "signedIn", email, role: "admin" | "member" | "inbox", categories?: string[] }` (categories only for inbox).
+- `settings.allowedEmails` rows add `categories?: string[]` and `active: boolean`. Access is granted to `ADMIN_EMAIL` plus the
+  three OLDEST other rows; any further row has `active: false` and is treated as not allowed (show it greyed with a note).
+- `settings.addEmail({ email, role, categories? })`, `settings.setRole({ email, role, categories? })` — `categories` required
+  (non-empty) when `role === "inbox"`, ignored otherwise. NEW `settings.setCategories({ email, categories })` (admin) → `null`.
+
+**Inbox**
+- `inbox.conversations({ search?, filter? })` with `filter: { kind: "all" } | { kind: "unread" } | { kind: "category", category: string }`.
+  Rows add `guestCategory?: string`.
+- NEW `inbox.filters({})` → `Array<{ kind: "all" | "unread" | "category", category?: string, count: number }>`: all, unread, then each
+  category with ≥1 conversation, in the fixed order, already limited to the caller's scope. Labels are yours ("الكل", "غير مقروءة", category name).
+- `inbox.sendTemplate({ conversationId, templateId, confirmDuplicate?: boolean })` (staff only). If this template — or, for an
+  invitation template, any invitation — was already sent or may have been sent to that number, it throws
+  "أُرسل هذا القالب لهذا الرقم من قبل أو ربما أُرسل…" unless `confirmDuplicate: true` (ask the user to confirm, then call again).
+
+**Campaigns**
+- `campaigns.get` adds `retryableFailed: number` (definite failures that `retryFailed` would re-queue) and `queued: number`.
+- `campaigns.retryFailed` and `campaigns.resolveUncertain(resend)` only re-queue rows: a paused campaign stays paused and a
+  finished one becomes `paused` ("أُعيدت N رسالة إلى الطابور؛ اضغط استئناف للإرسال"). Only `campaigns.resume` starts sending.
+  `retryFailed` returns `{ requeued, skippedDuplicates }` (the real numbers).
+- `campaigns.resume` and `campaigns.retryFailed` on a non-test campaign while test mode is ON throw
+  "وضع التجربة مفعّل؛ أوقفه أولاً لاستئناف حملة حقيقية".
+- The preview token now also covers each recipient's phone and greeting name: editing either forces a fresh preview.
+- New recipient error code `guest_changed` ("تغيّر رقم الضيف أو حُذف بعد المعاينة"): the guest's phone changed or it was deleted
+  after the preview; nothing was sent (status `blocked`).
+
+**Test mode**
+- `settings.setTestMode({ on: true })` returns `{ testMode, pausedCampaigns, cancelledMessages, inFlight }`.
+- `settings.get` adds `testModeSettling: number` — non-test messages already handed to WhatsApp (`dispatching`) when test mode
+  was turned on, falling to 0 within ≤10 min. While > 0 show "جارٍ التفعيل: N رسالة سُلّمت لواتساب قبل التفعيل".
+
+**Templates**
+- If Meta reports a different approved body (webhook, refresh or cron), the app ADOPTS Meta's text as `bodyText` (so previews
+  and stored messages always show what is actually sent), keeps the old text in `bodyHistory: { bodyText, replacedAt, source }[]`,
+  and sets `contentChangedAt`. Rows add `contentChangePending: boolean` (true until acknowledged). Show a notice.
+- NEW `templates.acknowledgeContentChange({ id })` (admin) → `null`.
+
+**Dashboard**
+- `dashboard.get` totals/byCategory add `invitationAccepted` (WhatsApp accepted the invitation; same as `sent`) and
+  `invitationDelivered` (the latest invitation reached the phone: delivered or read). Prefer these two names in the UI.
+
 ## Round 3 changes (safety review) — READ FIRST
 
 Status: **implemented and deployed to dev**; the detailed sections below are updated to match.
@@ -292,7 +385,8 @@ npx convex run --component auth public:revokeSessions (@{ sessionIds = @($sessio
 
 ## Not public (for the lead / CLI)
 
-`npx convex run …`: `bootstrap:run`, `users:ensureForCli {"email"}`, `whatsapp/webhook:reprocessFailure {"id"}`, `seed:run`, `seed:clearDev {"scope":"guests"|"all"}` (dev only, guarded),
+`npx convex run …`: `maintenance:clearTestInvitations {"dryRun":true}` (clears `invitationSentAt` only where every accepted
+invitation to that phone was a test send; run without `dryRun` to apply; reports `cleared/keptReal/keptNoMessages`), `bootstrap:run`, `users:ensureForCli {"email"}`, `whatsapp/webhook:reprocessFailure {"id"}`, `seed:run`, `seed:clearDev {"scope":"guests"|"all"}` (dev only, guarded),
 `sheet:verifyMirror` (read-only), `sheet:mirrorOnceInternal`, `sheet:importGuestsInternal {"replace":false}`,
 `templates:refreshFromMeta` (read-only GET), `whatsapp/graph:accountInfo` and `whatsapp/graph:pollPhone`
 (read-only GET), `devWebhook:simulate {"scenario":"all"}` (dev only, guarded; made-up payloads through the real ingest code).

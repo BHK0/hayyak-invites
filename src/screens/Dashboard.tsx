@@ -3,6 +3,7 @@ import { AlertTriangle, ChevronLeft, FlaskConical, MessagesSquare, ShieldCheck }
 import { useBackend, useSession } from "../backend/context";
 import { Panel, StackBar } from "../components/ui";
 import { formatAgo } from "../lib/format";
+import { guestsText } from "../lib/arabic";
 import type { CountSet } from "../lib/types";
 
 const EVENT_DAY = new Date(2026, 11, 18);
@@ -36,7 +37,7 @@ function Hero() {
 }
 
 function RsvpPanel({ c }: { c: CountSet }) {
-  const sentPct = c.total ? Math.round((c.sent / c.total) * 100) : 0;
+  const delivered = Math.min(c.delivered ?? 0, c.sent);
   const items = [
     { label: "أكّدوا", value: c.confirmed, dot: "bg-ok", text: "text-ok" },
     { label: "اعتذروا", value: c.declined, dot: "bg-no", text: "text-no" },
@@ -71,16 +72,35 @@ function RsvpPanel({ c }: { c: CountSet }) {
           </li>
         ))}
       </ul>
-      <div className="mt-5 border-t border-line pt-4">
-        <div className="flex items-baseline justify-between gap-3 text-[14px]">
-          <span className="text-ink-2">وصلتهم الدعوة</span>
+      {/* "sent" = WhatsApp accepted it; "delivered" = it reached the phone. Two numbers, one bar. */}
+      <div className="mt-5 space-y-1.5 border-t border-line pt-4 text-[14px]">
+        <div className="flex items-baseline justify-between gap-3">
+          <span className="flex items-center gap-1.5 text-ink-2">
+            <span className="size-2 rounded-full bg-pine/35" aria-hidden />
+            أُرسلت لهم الدعوة
+          </span>
           <span className="text-muted">
-            <span className="num font-semibold text-ink">{c.sent}</span> من <span className="num">{c.total}</span>
+            <span className="font-semibold text-ink tabular-nums">{c.sent}</span> من <span className="tabular-nums">{c.total}</span>
           </span>
         </div>
-        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-sunk">
-          <div className="h-full rounded-full bg-pine" style={{ width: `${sentPct}%` }} />
+        <div className="flex items-baseline justify-between gap-3">
+          <span className="flex items-center gap-1.5 text-ink-2">
+            <span className="size-2 rounded-full bg-pine" aria-hidden />
+            وصلتهم
+          </span>
+          <span className="text-muted">
+            <span className="font-semibold text-ink tabular-nums">{delivered}</span> من <span className="tabular-nums">{c.total}</span>
+          </span>
         </div>
+        <StackBar
+          className="mt-1"
+          total={c.total}
+          label={`أُرسلت ${c.sent}، وصلت ${delivered}، من ${c.total}`}
+          parts={[
+            { value: delivered, className: "bg-pine" },
+            { value: c.sent - delivered, className: "bg-pine/35" },
+          ]}
+        />
       </div>
     </Panel>
   );
@@ -130,6 +150,56 @@ function CategoryPanel({ rows }: { rows: Array<CountSet & { category: string }> 
                 ]}
               />
             </Link>
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  );
+}
+
+/** Per owner: how many guests, and how they answered. Same bars as the category card. */
+function AssigneePanel({ rows }: { rows: Array<CountSet & { assigneeId: string; name: string }> }) {
+  return (
+    <Panel>
+      <div className="flex items-center justify-between px-5 pt-4 pb-2">
+        <p className="section-title">حسب المسؤول</p>
+        <div className="flex gap-3 text-[12px] text-muted" aria-hidden>
+          <span className="flex items-center gap-1">
+            <span className="size-2 rounded-full bg-ok" />
+            أكّد
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="size-2 rounded-full bg-no" />
+            اعتذر
+          </span>
+        </div>
+      </div>
+      <ul className="divide-y divide-line">
+        {rows.map((r) => (
+          <li key={r.assigneeId} className="px-5 py-3">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="min-w-0 truncate text-[15px] font-medium">{r.name}</span>
+              <span className="shrink-0 text-[13px] text-muted tabular-nums">{guestsText(r.total)}</span>
+            </div>
+            <p className="mt-0.5 flex flex-wrap gap-x-3 text-[13px] text-muted">
+              <span>
+                أكّد <span className="font-semibold text-ok tabular-nums">{r.confirmed}</span>
+              </span>
+              <span>
+                اعتذر <span className="font-semibold text-no tabular-nums">{r.declined}</span>
+              </span>
+              <span>
+                لم يردّ <span className="font-semibold text-ink tabular-nums">{r.noAnswer}</span>
+              </span>
+            </p>
+            <StackBar
+              className="mt-2"
+              total={r.total}
+              parts={[
+                { value: r.confirmed, className: "bg-ok" },
+                { value: r.declined, className: "bg-no" },
+              ]}
+            />
           </li>
         ))}
       </ul>
@@ -234,6 +304,7 @@ export function DashboardScreen() {
                 />
               )}
             </Panel>
+            {d.byAssignee && d.byAssignee.length > 0 && <AssigneePanel rows={d.byAssignee} />}
           </div>
           <CategoryPanel rows={d.byCategory} />
         </div>

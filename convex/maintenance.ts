@@ -1,0 +1,57 @@
+// One-off repairs the lead runs from the CLI. Internal only.
+import { v } from "convex/values";
+import { internalMutation } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+
+/**
+ * Clear `invitationSentAt` on guests whose ONLY accepted invitation messages were test sends
+ * (a test-mode campaign, a single test send, or a message flagged isTest). A guest with no accepted
+ * invitation message at all (e.g. the value came from the sheet import) is NOT touched, and nothing
+ * but `invitationSentAt` is ever written. Run with {"dryRun": true} first.
+ *   npx convex run maintenance:clearTestInvitations '{"dryRun":true}'
+ */
+export const clearTestInvitations = internalMutation({
+  args: { dryRun: v.optional(v.boolean()) },
+  handler: async (ctx, { dryRun }) => {
+    const invitationTemplates = new Set(
+      (await ctx.db.query("templates").collect()).filter((t) => t.purpose === "invitation").map((t) => t._id as string),
+    );
+    const campaigns = new Map<Id<"campaigns">, Doc<"campaigns"> | null>();
+    const isTestMessage = async (m: Doc<"messages">) => {
+      if (m.isTest) return true;
+      if (m.campaignId) {
+        if (!campaigns.has(m.campaignId)) campaigns.set(m.campaignId, await ctx.db.get(m.campaignId));
+        return campaigns.get(m.campaignId)?.testMode === true;
+      }
+      return false; // a manual message without the flag cannot be proven to be a test
+    };
+    const accepted = (m: Doc<"messages">) =>
+      m.status === "sent" || m.status === "delivered" || m.status === "read" || (m.status === "failed" && !!m.waMessageId);
+
+    let cleared = 0;
+    let keptReal = 0;
+    let keptNoMessages = 0;
+    for (const g of await ctx.db.query("guests").collect()) {
+      if (g.invitationSentAt === undefined) continue;
+      const msgs = (
+        await ctx.db
+          .query("messages")
+          .withIndex("by_phone", (q) => q.eq("phone", g.phone))
+          .collect()
+      ).filter((m) => m.direction === "out" && m.templateId && invitationTemplates.has(m.templateId) && accepted(m));
+      if (msgs.length === 0) {
+        keptNoMessages++;
+        continue;
+      }
+      let allTest = true;
+      for (const m of msgs) if (!(await isTestMessage(m))) allTest = false;
+      if (!allTest) {
+        keptReal++;
+        continue;
+      }
+      if (!dryRun) await ctx.db.patch(g._id, { invitationSentAt: undefined });
+      cleared++;
+    }
+    return { dryRun: !!dryRun, cleared, keptReal, keptNoMessages };
+  },
+});

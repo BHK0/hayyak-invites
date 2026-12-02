@@ -10,6 +10,7 @@ import type { MutationCtx } from "./_generated/server";
 import { CATEGORIES } from "./lib/categories";
 import { PURPOSE_DRAFTS, TEST_DRAFT, TEST_GUEST_NAME, type DraftSpec } from "./lib/drafts";
 import { normalizeTestRecipient } from "./lib/sendGuard";
+import { ensureAssignees } from "./lib/assignees";
 import { defaultSettings } from "./lib/store";
 import { validateTemplate } from "./lib/templates";
 
@@ -18,6 +19,7 @@ export type BootstrapResult = {
   templatesCreated: string[];
   templatesSkipped: string[];
   titlesAdded: string[];
+  assigneesCreated: number;
   testGuest: "created" | "existing" | "noTestRecipient";
 };
 
@@ -29,7 +31,7 @@ async function insertDraft(ctx: MutationCtx, d: DraftSpec, now: number) {
 
 export async function bootstrapCore(ctx: MutationCtx): Promise<BootstrapResult> {
   const now = Date.now();
-  const out: BootstrapResult = { settings: "existing", templatesCreated: [], templatesSkipped: [], titlesAdded: [], testGuest: "existing" };
+  const out: BootstrapResult = { settings: "existing", templatesCreated: [], templatesSkipped: [], titlesAdded: [], assigneesCreated: 0, testGuest: "existing" };
 
   // (a) settings: insert only. Never patch an existing row here.
   const existingSettings = await ctx.db.query("settings").first();
@@ -37,6 +39,9 @@ export async function bootstrapCore(ctx: MutationCtx): Promise<BootstrapResult> 
     await ctx.db.insert("settings", defaultSettings()); // testMode: true
     out.settings = "created";
   }
+
+  // Guest owners: the four organisers, only when the table is empty.
+  out.assigneesCreated = await ensureAssignees(ctx);
 
   // (b) drafts by purpose, (c) the test draft by name.
   const templates = await ctx.db.query("templates").collect();

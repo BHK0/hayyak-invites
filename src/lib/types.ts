@@ -1,12 +1,22 @@
 // UI-side types. They follow the contract; the Convex adapter in
 // src/backend/convexBackend.tsx maps the server's shapes onto these.
 
-export type Role = "admin" | "member";
+/** admin: everything; member: helper; inbox: only the conversations of the guests its owner looks after. */
+export type Role = "admin" | "member" | "inbox";
+
+/** One of the four organisers who look after ("مسؤول عن") a share of the guests. */
+export interface Assignee {
+  _id: string;
+  name: string;
+  /** the allowed email linked to this owner, if any */
+  email?: string;
+  guestCount: number;
+}
 export type Rsvp = "none" | "confirmed" | "declined";
 export type RsvpSource = "button" | "manual" | "import";
 
 export type Me =
-  | { status: "signedIn"; email: string; role: Role }
+  | { status: "signedIn"; email: string; role: Role; assignee?: { _id: string; name: string } | null }
   | { status: "notAllowed"; email?: string }
   | { status: "signedOut" };
 
@@ -23,6 +33,9 @@ export interface Guest {
   invitationSentAt?: number;
   /** How far the latest invitation got. */
   delivery?: InviteDelivery;
+  /** the organiser who looks after this guest */
+  assigneeId?: string;
+  assigneeName?: string;
   isTest: boolean;
   conversationId?: string;
 }
@@ -33,10 +46,14 @@ export type InviteDelivery = "none" | "sending" | "sent" | "delivered" | "read" 
 export interface GuestCounts {
   total: number;
   byCategory: Array<{ category: string; count: number }>;
+  /** per owner (readable by all staff, unlike the owners list in settings) */
+  byAssignee?: Array<{ assigneeId: string; name: string; count: number }>;
   testGuests: number;
 }
 
 export interface GuestInput {
+  /** owner, or null for none */
+  assigneeId?: string | null;
   name: string;
   phone: string; // 9665XXXXXXXX
   category: string;
@@ -47,7 +64,10 @@ export interface GuestInput {
 
 export interface CountSet {
   total: number;
+  /** Invitation accepted by WhatsApp. */
   sent: number;
+  /** Invitation reached the guest's phone (delivered or read). */
+  delivered?: number;
   confirmed: number;
   declined: number;
   noAnswer: number;
@@ -56,6 +76,7 @@ export interface CountSet {
 export interface Dashboard {
   totals: CountSet;
   byCategory: Array<CountSet & { category: string }>;
+  byAssignee?: Array<CountSet & { assigneeId: string; name: string }>;
   unreadConversations: number;
   testMode: boolean;
 }
@@ -93,6 +114,9 @@ export interface Template {
   categoryChange?: { from?: string; to: string; at?: number; effectiveAt?: number; pending: boolean };
   /** Meta's raw status when it says more than `status` (FLAGGED, IN_APPEAL, LOCKED…). */
   metaStatusRaw?: string;
+  /** WhatsApp approved a different text, which the app adopted; true until an admin acknowledges it. */
+  contentChangePending?: boolean;
+  contentChangedAt?: number;
 }
 
 export interface TemplateInput {
@@ -143,6 +167,8 @@ export interface Campaign {
   templateTitle?: string;
   purpose: TemplatePurpose;
   audience: Audience;
+  /** Failed recipients that "retry" would really re-queue (definite failures, no WhatsApp id). */
+  retryableFailed?: number;
   status: CampaignStatus;
   counts: RecipientCounts;
   createdBy: string;
@@ -158,6 +184,8 @@ export interface Recipient {
   name: string;
   phone: string;
   status: RecipientStatus;
+  /** The result was unknown and an admin closed it without resending. */
+  closedUncertain?: boolean;
   messageId?: string;
   errorCode?: string | number;
   /** Plain Arabic explanation of the failure. */
@@ -192,6 +220,26 @@ export interface Conversation {
   lastPreview?: string;
   unreadCount: number;
   guestIsTest?: boolean;
+  guestCategory?: string;
+  /** the guest's owner (shown to staff only) */
+  assigneeName?: string;
+}
+
+export type InboxFilter =
+  | { kind: "all" }
+  | { kind: "unread" }
+  | { kind: "mine" }
+  | { kind: "category"; category: string }
+  | { kind: "assignee"; assigneeId: string };
+export interface InboxFilters {
+  unread: number;
+  /** conversations of the signed-in user's own guests (only when they are linked to an owner) */
+  mine?: number;
+  /** admin only: the other owners */
+  assignees?: Array<{ assigneeId: string; name: string; count: number }>;
+  /** For accounts that may not read settings: whether test mode is on. */
+  testMode?: boolean;
+  categories: Array<{ category: string; count: number }>;
 }
 
 export type MessageStatus =
@@ -228,6 +276,8 @@ export interface Settings {
   autoReplyEnabled: boolean;
   autoReplyConfirmText: string;
   autoReplyDeclineText: string;
+  /** Live messages handed to WhatsApp before test mode came on, still settling (0 when done). */
+  testModeSettling?: number;
   /** WhatsApp number status, polled from Meta every 30 minutes (null until the first poll). */
   phone?: {
     verifiedName?: string;
@@ -243,6 +293,10 @@ export interface AllowedEmail {
   email: string;
   role: Role;
   permanent: boolean;
+  /** the owner linked to this email, if any */
+  assigneeName?: string;
+  /** false when the row is over the 4-email cap (or an inbox account without categories): it cannot sign in. */
+  active?: boolean;
   addedBy?: string;
   addedAt?: number;
 }

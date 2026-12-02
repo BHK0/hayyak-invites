@@ -1,6 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { useBackend, SessionContext } from "./backend/context";
-import { AppShell } from "./components/AppShell";
+import { AppShell, InboxShell } from "./components/AppShell";
 import { Spinner } from "./components/ui";
 import { SignIn, NotAllowed } from "./screens/SignIn";
 import { DashboardScreen } from "./screens/Dashboard";
@@ -25,8 +25,26 @@ export function App() {
   if (me.status === "signedOut") return <SignIn />;
   if (me.status === "notAllowed") return <NotAllowed email={me.email} />;
 
+  const session = { email: me.email, role: me.role, assignee: me.assignee ?? null };
+
+  // A "محادثات فقط" account gets the inbox only; every other address leads back to it.
+  if (me.role === "inbox")
+    return (
+      <SessionContext.Provider value={session}>
+        <BrowserRouter>
+          <Routes>
+            <Route element={<InboxShell />}>
+              <Route path="inbox" element={<InboxScreen />} />
+              <Route path="inbox/:id" element={<InboxScreen />} />
+              <Route path="*" element={<Navigate to="/inbox" replace />} />
+            </Route>
+          </Routes>
+        </BrowserRouter>
+      </SessionContext.Provider>
+    );
+
   return (
-    <SessionContext.Provider value={{ email: me.email, role: me.role }}>
+    <SessionContext.Provider value={session}>
       <BrowserRouter>
         <Routes>
           <Route element={<AppShell />}>

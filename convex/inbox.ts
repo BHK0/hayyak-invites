@@ -1,38 +1,95 @@
+// The inbox. Every function here starts with requireInboxAccess (any allowed role) except
+// sendTemplate (staff only). The scope is applied to every read and write: an inbox-role account
+// sees only conversations linked to a guest whose CURRENT phone is the conversation's phone and whose
+// owner (assigneeId) is the owner linked to its email; anything outside the scope behaves exactly like
+// an id that does not exist. With no owner linked it sees nothing.
 import { v } from "convex/values";
 import { action, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { requireUser } from "./lib/access";
+import type { Doc, Id } from "./_generated/dataModel";
+import type { QueryCtx } from "./_generated/server";
+import { conversationInScope, requireInboxAccess, requireStaff, type InboxScope } from "./lib/access";
+import { assigneeNames, listAssignees } from "./lib/assignees";
+import { CATEGORIES } from "./lib/categories";
 import { userError } from "./lib/errors";
 import { windowOpen } from "./lib/store";
 import { errorArabic } from "./lib/metaErrors";
 import { namesFor } from "./lib/people";
+import { sendEligibility } from "./lib/eligibility";
 import type { SendResult } from "./whatsapp/send";
 
+const vScope = v.union(v.literal("all"), v.literal("none"), v.object({ assigneeId: v.id("assignees") }));
+const vFilter = v.union(
+  v.object({ kind: v.literal("all") }),
+  v.object({ kind: v.literal("unread") }),
+  v.object({ kind: v.literal("mine") }),
+  v.object({ kind: v.literal("category"), category: v.string() }),
+  v.object({ kind: v.literal("assignee"), assigneeId: v.id("assignees") }),
+);
+
+export const NOT_FOUND = "المحادثة غير موجودة";
+export const DUPLICATE_TEMPLATE = "أُرسل هذا القالب لهذا الرقم من قبل أو ربما أُرسل. أكّد إن أردت الإرسال مرة أخرى.";
+
+type Row = {
+  _id: Id<"conversations">;
+  phone: string;
+  guestId?: Id<"guests">;
+  guestName?: string;
+  guestCategory?: string;
+  assigneeId?: Id<"assignees">;
+  assigneeName?: string;
+  guestIsTest: boolean;
+  guestRsvp?: Doc<"guests">["rsvp"];
+  profileName?: string;
+  lastInboundAt?: number;
+  lastMessageAt: number;
+  lastPreview: string;
+  unreadCount: number;
+  windowOpen: boolean;
+};
+
+/** Conversations visible in this scope, latest first. */
+async function visibleConversations(ctx: QueryCtx, scope: InboxScope): Promise<Row[]> {
+  const now = Date.now();
+  if (scope === "none") return [];
+  const names = await assigneeNames(ctx);
+  const rows = await ctx.db.query("conversations").withIndex("by_lastMessageAt").order("desc").take(500);
+  const out: Row[] = [];
+  for (const c of rows) {
+    const s = await conversationInScope(ctx, c, scope);
+    if (!s) continue;
+    // Only a guest whose current phone is this number is shown as the conversation's guest.
+    const g = s.guest && s.guest.phone === c.phone ? s.guest : null;
+    out.push({
+      _id: c._id,
+      phone: c.phone,
+      guestId: g?._id,
+      guestName: g?.name,
+      guestCategory: g?.category,
+      assigneeId: g?.assigneeId,
+      assigneeName: g?.assigneeId ? names.get(g.assigneeId) : undefined,
+      guestIsTest: g?.isTest ?? false,
+      guestRsvp: g?.rsvp,
+      profileName: c.profileName,
+      lastInboundAt: c.lastInboundAt,
+      lastMessageAt: c.lastMessageAt,
+      lastPreview: c.lastPreview,
+      unreadCount: c.unreadCount,
+      windowOpen: windowOpen(c.lastInboundAt, now),
+    });
+  }
+  return out;
+}
+
 export const conversations = query({
-  args: { search: v.optional(v.string()) },
-  handler: async (ctx, { search }) => {
-    await requireUser(ctx);
-    const now = Date.now();
-    const rows = await ctx.db.query("conversations").withIndex("by_lastMessageAt").order("desc").take(500);
-    const out = await Promise.all(
-      rows.map(async (c) => {
-        const g = c.guestId ? await ctx.db.get(c.guestId) : null;
-        return {
-          _id: c._id,
-          phone: c.phone,
-          guestId: g?._id,
-          guestName: g?.name,
-          guestIsTest: g?.isTest ?? false,
-          guestRsvp: g?.rsvp,
-          profileName: c.profileName,
-          lastInboundAt: c.lastInboundAt,
-          lastMessageAt: c.lastMessageAt,
-          lastPreview: c.lastPreview,
-          unreadCount: c.unreadCount,
-          windowOpen: windowOpen(c.lastInboundAt, now),
-        };
-      }),
-    );
+  args: { search: v.optional(v.string()), filter: v.optional(vFilter) },
+  handler: async (ctx, { search, filter }) => {
+    const me = await requireInboxAccess(ctx);
+    let out = await visibleConversations(ctx, me.scope);
+    if (filter?.kind === "unread") out = out.filter((c) => c.unreadCount > 0);
+    if (filter?.kind === "category") out = out.filter((c) => c.guestCategory === filter.category);
+    if (filter?.kind === "mine") out = me.assignee ? out.filter((c) => c.assigneeId === me.assignee!.id) : [];
+    if (filter?.kind === "assignee") out = out.filter((c) => c.assigneeId === filter.assigneeId);
     const s = (search ?? "").trim();
     if (!s) return out;
     const digits = s.replace(/\D/g, "");
@@ -46,14 +103,63 @@ export const conversations = query({
   },
 });
 
+/**
+ * WhatsApp-style chips: all, unread, [mine — staff linked to an owner], each category with at least one
+ * conversation (fixed order), [admin: every OTHER owner]. Inbox accounts get all, unread and categories.
+ */
+export const filters = query({
+  args: {},
+  handler: async (ctx) => {
+    const me = await requireInboxAccess(ctx);
+    const rows = await visibleConversations(ctx, me.scope);
+    const chips: {
+      kind: "all" | "unread" | "mine" | "category" | "assignee";
+      category?: string;
+      assigneeId?: Id<"assignees">;
+      name?: string;
+      count: number;
+    }[] = [
+      { kind: "all", count: rows.length },
+      { kind: "unread", count: rows.filter((c) => c.unreadCount > 0).length },
+    ];
+    const staff = me.role !== "inbox";
+    if (staff && me.assignee) {
+      chips.push({ kind: "mine", assigneeId: me.assignee.id, name: me.assignee.name, count: rows.filter((c) => c.assigneeId === me.assignee!.id).length });
+    }
+    for (const category of CATEGORIES) {
+      const n = rows.filter((c) => c.guestCategory === category).length;
+      if (n > 0) chips.push({ kind: "category", category, count: n });
+    }
+    if (me.role === "admin") {
+      for (const a of await listAssignees(ctx)) {
+        if (me.assignee && a._id === me.assignee.id) continue;
+        chips.push({ kind: "assignee", assigneeId: a._id, name: a.name, count: rows.filter((c) => c.assigneeId === a._id).length });
+      }
+    }
+    return chips;
+  },
+});
+
 export const conversation = query({
   args: { conversationId: v.id("conversations") },
   handler: async (ctx, { conversationId }) => {
-    await requireUser(ctx);
-    const c = await ctx.db.get(conversationId);
-    if (!c) return null;
-    const g = c.guestId ? await ctx.db.get(c.guestId) : null;
-    return { ...c, guestName: g?.name, guestIsTest: g?.isTest ?? false, guestRsvp: g?.rsvp, windowOpen: windowOpen(c.lastInboundAt, Date.now()) };
+    const me = await requireInboxAccess(ctx);
+    const s = await conversationInScope(ctx, await ctx.db.get(conversationId), me.scope);
+    if (!s) return null;
+    const c = s.conv;
+    const g = s.guest && s.guest.phone === c.phone ? s.guest : null;
+    const owner = g?.assigneeId ? await ctx.db.get(g.assigneeId) : null;
+    return {
+      ...c,
+      guestId: g?._id,
+      guestName: g?.name,
+      guestCategory: g?.category,
+      assigneeId: g?.assigneeId,
+      assigneeName: owner?.name,
+      guestIsTest: g?.isTest ?? false,
+      guestRsvp: g?.rsvp,
+      windowOpen: windowOpen(c.lastInboundAt, Date.now()),
+    };
   },
 });
 
@@ -61,7 +167,8 @@ export const conversation = query({
 export const messages = query({
   args: { conversationId: v.id("conversations"), limit: v.optional(v.number()) },
   handler: async (ctx, { conversationId, limit }) => {
-    await requireUser(ctx);
+    const me = await requireInboxAccess(ctx);
+    if (!(await conversationInScope(ctx, await ctx.db.get(conversationId), me.scope))) return [];
     const n = Math.min(Math.max(limit ?? 100, 1), 300);
     const rows = await ctx.db
       .query("messages")
@@ -97,7 +204,9 @@ export const messages = query({
 export const messageEvents = query({
   args: { messageId: v.id("messages") },
   handler: async (ctx, { messageId }) => {
-    await requireUser(ctx);
+    const me = await requireInboxAccess(ctx);
+    const msg = await ctx.db.get(messageId);
+    if (!msg || !(await conversationInScope(ctx, await ctx.db.get(msg.conversationId), me.scope))) return [];
     const rows = await ctx.db
       .query("messageEvents")
       .withIndex("by_message", (q) => q.eq("messageId", messageId))
@@ -127,21 +236,21 @@ export const messageEvents = query({
 export const markRead = mutation({
   args: { conversationId: v.id("conversations") },
   handler: async (ctx, { conversationId }) => {
-    await requireUser(ctx);
-    const c = await ctx.db.get(conversationId);
-    if (c && c.unreadCount !== 0) await ctx.db.patch(conversationId, { unreadCount: 0 });
+    const me = await requireInboxAccess(ctx);
+    const s = await conversationInScope(ctx, await ctx.db.get(conversationId), me.scope);
+    if (s && s.conv.unreadCount !== 0) await ctx.db.patch(conversationId, { unreadCount: 0 });
     return null;
   },
 });
 
 export const conversationForSend = internalQuery({
-  args: { conversationId: v.id("conversations") },
-  handler: async (ctx, { conversationId }) => {
-    const c = await ctx.db.get(conversationId);
-    if (!c) return null;
+  args: { conversationId: v.id("conversations"), scope: vScope },
+  handler: async (ctx, { conversationId, scope }) => {
+    const s = await conversationInScope(ctx, await ctx.db.get(conversationId), scope);
+    if (!s) return null;
+    const c = s.conv;
     // Greet by the guest's name only if that guest's CURRENT phone is this conversation's phone.
-    const g = c.guestId ? await ctx.db.get(c.guestId) : null;
-    const guest = g && g.phone === c.phone ? g : null;
+    const guest = s.guest && s.guest.phone === c.phone ? s.guest : null;
     return {
       phone: c.phone,
       windowOpen: windowOpen(c.lastInboundAt, Date.now()),
@@ -150,15 +259,32 @@ export const conversationForSend = internalQuery({
   },
 });
 
+/** Plan-stage duplicate check for a manual template send (test mode: exempt, only the test number is reachable). */
+export const templateSendCheck = internalQuery({
+  args: { phone: v.string(), templateId: v.id("templates") },
+  handler: async (ctx, { phone, templateId }) => {
+    const template = await ctx.db.get(templateId);
+    if (!template) return { ok: false as const, code: "no_template" };
+    const settings = await ctx.db.query("settings").first();
+    if (settings?.testMode !== false) return { ok: true as const };
+    const guest = await ctx.db
+      .query("guests")
+      .withIndex("by_phone", (q) => q.eq("phone", phone))
+      .unique();
+    const el = await sendEligibility(ctx, { phone, template, guest, stage: "plan" });
+    return el.ok ? { ok: true as const } : { ok: false as const, code: el.code };
+  },
+});
+
 export const sendText = action({
   args: { conversationId: v.id("conversations"), text: v.string() },
   handler: async (ctx, { conversationId, text }): Promise<SendResult> => {
-    const me = await requireUser(ctx);
+    const me = await requireInboxAccess(ctx);
     const body = text.trim();
     if (!body) throw userError("الرسالة فارغة");
     if (body.length > 4096) throw userError("الرسالة أطول من 4096 حرفاً");
-    const c = await ctx.runQuery(internal.inbox.conversationForSend, { conversationId });
-    if (!c) throw userError("المحادثة غير موجودة");
+    const c = await ctx.runQuery(internal.inbox.conversationForSend, { conversationId, scope: me.scope });
+    if (!c) throw userError(NOT_FOUND);
     if (!c.windowOpen) throw userError("مرّت 24 ساعة على آخر رسالة من هذا الرقم؛ لا يمكن إرسال نص حر، أرسل قالباً معتمداً");
     return await ctx.runAction(internal.whatsapp.send.send, {
       to: c.phone,
@@ -169,18 +295,21 @@ export const sendText = action({
 });
 
 export const sendTemplate = action({
-  args: { conversationId: v.id("conversations"), templateId: v.id("templates") },
-  handler: async (ctx, { conversationId, templateId }): Promise<SendResult> => {
-    const me = await requireUser(ctx);
-    const c = await ctx.runQuery(internal.inbox.conversationForSend, { conversationId });
-    if (!c) throw userError("المحادثة غير موجودة");
+  args: { conversationId: v.id("conversations"), templateId: v.id("templates"), confirmDuplicate: v.optional(v.boolean()) },
+  handler: async (ctx, { conversationId, templateId, confirmDuplicate }): Promise<SendResult> => {
+    const me = await requireStaff(ctx);
+    const c = await ctx.runQuery(internal.inbox.conversationForSend, { conversationId, scope: "all" });
+    if (!c) throw userError(NOT_FOUND);
     const t = await ctx.runQuery(internal.templates.getInternal, { id: templateId });
     if (!t) throw userError("القالب غير موجود");
     if (t.status !== "APPROVED") throw userError("لا يمكن الإرسال إلا بقالب معتمد من واتساب");
+    const check = await ctx.runQuery(internal.inbox.templateSendCheck, { phone: c.phone, templateId });
+    if (!check.ok && !confirmDuplicate) throw userError(DUPLICATE_TEMPLATE);
     return await ctx.runAction(internal.whatsapp.send.send, {
       to: c.phone,
       content: { type: "template", templateId, greetingName: c.greetingName?.trim() || "ضيفنا الكريم" },
       sentByEmail: me.email,
+      duplicateConfirmed: !check.ok && confirmDuplicate ? true : undefined,
     });
   },
 });

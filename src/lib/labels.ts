@@ -12,7 +12,7 @@ export type Tone = "ok" | "no" | "wait" | "info" | "warn" | "odd" | "pine" | "br
 
 export const RSVP_LABEL: Record<Rsvp, string> = {
   none: "لم يردّ",
-  confirmed: "أكّد الحضور",
+  confirmed: "أكّد",
   declined: "اعتذر",
 };
 export const RSVP_TONE: Record<Rsvp, Tone> = { none: "wait", confirmed: "ok", declined: "no" };
@@ -47,17 +47,25 @@ export const BUTTON_ACTION_LABEL: Record<ButtonAction, string> = {
   none: "بدون",
 };
 
-// "sending" = claimed by the worker; a recipient stuck there is flagged `uncertain` by the server.
-export const RECIPIENT_STATUS_LABEL: Record<RecipientStatus, string> = {
+/**
+ * One word per state, everywhere: pills, counters, chat, timeline, summaries.
+ * (A definite failure is always "فشلت"; an unknown result is always "غير مؤكدة".)
+ */
+export const STATE_LABEL = {
+  none: "لم تُرسل",
   queued: "في الانتظار",
   sending: "جارٍ الإرسال",
+  dispatching: "جارٍ الإرسال",
   sent: "أُرسلت",
   delivered: "وصلت",
   read: "قُرئت",
   failed: "فشلت",
   blocked: "محجوبة",
   uncertain: "غير مؤكدة",
-};
+} as const;
+export type DeliveryState = keyof typeof STATE_LABEL;
+
+export const RECIPIENT_STATUS_LABEL: Record<RecipientStatus, string> = STATE_LABEL;
 
 /** Pipeline order, then the problems. The same order drives counters and the bar. */
 export const PIPELINE: RecipientStatus[] = ["queued", "sending", "sent", "delivered", "read", "failed", "blocked", "uncertain"];

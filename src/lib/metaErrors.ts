@@ -24,6 +24,6 @@ export function arabicError(code: string | number | undefined, raw: string | und
   if (code !== undefined && BY_CODE[String(code)]) return BY_CODE[String(code)];
   // our own refusals already arrive in Arabic
   if (raw && /[؀-ۿ]/.test(raw)) return raw;
-  if (kind === "blocked") return "حُجبت قبل الإرسال.";
+  if (kind === "blocked") return "محجوبة: لم تُرسل.";
   return "رفضت واتساب الرسالة. افتح التفاصيل التقنية لمعرفة السبب.";
 }

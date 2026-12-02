@@ -71,9 +71,9 @@ export function sendProblem(r: SendOutcome): string | null {
     case "sent":
       return null;
     case "blocked":
-      return `حُجبت الرسالة ولم تُرسل${why}`;
+      return `الرسالة محجوبة ولم تُرسل${why}`;
     case "failed":
-      return r.rateLimited ? `تجاوزنا حد الإرسال لدى واتساب. انتظر قليلًا ثم حاول${why}` : `لم تُرسل الرسالة${why}`;
+      return r.rateLimited ? `تجاوزنا حد الإرسال لدى واتساب. انتظر قليلًا ثم حاول${why}` : `فشل إرسال الرسالة${why}`;
     case "uncertain":
       return "لا نعرف إن وصلت الرسالة إلى واتساب. راجع حالتها في المحادثة قبل أن تعيد الإرسال.";
   }

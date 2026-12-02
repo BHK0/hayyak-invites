@@ -39,6 +39,8 @@ function toTemplate(t: ServerTemplate): Template {
     metaStatusRaw: t.metaStatusRaw,
     effectiveCategory: t.effectiveCategory,
     categoryChange,
+    contentChangePending: t.contentChangePending,
+    contentChangedAt: t.contentChangedAt,
   };
 }
 
@@ -49,6 +51,7 @@ function toCampaign(c: ServerCampaign, titles: Map<string, string | undefined>):
     templateId: c.templateId,
     templateName: c.templateName,
     templateTitle: titles.get(c.templateId),
+    retryableFailed: "retryableFailed" in c ? (c.retryableFailed as number) : undefined,
     purpose: c.purpose,
     audience: c.audience,
     status: c.status,
@@ -69,6 +72,7 @@ function toRecipient(r: ServerRecipient): Recipient {
     name: r.name,
     phone: r.phone,
     status: r.status,
+    closedUncertain: r.noResend === true && r.status !== "uncertain",
     messageId: r.messageId,
     errorCode: r.errorCode,
     errorArabic: r.errorArabic,
@@ -121,8 +125,16 @@ const backend: Backend = {
   useMe() {
     const auth = useConvexAuth();
     const me = useQuery(api.me.get, auth.isLoading ? "skip" : {});
-    if (auth.isLoading || me === undefined) return undefined;
-    return me as Me;
+    return useMemo((): Me | undefined => {
+      if (auth.isLoading || me === undefined) return undefined;
+      if (me.status !== "signedIn") return me;
+      return {
+        status: "signedIn",
+        email: me.email,
+        role: me.role,
+        assignee: me.assignee ? { _id: me.assignee.id, name: me.assignee.name } : null,
+      };
+    }, [auth.isLoading, me]);
   },
   useAuthActions() {
     const { signOut } = useAuthActions();
@@ -154,8 +166,10 @@ const backend: Backend = {
     return useMemo(
       () =>
         d && {
-          totals: d.totals,
-          byCategory: d.byCategory,
+          // "sent" = accepted by WhatsApp; "delivered" = reached the phone
+          totals: { ...d.totals, sent: d.totals.invitationAccepted, delivered: d.totals.invitationDelivered },
+          byCategory: d.byCategory.map((x) => ({ ...x, sent: x.invitationAccepted, delivered: x.invitationDelivered })),
+          byAssignee: d.byAssignee?.map((x) => ({ ...x, assigneeId: x.assigneeId as string, sent: x.invitationAccepted, delivered: x.invitationDelivered })),
           unreadConversations: d.unreadConversations,
           testMode: d.testMode,
         },
@@ -164,11 +178,19 @@ const backend: Backend = {
   },
 
   useGuests(f) {
-    const list = useQuery(api.guests.list, { search: f.search, category: f.category, rsvp: f.rsvp });
+    const list = useQuery(api.guests.list, {
+      search: f.search,
+      category: f.category,
+      rsvp: f.rsvp,
+      assigneeId: f.assigneeId as Id<"assignees"> | undefined,
+    });
     return useMemo(() => list?.map((g) => ({ ...g, delivery: g.invitationDelivery })), [list]);
   },
   useGuestCounts(f) {
     return useQuery(api.guests.counts, { search: f.search, rsvp: f.rsvp });
+  },
+  useAssignees(enabled = true) {
+    return useQuery(api.settings.assignees, enabled ? {} : "skip");
   },
   useGuestActions() {
     const create = useMutation(api.guests.create);
@@ -177,9 +199,16 @@ const backend: Backend = {
     const remove = useMutation(api.guests.remove);
     return useMemo(
       () => ({
-        create: (g) => create({ ...g }),
-        // empty strings clear greetingName / notes on the server
-        update: (id, g) => update({ id: gid(id), ...g, greetingName: g.greetingName ?? "", notes: g.notes ?? "" }),
+        create: (g) => create({ ...g, assigneeId: (g.assigneeId ?? null) as Id<"assignees"> | null }),
+        // empty strings clear greetingName / notes on the server; null clears the owner
+        update: (id, g) =>
+          update({
+            id: gid(id),
+            ...g,
+            assigneeId: (g.assigneeId ?? null) as Id<"assignees"> | null,
+            greetingName: g.greetingName ?? "",
+            notes: g.notes ?? "",
+          }),
         setRsvp: (id, rsvp) => setRsvp({ id: gid(id), rsvp }),
         remove: (id) => remove({ id: gid(id) }),
       }),
@@ -196,14 +225,16 @@ const backend: Backend = {
     const remove = useMutation(api.templates.remove);
     const submit = useAction(api.templates.submit);
     const refresh = useAction(api.templates.refresh);
+    const acknowledge = useMutation(api.templates.acknowledgeContentChange);
     return useMemo(
       () => ({
         save: async ({ id, ...rest }) => save({ ...rest, title: rest.title || undefined, id: id ? tid(id) : undefined }),
         remove: (id) => remove({ id: tid(id) }),
         submit: (id) => submit({ id: tid(id) }),
         refresh: () => refresh({}),
+        acknowledgeContentChange: (id) => acknowledge({ id: tid(id) }),
       }),
-      [save, remove, submit, refresh],
+      [save, remove, submit, refresh, acknowledge],
     );
   },
 
@@ -263,8 +294,25 @@ const backend: Backend = {
     );
   },
 
-  useConversations(search) {
-    return useQuery(api.inbox.conversations, { search });
+  useConversations(search, filter) {
+    const f =
+      filter?.kind === "assignee" ? { kind: "assignee" as const, assigneeId: filter.assigneeId as Id<"assignees"> } : filter;
+    return useQuery(api.inbox.conversations, { search, filter: f });
+  },
+  useInboxFilters() {
+    const list = useQuery(api.inbox.filters, {});
+    return useMemo(
+      () =>
+        list && {
+          unread: list.find((f) => f.kind === "unread")?.count ?? 0,
+          mine: list.find((f) => f.kind === "mine")?.count,
+          categories: list.filter((f) => f.kind === "category" && f.category).map((f) => ({ category: f.category!, count: f.count })),
+          assignees: list
+            .filter((f) => f.kind === "assignee" && f.assigneeId)
+            .map((f) => ({ assigneeId: f.assigneeId as string, name: f.name ?? "", count: f.count })),
+        },
+      [list],
+    );
   },
   useMessages(conversationId) {
     return useQuery(api.inbox.messages, conversationId ? { conversationId: cid(conversationId), limit: 200 } : "skip");
@@ -281,7 +329,8 @@ const backend: Backend = {
       () => ({
         markRead: (id) => markRead({ conversationId: cid(id) }),
         sendText: async (id, text) => toOutcome(await sendText({ conversationId: cid(id), text })),
-        sendTemplate: async (id, templateId) => toOutcome(await sendTemplate({ conversationId: cid(id), templateId: tid(templateId) })),
+        sendTemplate: async (id, templateId, confirmDuplicate) =>
+          toOutcome(await sendTemplate({ conversationId: cid(id), templateId: tid(templateId), confirmDuplicate })),
       }),
       [markRead, sendText, sendTemplate],
     );
@@ -297,6 +346,7 @@ const backend: Backend = {
           autoReplyEnabled: s.autoReplyEnabled,
           autoReplyConfirmText: s.autoReplyConfirmText,
           autoReplyDeclineText: s.autoReplyDeclineText,
+          testModeSettling: s.testModeSettling,
           phone: s.account.phone
             ? {
                 verifiedName: s.account.phone.verifiedName,
@@ -326,6 +376,8 @@ const backend: Backend = {
     const addEmail = useMutation(api.settings.addEmail);
     const removeEmail = useMutation(api.settings.removeEmail);
     const setRole = useMutation(api.settings.setRole);
+    const setAssigneeEmail = useMutation(api.settings.setAssigneeEmail);
+    const renameAssignee = useMutation(api.settings.renameAssignee);
     return useMemo(
       () => ({
         // Turning test mode off is only possible here, by a signed-in admin, with the typed phrase.
@@ -334,8 +386,10 @@ const backend: Backend = {
         addEmail: (email, role) => addEmail({ email, role }),
         removeEmail: (email) => removeEmail({ email }),
         setRole: (email, role) => setRole({ email, role }),
+        setAssigneeEmail: (assigneeId, email) => setAssigneeEmail({ assigneeId: assigneeId as Id<"assignees">, email }),
+        renameAssignee: (assigneeId, name) => renameAssignee({ assigneeId: assigneeId as Id<"assignees">, name }),
       }),
-      [setTestMode, setAutoReply, addEmail, removeEmail, setRole],
+      [setTestMode, setAutoReply, addEmail, removeEmail, setRole, setAssigneeEmail, renameAssignee],
     );
   },
 

@@ -2,7 +2,8 @@ import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { components } from "./_generated/api";
-import { adminEmail, MAX_ALLOWED_EMAILS, normalizeEmail, requireAdmin, requireUser, type Access } from "./lib/access";
+import { adminEmail, effectiveRows, MAX_ALLOWED_EMAILS, normalizeEmail, requireAdmin, requireStaff, type Access, type Role } from "./lib/access";
+import { listAssignees } from "./lib/assignees";
 import { auditSentence } from "./lib/auditText";
 import { namesFor } from "./lib/people";
 import { userError } from "./lib/errors";
@@ -14,12 +15,27 @@ import { vRole } from "./schema";
 /** The exact phrase an admin must type to turn test mode OFF. */
 export const TEST_MODE_OFF_PHRASE = "إيقاف وضع التجربة";
 
+/** The latest event of a field by PROVIDER time (Meta's entry.time), not by arrival order. */
 async function latestEvent(ctx: QueryCtx, field: string) {
   return await ctx.db
     .query("accountEvents")
-    .withIndex("by_field", (q) => q.eq("field", field))
+    .withIndex("by_field_at", (q) => q.eq("field", field))
     .order("desc")
     .first();
+}
+
+/** Action timeout: a dispatch older than this has been settled by record or by the sweep. */
+export const SETTLE_CAP_MS = 10 * 60 * 1000;
+
+/** Non-test messages handed to WhatsApp (dispatching) within the action timeout. */
+export async function inFlightLive(ctx: QueryCtx): Promise<number> {
+  const test = normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT);
+  const since = Date.now() - SETTLE_CAP_MS;
+  const rows = await ctx.db
+    .query("messages")
+    .withIndex("by_status", (q) => q.eq("status", "dispatching"))
+    .collect();
+  return rows.filter((m) => !m.isTest && m.phone !== test && (m.dispatchAt ?? m.createdAt) > since).length;
 }
 
 function parseRaw(raw: string | undefined): Record<string, any> { // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -78,7 +94,7 @@ export async function accountState(ctx: QueryCtx) {
 export const get = query({
   args: {},
   handler: async (ctx) => {
-    const me = await requireUser(ctx);
+    const me = await requireStaff(ctx);
     const s = (await readSettings(ctx)) ?? defaultSettings();
     const test = process.env.WHATSAPP_TEST_RECIPIENT;
     return {
@@ -89,6 +105,8 @@ export const get = query({
       autoReplyConfirmText: s.autoReplyConfirmText,
       autoReplyDeclineText: s.autoReplyDeclineText,
       account: await accountState(ctx),
+      /** Live messages already handed to WhatsApp while test mode is on (falls to 0 within 10 min). */
+      testModeSettling: isTestModeOn(s.testMode) ? await inFlightLive(ctx) : 0,
       /** Signed webhook bodies that failed to process and were stored (admins only; null for members). */
       webhookFailures:
         me.role === "admin"
@@ -163,8 +181,9 @@ export const setTestMode = mutation({
       await ctx.db.patch(s._id, { testMode: true });
       // In the same transaction: nothing prepared under live mode may dispatch afterwards.
       const r = await stopLiveSends(ctx);
-      await audit(ctx, me.email, "testMode.on", `أُوقفت ${r.pausedCampaigns} حملة وأُلغيت ${r.cancelledMessages} رسالة`);
-      return { testMode: true, ...r };
+      const inFlight = await inFlightLive(ctx);
+      await audit(ctx, me.email, "testMode.on", `أُوقفت ${r.pausedCampaigns} حملة وأُلغيت ${r.cancelledMessages} رسالة؛ ${inFlight} سُلّمت لواتساب قبل التفعيل`);
+      return { testMode: true, ...r, inFlight };
     }
     if (confirmPhrase !== TEST_MODE_OFF_PHRASE) {
       throw userError(`لإيقاف وضع التجربة اكتب العبارة بالضبط: ${TEST_MODE_OFF_PHRASE}`);
@@ -197,28 +216,41 @@ export const setAutoReply = mutation({
 export const allowedEmails = query({
   args: {},
   handler: async (ctx) => {
-    await requireUser(ctx);
+    await requireStaff(ctx);
     const admin = adminEmail();
     const rows = await ctx.db.query("allowedEmails").collect();
+    const active = new Set(effectiveRows(rows, admin).map((r) => r._id));
+    const ownerByEmail = new Map((await listAssignees(ctx)).filter((a) => a.email).map((a) => [a.email!, a.name]));
     const list: {
       _id?: string;
       email: string;
-      role: "admin" | "member";
+      role: Role;
+      assigneeName?: string;
       permanent: boolean;
+      active: boolean;
       addedBy?: string;
       addedAt?: number;
     }[] = [];
-    if (admin) list.push({ email: admin, role: "admin", permanent: true });
-    for (const r of rows) {
+    if (admin) list.push({ email: admin, role: "admin", assigneeName: ownerByEmail.get(admin), permanent: true, active: true });
+    for (const r of [...rows].sort((a, b) => a.addedAt - b.addedAt)) {
       if (r.email === admin) continue;
-      list.push({ _id: r._id, email: r.email, role: r.role, permanent: false, addedBy: r.addedBy, addedAt: r.addedAt });
+      list.push({
+        _id: r._id,
+        email: r.email,
+        role: r.role,
+        assigneeName: ownerByEmail.get(r.email),
+        permanent: false,
+        active: active.has(r._id),
+        addedBy: r.addedBy,
+        addedAt: r.addedAt,
+      });
     }
     return list;
   },
 });
 
 /** Rules shared by every allowlist change. */
-function assertAllowlistChange(me: Access, target: string, after: "admin" | "member" | "removed") {
+function assertAllowlistChange(me: Access, target: string, after: Role | "removed") {
   const admin = adminEmail();
   if (!admin) throw userError("لا يمكن تعديل قائمة المسموح لهم قبل ضبط بريد المشرف الدائم في الخادم");
   if (target === admin) throw userError("لا يمكن تغيير المشرف الدائم");
@@ -227,6 +259,8 @@ function assertAllowlistChange(me: Access, target: string, after: "admin" | "mem
   }
   // ADMIN_EMAIL is always an admin, so a configured deployment never reaches zero admins.
 }
+
+const ROLE_AR: Record<Role, string> = { admin: "مشرف", member: "عضو", inbox: "صندوق الرسائل" };
 
 function checkEmail(email: string): string {
   const e = normalizeEmail(email);
@@ -246,7 +280,7 @@ export const addEmail = mutation({
     const total = 1 + rows.filter((r) => r.email !== admin).length; // ADMIN_EMAIL always counts
     if (total >= MAX_ALLOWED_EMAILS) throw userError(`الحد الأقصى ${MAX_ALLOWED_EMAILS} عناوين بريد`);
     await ctx.db.insert("allowedEmails", { email: e, role, addedBy: me.email, addedAt: Date.now() });
-    await audit(ctx, me.email, "allowedEmails.add", `${e} (${role === "admin" ? "مشرف" : "عضو"})`);
+    await audit(ctx, me.email, "allowedEmails.add", `${e} (${ROLE_AR[role]})`);
     return null;
   },
 });
@@ -263,6 +297,8 @@ export const removeEmail = mutation({
       .unique();
     if (!row) throw userError("البريد غير موجود في القائمة");
     await ctx.db.delete(row._id);
+    // The owner link no longer grants anything; unlink it so a later re-add starts clean.
+    for (const a of await listAssignees(ctx)) if (a.email === e) await ctx.db.patch(a._id, { email: undefined });
     const revokedSessions = await revokeSessionsFor(ctx, e);
     await audit(ctx, me.email, "allowedEmails.remove", e);
     return { revokedSessions };
@@ -280,8 +316,64 @@ export const setRole = mutation({
       .withIndex("by_email", (q) => q.eq("email", e))
       .unique();
     if (!row) throw userError("البريد غير موجود في القائمة");
-    await ctx.db.patch(row._id, { role });
-    await audit(ctx, me.email, "allowedEmails.role", `${e} → ${role === "admin" ? "مشرف" : "عضو"}`);
+    await ctx.db.patch(row._id, { role, categories: undefined });
+    await audit(ctx, me.email, "allowedEmails.role", `${e} → ${ROLE_AR[role]}`);
+    return null;
+  },
+});
+
+// ---------------- owners (assignees) ----------------
+
+export const assignees = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireAdmin(ctx);
+    const owners = await listAssignees(ctx);
+    const guests = (await ctx.db.query("guests").collect()).filter((g) => !g.isTest);
+    return owners.map((a) => ({
+      _id: a._id,
+      name: a.name,
+      order: a.order,
+      email: a.email,
+      guestCount: guests.filter((g) => g.assigneeId === a._id).length,
+    }));
+  },
+});
+
+export const setAssigneeEmail = mutation({
+  args: { assigneeId: v.id("assignees"), email: v.union(v.string(), v.null()) },
+  handler: async (ctx, { assigneeId, email }) => {
+    const me = await requireAdmin(ctx);
+    const owner = await ctx.db.get(assigneeId);
+    if (!owner) throw userError("المسؤول غير موجود");
+    if (email === null) {
+      await ctx.db.patch(assigneeId, { email: undefined });
+      await audit(ctx, me.email, "assignee.email", `${owner.name}: بلا بريد`);
+      return null;
+    }
+    const e = checkEmail(email);
+    const admin = adminEmail();
+    const rows = await ctx.db.query("allowedEmails").collect();
+    const allowed = e === admin || effectiveRows(rows, admin).some((r) => r.email === e);
+    if (!allowed) throw userError("البريد ليس ضمن قائمة المسموح لهم الفعّالة");
+    const other = (await listAssignees(ctx)).find((a) => a.email === e && a._id !== assigneeId);
+    if (other) throw userError(`هذا البريد مرتبط بالمسؤول: ${other.name}`);
+    await ctx.db.patch(assigneeId, { email: e });
+    await audit(ctx, me.email, "assignee.email", `${owner.name} ← ${e}`);
+    return null;
+  },
+});
+
+export const renameAssignee = mutation({
+  args: { assigneeId: v.id("assignees"), name: v.string() },
+  handler: async (ctx, { assigneeId, name }) => {
+    const me = await requireAdmin(ctx);
+    const owner = await ctx.db.get(assigneeId);
+    if (!owner) throw userError("المسؤول غير موجود");
+    const n = name.trim();
+    if (!n || n.length > 60) throw userError("اكتب اسماً صالحاً");
+    await ctx.db.patch(assigneeId, { name: n });
+    await audit(ctx, me.email, "assignee.rename", `${owner.name} ← ${n}`);
     return null;
   },
 });

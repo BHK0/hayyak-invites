@@ -62,7 +62,7 @@ export const onSignInGoogle = internalMutation({
 /**
  * CLI support (see API.md, "Running public functions from the CLI"): make sure a users row exists
  * for an email that is ON the allowlist right now, and return its id. Grants nothing by itself:
- * every public function still runs requireUser/requireAdmin against the allowlist.
+ * every public function still runs requireStaff/requireAdmin against the allowlist.
  *   npx convex run users:ensureForCli '{"email":"..."}'
  */
 export const ensureForCli = internalMutation({

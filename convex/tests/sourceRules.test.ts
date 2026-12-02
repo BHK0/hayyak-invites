@@ -88,21 +88,52 @@ describe("test mode can only be turned off by settings.setTestMode", () => {
 });
 
 describe("every public function checks access", () => {
-  it("each exported query/mutation/action handler calls requireUser or requireAdmin", () => {
-    const missing: string[] = [];
+  /** Public functions an inbox-only account may call (the ONLY users of requireInboxAccess). */
+  const INBOX_ALLOWED = [
+    "inbox.ts:conversations",
+    "inbox.ts:filters",
+    "inbox.ts:conversation",
+    "inbox.ts:messages",
+    "inbox.ts:messageEvents",
+    "inbox.ts:markRead",
+    "inbox.ts:sendText",
+  ].sort();
+
+  function publicFunctions() {
+    const out: { name: string; body: string }[] = [];
     for (const f of files) {
       const re = /export const (\w+) = (query|mutation|action)\(\{/g;
       let m: RegExpExecArray | null;
       while ((m = re.exec(f.text))) {
-        const name = `${f.rel}:${m[1]}`;
-        if (name === "me.ts:get") continue; // the access check itself; never throws
         const rest = f.text.slice(m.index + m[0].length);
-        const next = rest.search(/\nexport const /);
-        const body = next === -1 ? rest : rest.slice(0, next);
-        if (!/await require(User|Admin)\(ctx\)/.test(body)) missing.push(name);
+        const next = rest.search(/\nexport (const|async function|function) /);
+        out.push({ name: `${f.rel}:${m[1]}`, body: next === -1 ? rest : rest.slice(0, next) });
       }
     }
+    return out;
+  }
+
+  it("each exported query/mutation/action handler starts with requireStaff, requireAdmin or requireInboxAccess", () => {
+    const missing: string[] = [];
+    for (const fn of publicFunctions()) {
+      if (fn.name === "me.ts:get") continue; // the access check itself; never throws
+      const handler = fn.body.slice(fn.body.indexOf("handler:"));
+      const firstAwait = handler.match(/await (\w+)\(/);
+      if (!firstAwait || !["requireStaff", "requireAdmin", "requireInboxAccess"].includes(firstAwait[1])) missing.push(fn.name);
+    }
     expect(missing).toEqual([]);
+  });
+
+  it("only the inbox functions accept the inbox role", () => {
+    const inbox = publicFunctions()
+      .filter((fn) => /await requireInboxAccess\(ctx\)/.test(fn.body))
+      .map((fn) => fn.name)
+      .sort();
+    expect(inbox).toEqual(INBOX_ALLOWED);
+  });
+
+  it("requireUser no longer exists", () => {
+    expect(files.filter((f) => /\brequireUser\(/.test(f.text)).map((f) => f.rel)).toEqual([]);
   });
 });
 

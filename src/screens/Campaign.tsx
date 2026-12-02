@@ -3,19 +3,12 @@ import { Link, useParams } from "react-router-dom";
 import { ArrowRight, ChevronLeft, HelpCircle, Pause, Play, RotateCcw, X } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import { Badge, Button, ConfirmSheet, EmptyState, ErrorNote, ListSkeleton, Panel, Spinner } from "../components/ui";
-import { useRun } from "../components/toast";
+import { useRun, useToast } from "../components/toast";
+import { StateIcon, StatePill } from "../components/status";
 import { MessageTimeline } from "../components/MessageTimeline";
 import { guestsText, messagesText } from "../lib/arabic";
 import { cx, formatDateTime, toLocalPhone } from "../lib/format";
-import {
-  CAMPAIGN_STATUS_LABEL,
-  CAMPAIGN_STATUS_TONE,
-  PIPELINE,
-  PURPOSE_LABEL,
-  RECIPIENT_STATUS_LABEL,
-  RECIPIENT_STATUS_TONE,
-  STATUS_BG,
-} from "../lib/labels";
+import { CAMPAIGN_STATUS_LABEL, CAMPAIGN_STATUS_TONE, PIPELINE, PURPOSE_LABEL, RECIPIENT_STATUS_LABEL, STATUS_BG } from "../lib/labels";
 import { arabicError } from "../lib/metaErrors";
 import type { Campaign, Recipient, RecipientStatus } from "../lib/types";
 import { audienceText } from "./Send";
@@ -31,11 +24,14 @@ export function CampaignScreen() {
   const b = useBackend();
   const { isAdmin } = useSession();
   const c = b.useCampaign(id);
+  const settings = b.useSettings();
   const [filter, setFilter] = useState<RecipientStatus | undefined>(undefined);
   const recipients = b.useRecipients(id, filter);
   const actions = b.useCampaignActions();
   const { act, run, busy } = useRun();
+  const toast = useToast();
   const [askResend, setAskResend] = useState(false);
+  const [askResume, setAskResume] = useState(false);
   const [timeline, setTimeline] = useState<Recipient | null>(null);
 
   if (c === undefined)
@@ -60,6 +56,21 @@ export function CampaignScreen() {
   const k = c.counts;
   const processed = k.total - k.queued - k.sending;
   const running = c.status === "running" || c.status === "queued";
+  // only definite failures without a WhatsApp id can be retried; the button names that exact number
+  const retryable = c.retryableFailed ?? k.failed;
+  // the server refuses to resume or retry a real campaign while test mode is on
+  const lockedByTestMode = !!settings?.testMode && !c.testMode;
+  const resumeLabel = `استئناف الإرسال (${k.queued} في الانتظار)`;
+  const resume = () => act("resume", () => actions.resume(c._id), "استُؤنف الإرسال");
+  const retry = () =>
+    run("retry", () => actions.retryFailed(c._id))
+      .then((r) => {
+        const n = r.requeued;
+        const base = n ? `أُعيدت ${messagesText(n)} إلى قائمة الانتظار` : "لا رسائل يمكن إعادتها";
+        // retrying never starts sending by itself: only "استئناف" does
+        toast.ok(n && c.status !== "running" ? `${base}، الحملة ما زالت متوقفة. اضغط «استئناف» لإرسالها.` : base);
+      })
+      .catch(() => {});
 
   return (
     <>
@@ -107,7 +118,12 @@ export function CampaignScreen() {
             {c.status === "paused" && c.pausedReason && (
               <p className="mt-3 text-[14px] leading-6 text-warn">سبب الإيقاف: {c.pausedReason}</p>
             )}
-            {isAdmin && (running || c.status === "paused" || k.failed > 0) && (
+            {isAdmin && lockedByTestMode && (c.status === "paused" || retryable > 0) && (
+              <p className="mt-4 rounded-lg bg-brass-soft px-3 py-2.5 text-[14px] leading-6 text-[#5e430f]">
+                وضع التجربة مفعّل، فلا يمكن استئناف هذه الحملة الحقيقية ولا إعادة إرسال رسائلها. أوقف وضع التجربة أولًا من الإعدادات.
+              </p>
+            )}
+            {isAdmin && !lockedByTestMode && (running || c.status === "paused" || retryable > 0) && (
               <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
                 {running ? (
                   <Button
@@ -124,20 +140,21 @@ export function CampaignScreen() {
                     className="w-full sm:w-auto"
                     busy={busy === "resume"}
                     icon={<Play className="size-[18px]" />}
-                    onClick={() => act("resume", () => actions.resume(c._id), "استُؤنف الإرسال")}
+                    // a live campaign reaches real guests: confirm first
+                    onClick={() => (c.testMode ? resume() : setAskResume(true))}
                   >
-                    استئناف الإرسال
+                    {resumeLabel}
                   </Button>
                 ) : null}
-                {k.failed > 0 && (
+                {retryable > 0 && (
                   <Button
                     variant="secondary"
                     className="w-full sm:w-auto"
                     busy={busy === "retry"}
                     icon={<RotateCcw className="size-[18px]" />}
-                    onClick={() => act("retry", () => actions.retryFailed(c._id), "أُعيدت الرسائل الفاشلة إلى الانتظار")}
+                    onClick={retry}
                   >
-                    إعادة إرسال الفاشلة ({messagesText(k.failed)})
+                    إعادة إرسال الفاشلة ({messagesText(retryable)})
                   </Button>
                 )}
               </div>
@@ -160,7 +177,10 @@ export function CampaignScreen() {
                   <span className={cx("size-2 shrink-0 rounded-full", STATUS_BG[s])} aria-hidden />
                   <span className="truncate">{RECIPIENT_STATUS_LABEL[s]}</span>
                 </span>
-                <span className={cx("num mt-1 text-[19px] leading-6 font-bold", k[s] === 0 && "text-muted/60")}>{k[s]}</span>
+                <span className="mt-1 flex items-center gap-1">
+                  <span className={cx("text-[19px] leading-6 font-bold tabular-nums", k[s] === 0 && "text-muted/60")}>{k[s]}</span>
+                  <StateIcon state={s} className="size-4" />
+                </span>
               </button>
             ))}
           </div>
@@ -188,17 +208,15 @@ export function CampaignScreen() {
                     className="w-full"
                     busy={busy === "noresend"}
                     onClick={() =>
-                      act(
-                        "noresend",
-                        () => actions.resolveUncertain({ campaignId: c._id }, "failed_no_resend"),
-                        "سُجّلت على أنها لم تصل، ولن يُعاد إرسالها",
-                      )
+                      run("noresend", () => actions.resolveUncertain({ campaignId: c._id }, "failed_no_resend"))
+                        .then((r) => toast.ok(`أُغلقت ${messagesText(r.resolved)} دون إعادة إرسال`))
+                        .catch(() => {})
                     }
                   >
-                    لم تصل — لا تُعِد الإرسال
+                    إغلاق دون إعادة إرسال ({messagesText(k.uncertain)})
                   </Button>
                   <Button variant="danger" className="w-full" onClick={() => setAskResend(true)}>
-                    أعد الإرسال مع احتمال التكرار
+                    أعد الإرسال مع احتمال التكرار ({messagesText(k.uncertain)})
                   </Button>
                 </div>
               ) : (
@@ -230,16 +248,23 @@ export function CampaignScreen() {
               {recipients.map((r) => (
                 <li key={r._id} className="px-4 py-3">
                   <button type="button" onClick={() => setTimeline(r)} className="flex w-full items-center gap-3 text-start">
-                    <span className="min-w-0 flex-1">
+                    {/* the number sits under the name, on the same edge */}
+                    <span className="min-w-0 flex-1 text-start">
                       <span className="block text-[15px] leading-6 font-medium [overflow-wrap:anywhere]">{r.name}</span>
-                      <span className="num block text-start text-[13px] text-muted">{toLocalPhone(r.phone)}</span>
+                      <span className="block text-[13px] text-muted tabular-nums">{toLocalPhone(r.phone)}</span>
                     </span>
-                    <Badge tone={RECIPIENT_STATUS_TONE[r.status]} dot>
-                      {RECIPIENT_STATUS_LABEL[r.status]}
-                    </Badge>
+                    {r.closedUncertain ? (
+                      <StatePill state="uncertain" label="النتيجة غير معروفة" />
+                    ) : (
+                      <StatePill state={r.status} />
+                    )}
                     <ChevronLeft className="size-5 shrink-0 text-muted" aria-hidden />
                   </button>
-                  {(r.status === "failed" || r.status === "blocked" || r.status === "uncertain") && (
+                  {r.closedUncertain ? (
+                    <p className="mt-2 rounded-lg bg-sunk px-3 py-2 text-[13px] leading-5 text-ink-2">
+                      لم يُعرف إن وصلت، وأُغلقت دون إعادة إرسال.
+                    </p>
+                  ) : (r.status === "failed" || r.status === "blocked" || r.status === "uncertain") && (
                     <ErrorNote
                       className="mt-2"
                       tone={r.status === "failed" ? "no" : r.status === "uncertain" ? "warn" : "wait"}
@@ -255,7 +280,21 @@ export function CampaignScreen() {
         </section>
       </div>
 
-      <MessageTimeline open={!!timeline} messageId={timeline?.messageId} title={timeline?.name} onClose={() => setTimeline(null)} />
+      <MessageTimeline
+        open={!!timeline}
+        messageId={timeline?.messageId}
+        title={timeline?.name}
+        subtitle={timeline ? toLocalPhone(timeline.phone) : undefined}
+        onClose={() => setTimeline(null)}
+      />
+      <ConfirmSheet
+        open={askResume}
+        onClose={() => setAskResume(false)}
+        title="استئناف الإرسال للضيوف؟"
+        confirmLabel={resumeLabel}
+        text={`تُرسل ${messagesText(k.queued)} في الانتظار إلى ضيوف حقيقيين. ما يصل إلى واتساب لا يُسترجع.`}
+        onConfirm={() => run("resume", () => actions.resume(c._id), "استُؤنف الإرسال")}
+      />
       <ConfirmSheet
         open={askResend}
         onClose={() => setAskResend(false)}

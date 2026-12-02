@@ -4,7 +4,7 @@ import { v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { ActionCtx } from "./_generated/server";
-import { requireAdmin, requireUser } from "./lib/access";
+import { requireAdmin, requireStaff } from "./lib/access";
 import { userError } from "./lib/errors";
 import { a1, appendRows, clearRanges, readValues, sheetsConfigured, tabProperties, writeValuesRaw } from "./lib/google";
 import { blocks, buildMirrorRows, categoriesAreBlocks, diffCells, FIRST_DATA_ROW, lastUsedRow, SHEET_TAB, type MirrorRow } from "./lib/mirror";
@@ -20,7 +20,7 @@ function sheetId(): string {
 export const status = query({
   args: {},
   handler: async (ctx) => {
-    await requireUser(ctx);
+    await requireStaff(ctx);
     const s = (await readSettings(ctx)) ?? defaultSettings();
     const guests = await ctx.db
       .query("guests")

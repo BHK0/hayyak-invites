@@ -15,11 +15,14 @@ import { ensureSettings, preview } from "./lib/store";
 import { renderBody } from "./lib/templates";
 import { RSVP_BUTTONS, RSVP_TEXT } from "./lib/drafts";
 import { bootstrapCore } from "./bootstrap";
+import { splitCore } from "./assignments";
+import { listAssignees } from "./lib/assignees";
 import { MAX_ALLOWED_EMAILS, adminEmail } from "./lib/access";
 
 /** Made-up dev accounts for CLI identity tests (see API.md, "Running public functions from the CLI"). */
 export const DEV_ADMIN_EMAIL = "admin.dev@example.invalid";
 export const DEV_MEMBER_EMAIL = "member.dev@example.invalid";
+export const DEV_INBOX_EMAIL = "inbox.dev@example.invalid";
 
 const FIRST = ["عبدالله", "محمد", "خالد", "سعد", "فهد", "ناصر", "تركي", "سلمان", "عبدالعزيز", "ماجد", "بندر", "سامي", "حمد", "يوسف", "إبراهيم"];
 const FAMILY = ["الحربي", "القحطاني", "العتيبي", "الشمري", "الدوسري", "المطيري", "الزهراني", "الغامدي", "السبيعي", "العنزي", "الرشيدي", "البقمي"];
@@ -87,12 +90,17 @@ export const run = internalMutation({
 
     // Made-up dev accounts (allowlist holds at most 4 emails including ADMIN_EMAIL).
     const allowed = await ctx.db.query("allowedEmails").collect();
-    for (const [email, role] of [[DEV_ADMIN_EMAIL, "admin"], [DEV_MEMBER_EMAIL, "member"]] as const) {
+    for (const [email, role] of [[DEV_ADMIN_EMAIL, "admin"], [DEV_MEMBER_EMAIL, "member"], [DEV_INBOX_EMAIL, "inbox"]] as const) {
       const count = (adminEmail() ? 1 : 0) + allowed.length;
       if (allowed.some((r) => r.email === email) || count >= MAX_ALLOWED_EMAILS) continue;
-      const id = await ctx.db.insert("allowedEmails", { email, role, addedBy: "seed", addedAt: now });
+      const id = await ctx.db.insert("allowedEmails", { email, role, addedBy: "seed", addedAt: now + allowed.length });
       allowed.push((await ctx.db.get(id))!);
     }
+
+    // ---- owners: the made-up inbox account follows owner 3; split the made-up guests ----
+    const owners = await listAssignees(ctx);
+    if (owners[2] && allowed.some((r) => r.email === DEV_INBOX_EMAIL)) await ctx.db.patch(owners[2]._id, { email: DEV_INBOX_EMAIL });
+    const split = await splitCore(ctx, {});
 
     // ---- templates ----
     const tApproved = await ctx.db.insert("templates", {
@@ -310,7 +318,7 @@ export const run = internalMutation({
     ]);
 
     await ctx.db.patch(settings._id, { devSeededAt: now });
-    return { guests: guestIds.length, bootstrap: boot, campaigns: 2, conversations: 6 };
+    return { guests: guestIds.length, bootstrap: boot, split: split.perOwner, campaigns: 2, conversations: 6 };
   },
 });
 
@@ -325,7 +333,7 @@ export const clearDev = internalMutation({
     const tables =
       scope === "guests"
         ? (["guests"] as const)
-        : (["guests", "campaignRecipients", "campaigns", "messageEvents", "messages", "conversations", "templates", "accountEvents"] as const);
+        : (["guests", "campaignRecipients", "campaigns", "messageEvents", "messages", "conversations", "templates", "accountEvents", "assignees"] as const);
     for (const t of tables) {
       for (const row of await ctx.db.query(t).collect()) {
         await ctx.db.delete(row._id);

@@ -2,9 +2,10 @@ import { v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
-import { requireAdmin, requireUser } from "./lib/access";
+import { requireAdmin, requireStaff } from "./lib/access";
 import { userError } from "./lib/errors";
 import { audit } from "./lib/store";
+import { adoptMetaBody } from "./lib/templateContent";
 import { buildCreatePayload, mapMetaTemplateStatus, validateTemplate } from "./lib/templates";
 import { createOrEditTemplate, GraphError, listMetaTemplates } from "./whatsapp/graph";
 import { vMetaCategory, vTemplateButton, vTemplatePurpose } from "./schema";
@@ -21,21 +22,42 @@ export function categoryView(t: Pick<Doc<"templates">, "metaCategory" | "categor
   };
 }
 
+export const acknowledgeContentChange = mutation({
+  args: { id: v.id("templates") },
+  handler: async (ctx, { id }) => {
+    const me = await requireAdmin(ctx);
+    const t = await ctx.db.get(id);
+    if (!t) throw userError("القالب غير موجود");
+    await ctx.db.patch(id, { contentChangeAcknowledgedAt: Date.now() });
+    await audit(ctx, me.email, "template.contentAck", t.title ?? t.name);
+    return null;
+  },
+});
+
+/** Extra read-only fields for the UI. */
+function withViews(t: Doc<"templates">) {
+  return {
+    ...t,
+    ...categoryView(t),
+    contentChangePending: t.contentChangedAt !== undefined && (t.contentChangeAcknowledgedAt ?? 0) < t.contentChangedAt,
+  };
+}
+
 export const list = query({
   args: {},
   handler: async (ctx) => {
-    await requireUser(ctx);
+    await requireStaff(ctx);
     const rows = await ctx.db.query("templates").collect();
-    return rows.sort((a, b) => b.updatedAt - a.updatedAt).map((t) => ({ ...t, ...categoryView(t) }));
+    return rows.sort((a, b) => b.updatedAt - a.updatedAt).map(withViews);
   },
 });
 
 export const get = query({
   args: { id: v.id("templates") },
   handler: async (ctx, { id }) => {
-    await requireUser(ctx);
+    await requireStaff(ctx);
     const t = await ctx.db.get(id);
-    return t ? { ...t, ...categoryView(t) } : null;
+    return t ? withViews(t) : null;
   },
 });
 
@@ -180,6 +202,7 @@ export const applyMetaStatuses = internalMutation({
         category: v.optional(v.string()),
         rejectedReason: v.optional(v.string()),
         qualityScore: v.optional(v.string()),
+        bodyText: v.optional(v.string()),
       }),
     ),
   },
@@ -208,6 +231,8 @@ export const applyMetaStatuses = internalMutation({
         await audit(ctx, "meta", "template.category", `${t.name}: ${t.metaCategory} ← ${m.category}`);
       }
       await ctx.db.patch(t._id, patch);
+      // What Meta has approved is what we show and send.
+      await adoptMetaBody(ctx, (await ctx.db.get(t._id))!, m.bodyText, "refresh");
       updated++;
     }
     return updated;
@@ -227,6 +252,10 @@ export const refreshFromMeta = internalAction({
       category: r.category ? String(r.category) : undefined,
       rejectedReason: r.rejected_reason ? String(r.rejected_reason) : undefined,
       qualityScore: r.quality_score?.score ? String(r.quality_score.score) : undefined,
+      bodyText: (() => {
+        const body = ((r.components as { type?: string; text?: string }[] | undefined) ?? []).find((c) => String(c.type).toUpperCase() === "BODY");
+        return body?.text ? String(body.text) : undefined;
+      })(),
     }));
     const updated: number = await ctx.runMutation(internal.templates.applyMetaStatuses, { items });
     return { updated, atMeta: items.length };
