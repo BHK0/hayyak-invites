@@ -1,0 +1,163 @@
+@import "tailwindcss";
+
+/*
+  Palette: a pine-green ink on a pale sage paper, with a thin brass accent
+  borrowed from printed invitations. State colours are kept apart from the
+  brand colour so a "confirmed" green never reads as a button.
+*/
+@theme {
+  --font-sans: "IBM Plex Sans Arabic", system-ui, sans-serif;
+  --font-display: "Aref Ruqaa", "IBM Plex Sans Arabic", serif;
+
+  --color-paper: #f2f4f0;
+  --color-surface: #ffffff;
+  --color-sunk: #e9ede7;
+  --color-line: #dce2db;
+  --color-line-strong: #c3ccc4;
+  --color-ink: #18302a;
+  --color-ink-2: #3d524b;
+  --color-muted: #5f6e68;
+
+  --color-pine: #1f5a4c;
+  --color-pine-deep: #16443a;
+  --color-pine-soft: #e2ede8;
+  --color-brass: #a87f2f;
+  --color-brass-soft: #f3e9d2;
+
+  /* states */
+  --color-ok: #2c7a4b;
+  --color-ok-soft: #e1f1e6;
+  --color-no: #a6423d;
+  --color-no-soft: #f7e3e1;
+  --color-wait: #66716d;
+  --color-wait-soft: #eceeec;
+  --color-info: #2d5b8a;
+  --color-info-soft: #e3ecf6;
+  --color-warn: #8a5a10;
+  --color-warn-soft: #f8ebd3;
+  --color-odd: #6d4f93;
+  --color-odd-soft: #efe8f6;
+
+  /* WhatsApp-like chat surfaces, softened to sit in the palette */
+  --color-chat: #ece6dc;
+  --color-bubble-out: #d9f2d0;
+  --color-bubble-in: #ffffff;
+
+  --radius-card: 1rem;
+  --radius-sheet: 1.5rem;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    @apply bg-paper text-ink font-sans antialiased;
+    font-size: 16px;
+    line-height: 1.6;
+    min-height: 100dvh;
+  }
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-brass);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  input,
+  textarea,
+  select {
+    font: inherit;
+  }
+  /* numbers and phones read left to right inside Arabic text */
+  .num {
+    unicode-bidi: isolate;
+    direction: ltr;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  .field {
+    @apply w-full rounded-xl border border-line-strong bg-surface px-3.5 text-[16px] text-ink placeholder:text-muted/70;
+    min-height: 48px;
+  }
+  .field:focus {
+    @apply border-pine outline-none ring-2 ring-pine/15;
+  }
+  textarea.field {
+    @apply py-3 leading-7;
+  }
+  .field:disabled {
+    @apply border-line bg-sunk/60 text-ink-2;
+  }
+  textarea.field:disabled {
+    background-color: transparent;
+  }
+  .label {
+    @apply mb-1.5 block text-sm font-medium text-ink-2;
+  }
+  .hint {
+    @apply mt-1 text-[13px] leading-5 text-muted;
+  }
+  .section-title {
+    @apply text-[15px] font-semibold text-ink;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@keyframes sheet-up {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+.anim-sheet {
+  animation: sheet-up 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.anim-fade {
+  animation: fade-in 160ms ease-out;
+}
+.skeleton {
+  background: linear-gradient(90deg, var(--color-sunk) 25%, #f4f6f2 50%, var(--color-sunk) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
+  border-radius: 0.5rem;
+}
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}

@@ -1,0 +1,503 @@
+import { Component, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { AlertTriangle, Loader2, X } from "lucide-react";
+import { cx } from "../lib/format";
+import { TONE_CLASS, TONE_DOT, type Tone } from "../lib/labels";
+
+/* ---------- Buttons ---------- */
+
+type Variant = "primary" | "secondary" | "ghost" | "danger" | "dangerSolid" | "quiet";
+const VARIANT: Record<Variant, string> = {
+  primary: "bg-pine text-white hover:bg-pine-deep active:bg-pine-deep disabled:bg-pine/45",
+  secondary:
+    "bg-surface text-ink border border-line-strong hover:border-pine/50 hover:bg-pine-soft/40 disabled:text-muted",
+  ghost: "text-pine hover:bg-pine-soft disabled:text-muted",
+  quiet: "text-ink-2 hover:bg-sunk disabled:text-muted",
+  danger: "bg-surface text-no border border-no/35 hover:bg-no-soft disabled:opacity-50",
+  dangerSolid: "bg-no text-white hover:bg-[#8d3632] disabled:bg-no/40",
+};
+
+export function Button({
+  variant = "primary",
+  size = "md",
+  busy,
+  icon,
+  className,
+  children,
+  disabled,
+  ...rest
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: Variant;
+  size?: "md" | "sm" | "lg";
+  busy?: boolean;
+  icon?: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      {...rest}
+      disabled={disabled || busy}
+      className={cx(
+        "inline-flex shrink-0 items-center justify-center gap-2 rounded-xl font-medium transition-colors select-none",
+        size === "lg" && "min-h-13 px-6 text-[17px]",
+        size === "md" && "min-h-12 px-4.5 text-[15px]",
+        size === "sm" && "min-h-11 px-3.5 text-[14px]",
+        VARIANT[variant],
+        className,
+      )}
+    >
+      {busy ? <Loader2 className="size-[18px] animate-spin" aria-hidden /> : icon}
+      {children}
+    </button>
+  );
+}
+
+export function IconButton({
+  label,
+  children,
+  className,
+  tone = "quiet",
+  ...rest
+}: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; tone?: "quiet" | "danger" }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      {...rest}
+      className={cx(
+        "inline-flex size-11 shrink-0 items-center justify-center rounded-xl transition-colors disabled:opacity-40",
+        tone === "quiet" ? "text-ink-2 hover:bg-sunk" : "text-no hover:bg-no-soft",
+        className,
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+/* ---------- Badges & chips ---------- */
+
+export function Badge({ tone, children, dot, className }: { tone: Tone; children: ReactNode; dot?: boolean; className?: string }) {
+  return (
+    <span
+      className={cx(
+        "inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[13px] font-medium leading-6 whitespace-nowrap",
+        TONE_CLASS[tone],
+        className,
+      )}
+    >
+      {dot && <span className={cx("size-1.5 rounded-full", TONE_DOT[tone])} aria-hidden />}
+      {children}
+    </span>
+  );
+}
+
+export function Chip({
+  active,
+  children,
+  onClick,
+  count,
+}: {
+  active: boolean;
+  children: ReactNode;
+  onClick: () => void;
+  count?: number;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      className={cx(
+        "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-4 text-[14px] whitespace-nowrap transition-colors",
+        active
+          ? "border-pine bg-pine text-white"
+          : "border-line-strong bg-surface text-ink-2 hover:border-pine/50",
+      )}
+    >
+      {children}
+      {count !== undefined && (
+        <span className={cx("num text-[12px]", active ? "text-white/80" : "text-muted")}>{count}</span>
+      )}
+    </button>
+  );
+}
+
+/** Horizontally scrolling chip row that bleeds to the screen edge on phones. */
+export function ChipRow({ children }: { children: ReactNode }) {
+  return (
+    <div className="-mx-4 overflow-x-auto px-4 [scrollbar-width:none] lg:mx-0 lg:px-0">
+      <div className="flex w-max gap-2 pb-1 lg:w-auto lg:flex-wrap">{children}</div>
+    </div>
+  );
+}
+
+/* ---------- Layout bits ---------- */
+
+export function PageHeader({ title, sub, actions }: { title: string; sub?: ReactNode; actions?: ReactNode }) {
+  return (
+    <header className="flex items-start justify-between gap-3 pt-5 pb-4 lg:pt-8">
+      <div className="min-w-0">
+        <h1 className="text-[24px] leading-9 font-bold text-ink lg:text-[28px]">{title}</h1>
+        {sub && <div className="mt-0.5 text-[14px] text-muted">{sub}</div>}
+      </div>
+      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+    </header>
+  );
+}
+
+export function Panel({ children, className }: { children: ReactNode; className?: string }) {
+  return <section className={cx("rounded-card border border-line bg-surface", className)}>{children}</section>;
+}
+
+export function Spinner({ className }: { className?: string }) {
+  return <Loader2 className={cx("size-5 animate-spin text-pine", className)} aria-label="جارٍ التحميل" />;
+}
+
+export function ListSkeleton({ rows = 6 }: { rows?: number }) {
+  return (
+    <div className="divide-y divide-line rounded-card border border-line bg-surface" aria-busy="true" aria-label="جارٍ التحميل">
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="flex items-center gap-3 px-4 py-4">
+          <div className="skeleton size-10 rounded-full" />
+          <div className="flex-1 space-y-2">
+            <div className="skeleton h-4" style={{ width: `${55 + ((i * 17) % 35)}%` }} />
+            <div className="skeleton h-3 w-1/3" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function EmptyState({
+  icon,
+  title,
+  text,
+  action,
+}: {
+  icon: ReactNode;
+  title: string;
+  text?: string;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-center px-6 py-12 text-center">
+      <div className="mb-4 flex size-14 items-center justify-center rounded-2xl bg-pine-soft text-pine">{icon}</div>
+      <p className="text-[17px] font-semibold text-ink">{title}</p>
+      {text && <p className="mt-1 max-w-sm text-[15px] text-muted">{text}</p>}
+      {action && <div className="mt-5">{action}</div>}
+    </div>
+  );
+}
+
+export function ErrorState({ text, onRetry }: { text: string; onRetry?: () => void }) {
+  return (
+    <div className="flex flex-col items-center rounded-card border border-no/25 bg-no-soft/50 px-6 py-10 text-center">
+      <AlertTriangle className="mb-3 size-7 text-no" aria-hidden />
+      <p className="text-[16px] font-semibold text-ink">تعذّر عرض هذه الصفحة</p>
+      <p className="mt-1 max-w-sm text-[14px] text-ink-2">{text}</p>
+      {onRetry && (
+        <Button variant="secondary" size="sm" className="mt-4" onClick={onRetry}>
+          إعادة المحاولة
+        </Button>
+      )}
+    </div>
+  );
+}
+
+export class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: string }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidUpdate(prev: { resetKey?: string }) {
+    if (prev.resetKey !== this.props.resetKey && this.state.error) this.setState({ error: null });
+  }
+  render() {
+    if (this.state.error) {
+      const msg = /[؀-ۿ]/.test(this.state.error.message)
+        ? this.state.error.message
+        : "حدث خطأ أثناء جلب البيانات من الخادم.";
+      return <ErrorState text={msg} onRetry={() => this.setState({ error: null })} />;
+    }
+    return this.props.children;
+  }
+}
+
+/* ---------- Form controls ---------- */
+
+export function Switch({
+  checked,
+  onChange,
+  label,
+  disabled,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label: string;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className="inline-flex min-h-11 min-w-14 shrink-0 items-center justify-center disabled:opacity-50"
+    >
+      <span
+        className={cx(
+          "relative inline-block h-7 w-12 rounded-full transition-colors",
+          checked ? "bg-pine" : "bg-line-strong",
+        )}
+      >
+        <span
+          className={cx(
+            "absolute top-1 size-5 rounded-full bg-white shadow-sm transition-all",
+            checked ? "start-6" : "start-1",
+          )}
+        />
+      </span>
+    </button>
+  );
+}
+
+export function Field({
+  label,
+  hint,
+  error,
+  children,
+}: {
+  label: string;
+  hint?: ReactNode;
+  error?: string | null;
+  children: (id: string) => ReactNode;
+}) {
+  const id = useId();
+  return (
+    <div>
+      <label htmlFor={id} className="label">
+        {label}
+      </label>
+      {children(id)}
+      {error ? <p className="mt-1 text-[13px] text-no">{error}</p> : hint ? <p className="hint">{hint}</p> : null}
+    </div>
+  );
+}
+
+export function Segmented<T extends string>({
+  value,
+  onChange,
+  options,
+  label,
+}: {
+  value: T;
+  onChange: (v: T) => void;
+  options: Array<{ value: T; label: string }>;
+  label: string;
+}) {
+  return (
+    <div role="radiogroup" aria-label={label} className="flex rounded-xl bg-sunk p-1">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          role="radio"
+          aria-checked={value === o.value}
+          onClick={() => onChange(o.value)}
+          className={cx(
+            "min-h-10 flex-1 rounded-lg px-2 text-[14px] transition-colors",
+            value === o.value ? "bg-surface font-semibold text-ink shadow-sm" : "text-ink-2",
+          )}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/* ---------- Sheet (bottom sheet on phone, dialog on desktop) ---------- */
+
+export function Sheet({
+  open,
+  onClose,
+  title,
+  children,
+  footer,
+  wide,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  children: ReactNode;
+  footer?: ReactNode;
+  wide?: boolean;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    panel.current?.focus();
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, onClose]);
+  if (!open) return null;
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-end justify-center md:items-center md:p-6">
+      <div className="anim-fade absolute inset-0 bg-ink/40" onClick={onClose} aria-hidden />
+      <div
+        ref={panel}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className={cx(
+          "anim-sheet relative flex max-h-[92dvh] w-full flex-col rounded-t-sheet bg-surface shadow-2xl outline-none md:rounded-sheet",
+          wide ? "md:max-w-2xl" : "md:max-w-lg",
+        )}
+      >
+        <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-line-strong md:hidden" aria-hidden />
+        <div className="flex items-center justify-between gap-2 px-5 pt-3 pb-2 md:pt-5">
+          <h2 className="min-w-0 text-[19px] font-bold">{title}</h2>
+          <IconButton label="إغلاق" onClick={onClose} className="-me-2">
+            <X className="size-5" />
+          </IconButton>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">{children}</div>
+        {footer && <div className="pb-safe border-t border-line px-5 py-3">{footer}</div>}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/** Confirmation with a clear consequence line. `phrase` makes the user type it to proceed. */
+export function ConfirmSheet({
+  open,
+  onClose,
+  title,
+  text,
+  confirmLabel,
+  danger,
+  phrase,
+  onConfirm,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  text: ReactNode;
+  confirmLabel: string;
+  danger?: boolean;
+  phrase?: string;
+  onConfirm: (typed: string) => Promise<unknown> | void;
+  children?: ReactNode;
+}) {
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!open) setTyped("");
+  }, [open]);
+  const ok = !phrase || typed.trim() === phrase;
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={title}
+      footer={
+        <div className="flex gap-2">
+          <Button
+            variant={danger ? "dangerSolid" : "primary"}
+            className="flex-1"
+            disabled={!ok}
+            busy={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onConfirm(typed.trim());
+                onClose();
+              } catch {
+                // the caller shows the toast; keep the sheet open
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {confirmLabel}
+          </Button>
+          <Button variant="secondary" onClick={onClose}>
+            إلغاء
+          </Button>
+        </div>
+      }
+    >
+      <div className="space-y-4 text-[15px] leading-7 text-ink-2">
+        <div>{text}</div>
+        {children}
+        {phrase && (
+          <Field label={`اكتب «${phrase}» للمتابعة`}>
+            {(id) => (
+              <input
+                id={id}
+                className="field"
+                value={typed}
+                onChange={(e) => setTyped(e.target.value)}
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+            )}
+          </Field>
+        )}
+      </div>
+    </Sheet>
+  );
+}
+
+/* ---------- Bars ---------- */
+
+export function StackBar({
+  parts,
+  total,
+  className,
+  label,
+}: {
+  parts: Array<{ value: number; className: string }>;
+  total: number;
+  className?: string;
+  label?: string;
+}) {
+  return (
+    <div className={cx("flex h-2 w-full overflow-hidden rounded-full bg-sunk", className)} role="img" aria-label={label}>
+      {total > 0 &&
+        parts.map((p, i) =>
+          p.value > 0 ? <div key={i} className={p.className} style={{ width: `${(p.value / total) * 100}%` }} /> : null,
+        )}
+    </div>
+  );
+}
+
+export function Avatar({ name, className }: { name: string; className?: string }) {
+  const letter = name.trim().replace(/^ال/, "").charAt(0) || "؟";
+  return (
+    <span
+      className={cx(
+        "inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-pine-soft text-[16px] font-semibold text-pine",
+        className,
+      )}
+      aria-hidden
+    >
+      {letter}
+    </span>
+  );
+}

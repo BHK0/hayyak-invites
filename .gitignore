@@ -28,3 +28,8 @@ dist-ssr
 *-key.json
 .vercel
 
+
+# Screenshot scripts and images (frontend visual checks)
+.shots/
+
+.vercel

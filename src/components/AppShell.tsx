@@ -1,0 +1,154 @@
+import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { FileText, FlaskConical, Home, LogOut, MessagesSquare, Send, Settings, Users } from "lucide-react";
+import { useBackend, useSession } from "../backend/context";
+import { cx } from "../lib/format";
+import { ErrorBoundary } from "./ui";
+
+const NAV = [
+  { to: "/", label: "الرئيسية", icon: Home, end: true },
+  { to: "/guests", label: "الضيوف", icon: Users },
+  { to: "/templates", label: "القوالب", icon: FileText },
+  { to: "/send", label: "الإرسال", icon: Send },
+  { to: "/inbox", label: "المحادثات", icon: MessagesSquare },
+  { to: "/settings", label: "الإعدادات", icon: Settings },
+] as const;
+
+export function TestModeBanner() {
+  const settings = useBackend().useSettings();
+  if (!settings?.testMode) return null;
+  return (
+    <div
+      role="status"
+      className="sticky top-0 z-30 border-b-2 border-brass/60 bg-brass-soft text-[#5e430f]"
+    >
+      <div className="mx-auto flex max-w-5xl items-center gap-2.5 px-4 py-2.5 text-[14px] leading-6 font-medium lg:px-8">
+        <FlaskConical className="size-[18px] shrink-0 text-brass" aria-hidden />
+        <p className="min-w-0">وضع التجربة مفعّل: لا تُرسل الرسائل إلا إلى رقم التجربة</p>
+      </div>
+    </div>
+  );
+}
+
+export function Wordmark({ className }: { className?: string }) {
+  return (
+    <span className={cx("font-display leading-none text-pine", className)} lang="ar">
+      حيّاك
+    </span>
+  );
+}
+
+export function AppShell() {
+  const backend = useBackend();
+  const { email } = useSession();
+  const { signOut } = backend.useAuthActions();
+  const dash = backend.useDashboard();
+  const unread = dash?.unreadConversations ?? 0;
+  const loc = useLocation();
+  // the inbox is a fixed-height, two-pane view; on phones an open chat also hides the tab bar
+  const isInbox = loc.pathname.startsWith("/inbox");
+  const inChat = /^\/inbox\/[^/]+/.test(loc.pathname);
+
+  return (
+    <div className="min-h-dvh lg:flex">
+      {/* Desktop side bar (on the right, the start side in RTL) */}
+      <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 flex-col border-e border-line bg-surface lg:flex">
+        <div className="px-6 pt-7 pb-6">
+          <Wordmark className="text-[40px]" />
+          <p className="mt-2 text-[13px] text-muted">دعوات حفل التقاعد</p>
+        </div>
+        <nav className="flex-1 space-y-1 px-3" aria-label="التنقل الرئيسي">
+          {NAV.map(({ to, label, icon: Icon, ...rest }) => (
+            <NavLink
+              key={to}
+              to={to}
+              end={"end" in rest}
+              className={({ isActive }) =>
+                cx(
+                  "flex min-h-11 items-center gap-3 rounded-xl px-3 text-[15px] transition-colors",
+                  isActive ? "bg-pine-soft font-semibold text-pine" : "text-ink-2 hover:bg-sunk",
+                )
+              }
+            >
+              <Icon className="size-5 shrink-0" aria-hidden />
+              <span className="flex-1">{label}</span>
+              {to === "/inbox" && unread > 0 && (
+                <span className="num rounded-full bg-pine px-2 text-[12px] leading-5 font-semibold text-white">{unread}</span>
+              )}
+            </NavLink>
+          ))}
+        </nav>
+        <div className="border-t border-line p-4">
+          <p className="truncate text-[13px] text-muted" dir="ltr" title={email}>
+            {email}
+          </p>
+          <button
+            type="button"
+            onClick={() => void signOut()}
+            className="mt-2 flex min-h-11 w-full items-center gap-2 rounded-xl px-2 text-[14px] text-ink-2 hover:bg-sunk"
+          >
+            <LogOut className="size-[18px]" aria-hidden />
+            تسجيل الخروج
+          </button>
+        </div>
+      </aside>
+
+      <div className={cx("min-w-0 flex-1", isInbox && "flex h-dvh flex-col")}>
+        <TestModeBanner />
+        <main
+          className={cx(
+            "mx-auto w-full",
+            isInbox ? "min-h-0 max-w-6xl flex-1 lg:px-8 lg:py-6" : "max-w-5xl px-4 pb-28 lg:px-8 lg:pb-12",
+          )}
+        >
+          <ErrorBoundary resetKey={loc.pathname}>
+            <Outlet />
+          </ErrorBoundary>
+        </main>
+      </div>
+
+      {/* Phone tab bar */}
+      <nav
+        aria-label="التنقل الرئيسي"
+        className={cx(
+          "pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-line bg-surface/95 backdrop-blur lg:hidden",
+          inChat && "hidden",
+        )}
+      >
+        <div className="grid grid-cols-6">
+          {NAV.map(({ to, label, icon: Icon, ...rest }) => (
+            <NavLink
+              key={to}
+              to={to}
+              end={"end" in rest}
+              className={({ isActive }) =>
+                cx(
+                  "relative flex min-h-16 flex-col items-center justify-center gap-1 text-[11px] leading-4",
+                  isActive ? "font-semibold text-pine" : "text-muted",
+                )
+              }
+            >
+              {({ isActive }) => (
+                <>
+                  <span
+                    className={cx(
+                      "flex h-7 w-12 items-center justify-center rounded-full transition-colors",
+                      isActive && "bg-pine-soft",
+                    )}
+                  >
+                    <Icon className="size-[21px]" aria-hidden strokeWidth={isActive ? 2.2 : 1.8} />
+                  </span>
+                  <span className="whitespace-nowrap">{label}</span>
+                  {to === "/inbox" && unread > 0 && (
+                    <span className="num absolute top-1.5 left-[calc(50%-22px)] min-w-5 rounded-full bg-no px-1.5 text-center text-[11px] leading-5 font-semibold text-white">
+                      {unread}
+                    </span>
+                  )}
+                </>
+              )}
+            </NavLink>
+          ))}
+        </div>
+      </nav>
+    </div>
+  );
+}

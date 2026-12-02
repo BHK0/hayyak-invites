@@ -1,0 +1,616 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { AlertTriangle, FlaskConical, Info, LogOut, OctagonAlert, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { useBackend, useSession } from "../backend/context";
+import { Badge, Button, ConfirmSheet, IconButton, PageHeader, Panel, Segmented, Spinner, Switch } from "../components/ui";
+import { useRun, useToast } from "../components/toast";
+import { cx, formatAgo, formatDateTime } from "../lib/format";
+import type { AccountEvent, DryRunResult, Role } from "../lib/types";
+import type { Tone } from "../lib/labels";
+
+const OFF_PHRASE = "إيقاف وضع التجربة";
+
+function Section({ id, title, sub, children, aside }: { id?: string; title: string; sub?: ReactNode; children: ReactNode; aside?: ReactNode }) {
+  return (
+    <section id={id} className="scroll-mt-20">
+      <div className="mb-2 flex items-end justify-between gap-3 px-1">
+        <div className="min-w-0">
+          <h2 className="text-[17px] font-bold">{title}</h2>
+          {sub && <p className="text-[13px] leading-5 text-muted">{sub}</p>}
+        </div>
+        {aside}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+export function SettingsScreen() {
+  const { isAdmin, email } = useSession();
+  const { signOut } = useBackend().useAuthActions();
+  useEffect(() => {
+    if (window.location.hash) document.getElementById(window.location.hash.slice(1))?.scrollIntoView();
+  }, []);
+
+  return (
+    <>
+      <PageHeader title="الإعدادات" />
+      <div className="space-y-8">
+        <TestModeSection />
+        {isAdmin && <AccountEventsSection />}
+        <EmailsSection />
+        {isAdmin && <AutoReplySection />}
+        {isAdmin && <SheetSection />}
+        {isAdmin && <AuditSection />}
+        <Section title="حسابك">
+          <Panel className="flex flex-wrap items-center gap-3 p-4">
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[15px] font-medium" dir="ltr">
+                {email}
+              </p>
+              <p className="text-[13px] text-muted">{isAdmin ? "مشرف" : "مساعد"}</p>
+            </div>
+            <Button variant="secondary" size="sm" icon={<LogOut className="size-[18px]" />} onClick={() => void signOut()}>
+              تسجيل الخروج
+            </Button>
+          </Panel>
+          {!isAdmin && (
+            <p className="mt-3 flex items-start gap-2 px-1 text-[13px] leading-5 text-muted">
+              <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
+              بقية الإعدادات للمشرف فقط.
+            </p>
+          )}
+        </Section>
+      </div>
+    </>
+  );
+}
+
+/* ---------- Test mode ---------- */
+
+function TestModeSection() {
+  const b = useBackend();
+  const { isAdmin } = useSession();
+  const s = b.useSettings();
+  const { setTestMode } = b.useSettingsActions();
+  const { run, act, busy } = useRun();
+  const [askOff, setAskOff] = useState(false);
+
+  return (
+    <Section title="وضع التجربة">
+      <Panel className={cx("p-4", s?.testMode && "border-brass/50")}>
+        {s === undefined ? (
+          <Spinner />
+        ) : (
+          <div className="flex items-start gap-3">
+            <span className={cx("flex size-10 shrink-0 items-center justify-center rounded-xl", s.testMode ? "bg-brass-soft text-brass" : "bg-ok-soft text-ok")}>
+              {s.testMode ? <FlaskConical className="size-5" /> : <ShieldCheck className="size-5" />}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[16px] font-semibold">{s.testMode ? "مفعّل" : "متوقف: الرسائل تصل إلى الضيوف"}</p>
+              <p className="mt-0.5 text-[14px] leading-6 text-ink-2">
+                {s.testMode ? (
+                  <>
+                    لا تُرسل أي رسالة إلا إلى رقم التجربة
+                    {s.testRecipientMasked && (
+                      <>
+                        {" "}
+                        <span className="num">{s.testRecipientMasked}</span>
+                      </>
+                    )}
+                    . أي رسالة لغيره تُحجب وتظهر «محجوبة».
+                  </>
+                ) : (
+                  "كل الرسائل تُرسل فعلًا إلى أرقام الضيوف."
+                )}
+              </p>
+            </div>
+            {isAdmin && (
+              <Switch
+                label="وضع التجربة"
+                checked={s.testMode}
+                disabled={busy === "on"}
+                onChange={(v) => (v ? act("on", () => setTestMode(true), "فُعّل وضع التجربة") : setAskOff(true))}
+              />
+            )}
+          </div>
+        )}
+      </Panel>
+      <ConfirmSheet
+        open={askOff}
+        onClose={() => setAskOff(false)}
+        title="إيقاف وضع التجربة؟"
+        danger
+        phrase={OFF_PHRASE}
+        confirmLabel="إيقاف وضع التجربة"
+        text={
+          <div className="space-y-2">
+            <p className="flex items-start gap-2 rounded-xl bg-no-soft px-3 py-2.5 font-medium text-no">
+              <OctagonAlert className="mt-1 size-5 shrink-0" aria-hidden />
+              بعد الإيقاف تصل الرسائل إلى الضيوف الحقيقيين، ولا يمكن استرجاع ما أُرسل.
+            </p>
+            <p>تأكد أن القوالب معتمدة، والمستلمين صحيحون، والإرسال التجريبي نجح. يُسجَّل هذا التغيير باسمك في سجل العمليات.</p>
+          </div>
+        }
+        onConfirm={(typed) => run("off", () => setTestMode(false, typed), "أُوقف وضع التجربة")}
+      />
+    </Section>
+  );
+}
+
+/* ---------- Account events ---------- */
+
+const SEVERITY: Record<AccountEvent["severity"], { icon: typeof Info; tone: string }> = {
+  info: { icon: Info, tone: "bg-info-soft text-info" },
+  warning: { icon: AlertTriangle, tone: "bg-warn-soft text-warn" },
+  critical: { icon: OctagonAlert, tone: "bg-no-soft text-no" },
+};
+
+const NAME_STATUS: Record<string, { label: string; tone: Tone }> = {
+  APPROVED: { label: "معتمد", tone: "ok" },
+  AVAILABLE_WITHOUT_REVIEW: { label: "متاح", tone: "ok" },
+  PENDING_REVIEW: { label: "قيد المراجعة", tone: "info" },
+  DECLINED: { label: "مرفوض", tone: "no" },
+  EXPIRED: { label: "منتهٍ", tone: "no" },
+  NONE: { label: "لا يوجد", tone: "wait" },
+};
+const PHONE_QUALITY: Record<string, { label: string; tone: Tone }> = {
+  GREEN: { label: "عالية", tone: "ok" },
+  YELLOW: { label: "متوسطة", tone: "warn" },
+  RED: { label: "منخفضة", tone: "no" },
+  UNKNOWN: { label: "غير معروفة", tone: "wait" },
+};
+
+function PhoneStatus() {
+  const s = useBackend().useSettings();
+  if (!s) return null;
+  const p = s.phone;
+  if (!p)
+    return <p className="border-b border-line px-4 py-3 text-[14px] text-muted">لم تُقرأ حالة الرقم من Meta بعد. تُحدَّث كل 30 دقيقة.</p>;
+  const name = p.nameStatus ? (NAME_STATUS[p.nameStatus] ?? { label: p.nameStatus, tone: "wait" as Tone }) : null;
+  const q = p.qualityRating ? (PHONE_QUALITY[p.qualityRating] ?? { label: p.qualityRating, tone: "wait" as Tone }) : null;
+  return (
+    <dl className="divide-y divide-line border-b border-line text-[14px]">
+      <Row label="اسم العرض">
+        <span className="flex flex-wrap items-center justify-end gap-2">
+          <span className="font-medium">{p.verifiedName ?? "غير معروف"}</span>
+          {name && <Badge tone={name.tone}>{name.label}</Badge>}
+        </span>
+      </Row>
+      <Row label="جودة الرقم">{q ? <Badge tone={q.tone} dot>{q.label}</Badge> : "غير معروفة"}</Row>
+      {p.error && (
+        <Row label="آخر قراءة">
+          <span className="text-no" dir="auto">
+            {p.error}
+          </span>
+        </Row>
+      )}
+      {p.checkedAt && <p className="px-4 py-2 text-[12px] text-muted">آخر فحص {formatAgo(p.checkedAt)}</p>}
+    </dl>
+  );
+}
+
+function AccountEventsSection() {
+  const events = useBackend().useAccountEvents(true);
+  return (
+    <Section id="account" title="حساب واتساب" sub="حالة الرقم وما تبلغ به Meta: اسم العرض، الجودة، والتنبيهات.">
+      <Panel>
+        <PhoneStatus />
+        {events === undefined ? (
+          <div className="p-4">
+            <Spinner />
+          </div>
+        ) : events.length === 0 ? (
+          <p className="px-4 py-5 text-[14px] text-muted">لا تنبيهات من Meta.</p>
+        ) : (
+          <ul className="divide-y divide-line">
+            {events.map((e) => {
+              const S = SEVERITY[e.severity] ?? SEVERITY.info;
+              const Icon = S.icon;
+              return (
+                <li key={e._id} className="flex items-start gap-3 px-4 py-3">
+                  <span className={cx("flex size-9 shrink-0 items-center justify-center rounded-lg", S.tone)}>
+                    <Icon className="size-[18px]" aria-hidden />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[15px] font-medium">{e.title}</p>
+                    {e.detail && <p className="text-[14px] leading-6 text-ink-2" dir="auto">{e.detail}</p>}
+                    <p className="text-[12px] text-muted">{formatAgo(e.at)}</p>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Panel>
+    </Section>
+  );
+}
+
+/* ---------- Allowed emails ---------- */
+
+function EmailsSection() {
+  const b = useBackend();
+  const { isAdmin, email: myEmail } = useSession();
+  const list = b.useAllowedEmails();
+  const a = b.useSettingsActions();
+  const { run, act, busy } = useRun();
+  const toast = useToast();
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState<Role>("member");
+  const [remove, setRemove] = useState<string | null>(null);
+  const full = (list?.length ?? 0) >= 4;
+
+  return (
+    <Section title="من يدخل التطبيق" sub="أربعة عناوين بحد أقصى. المساعد يرد على الضيوف ويعدّل بياناتهم، والمشرف يرسل ويغيّر الإعدادات." aside={list && <span className="num shrink-0 text-[13px] text-muted">{list.length}/4</span>}>
+      <Panel>
+        {list === undefined ? (
+          <div className="p-4">
+            <Spinner />
+          </div>
+        ) : (
+          <ul className="divide-y divide-line">
+            {list.map((e) => (
+              <li key={e.email} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+                <div className="min-w-0 flex-1 basis-48">
+                  <p className="truncate text-right text-[15px]" dir="ltr">
+                    {e.email}
+                  </p>
+                  <p className="text-[12px] text-muted">
+                    {e.permanent ? "المشرف الدائم" : e.email === myEmail ? "أنت" : e.addedAt ? `أُضيف ${formatAgo(e.addedAt)}` : ""}
+                  </p>
+                </div>
+                {isAdmin && !e.permanent ? (
+                  <div className="flex items-center gap-1">
+                    <div className="w-40">
+                      <Segmented<Role>
+                        label={`دور ${e.email}`}
+                        value={e.role}
+                        onChange={(r) => act(`role:${e.email}`, () => a.setRole(e.email, r), "تغيّر الدور")}
+                        options={[
+                          { value: "member", label: "مساعد" },
+                          { value: "admin", label: "مشرف" },
+                        ]}
+                      />
+                    </div>
+                    <IconButton label={`إزالة ${e.email}`} tone="danger" onClick={() => setRemove(e.email)}>
+                      <Trash2 className="size-5" />
+                    </IconButton>
+                  </div>
+                ) : (
+                  <Badge tone={e.role === "admin" ? "pine" : "wait"}>{e.role === "admin" ? "مشرف" : "مساعد"}</Badge>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {isAdmin && (
+          <form
+            className="space-y-2 border-t border-line p-4"
+            onSubmit={(ev) => {
+              ev.preventDefault();
+              const v = email.trim().toLowerCase();
+              if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) {
+                toast.error(new Error("اكتب بريدًا إلكترونيًا صحيحًا."));
+                return;
+              }
+              act("add", async () => {
+                await a.addEmail(v, role);
+                setEmail("");
+              }, "أُضيف البريد");
+            }}
+          >
+            <label className="label" htmlFor="new-email">
+              إضافة بريد
+            </label>
+            <input
+              id="new-email"
+              type="email"
+              dir="ltr"
+              className="field text-start"
+              placeholder="name@gmail.com"
+              value={email}
+              disabled={full}
+              onChange={(ev) => setEmail(ev.target.value)}
+              autoComplete="off"
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="min-w-44 flex-1">
+                <Segmented<Role>
+                  label="الدور"
+                  value={role}
+                  onChange={setRole}
+                  options={[
+                    { value: "member", label: "مساعد" },
+                    { value: "admin", label: "مشرف" },
+                  ]}
+                />
+              </div>
+              <Button type="submit" size="sm" disabled={full || !email.trim()} busy={busy === "add"} icon={<Plus className="size-[18px]" />}>
+                إضافة
+              </Button>
+            </div>
+            {full && <p className="hint">وصلت إلى الحد الأقصى. أزل بريدًا لإضافة غيره.</p>}
+          </form>
+        )}
+      </Panel>
+      <ConfirmSheet
+        open={!!remove}
+        onClose={() => setRemove(null)}
+        title="إزالة البريد؟"
+        danger
+        confirmLabel="إزالة"
+        text={
+          <>
+            يفقد <span dir="ltr" className="font-medium text-ink">{remove}</span> الدخول إلى التطبيق فورًا.
+          </>
+        }
+        onConfirm={async () => {
+          if (remove) await run("remove", () => a.removeEmail(remove), "أُزيل البريد");
+        }}
+      />
+    </Section>
+  );
+}
+
+/* ---------- Auto reply ---------- */
+
+function AutoReplySection() {
+  const b = useBackend();
+  const s = b.useSettings();
+  const { setAutoReply } = b.useSettingsActions();
+  const { act, busy } = useRun();
+  const [draft, setDraft] = useState<{ enabled: boolean; confirmText: string; declineText: string } | null>(null);
+  useEffect(() => {
+    if (s && !draft) setDraft({ enabled: s.autoReplyEnabled, confirmText: s.autoReplyConfirmText, declineText: s.autoReplyDeclineText });
+  }, [s, draft]);
+  const dirty =
+    !!s && !!draft && (draft.enabled !== s.autoReplyEnabled || draft.confirmText !== s.autoReplyConfirmText || draft.declineText !== s.autoReplyDeclineText);
+
+  return (
+    <Section title="الرد التلقائي" sub="رسالة شكر تُرسل فور ضغط الضيف زر التأكيد أو الاعتذار.">
+      <Panel className="space-y-4 p-4">
+        {!draft ? (
+          <Spinner />
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-[15px] font-medium">{draft.enabled ? "الرد التلقائي يعمل" : "الرد التلقائي متوقف"}</p>
+              <Switch label="الرد التلقائي" checked={draft.enabled} onChange={(v) => setDraft({ ...draft, enabled: v })} />
+            </div>
+            <div>
+              <label className="label" htmlFor="ar-confirm">
+                عند تأكيد الحضور
+              </label>
+              <textarea id="ar-confirm" rows={2} className="field" value={draft.confirmText} disabled={!draft.enabled} onChange={(e) => setDraft({ ...draft, confirmText: e.target.value })} />
+            </div>
+            <div>
+              <label className="label" htmlFor="ar-decline">
+                عند الاعتذار
+              </label>
+              <textarea id="ar-decline" rows={2} className="field" value={draft.declineText} disabled={!draft.enabled} onChange={(e) => setDraft({ ...draft, declineText: e.target.value })} />
+            </div>
+            <div className="flex justify-end">
+              <Button size="sm" disabled={!dirty} busy={busy === "ar"} onClick={() => act("ar", () => setAutoReply(draft), "حُفظ الرد التلقائي")}>
+                حفظ
+              </Button>
+            </div>
+          </>
+        )}
+      </Panel>
+    </Section>
+  );
+}
+
+/* ---------- Sheet ---------- */
+
+function SheetSection() {
+  const b = useBackend();
+  const st = b.useSheetStatus();
+  const a = b.useSheetActions();
+  const { run, act, busy } = useRun();
+  const toast = useToast();
+  const [dry, setDry] = useState<DryRunResult | null>(null);
+  const [askImport, setAskImport] = useState(false);
+  const [replace, setReplace] = useState(false);
+  const [askMirror, setAskMirror] = useState(false);
+
+  return (
+    <Section title="جدول البيانات" sub="نسخة من قائمة الضيوف في Google Sheets.">
+      <Panel>
+        {st === undefined ? (
+          <div className="p-4">
+            <Spinner />
+          </div>
+        ) : (
+          <>
+            <dl className="divide-y divide-line text-[14px]">
+              <Row label="آخر مزامنة">
+                {st.lastMirrorAt ? formatAgo(st.lastMirrorAt) : "لم تتم بعد"}
+                {st.mirrorDirty && st.mirrorEnabled && <span className="ms-2 text-warn">تغييرات بانتظار المزامنة</span>}
+              </Row>
+              {st.lastMirrorError && (
+                <Row label="آخر خطأ">
+                  <span className="text-no" dir="auto">
+                    {st.lastMirrorError}
+                  </span>
+                </Row>
+              )}
+              <Row label="آخر استيراد">{st.importedAt ? formatDateTime(st.importedAt) : "لم يتم"}</Row>
+            </dl>
+            <div className="border-t border-line p-4">
+              <div className="flex items-start gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="text-[15px] font-medium">تحديث الجدول تلقائيًا</p>
+                  <p className="text-[13px] leading-5 text-muted">بعد كل تغيير في الضيوف يُكتب الجدول من جديد خلال ثوانٍ.</p>
+                </div>
+                <Switch
+                  label="تحديث الجدول تلقائيًا"
+                  checked={st.mirrorEnabled}
+                  disabled={busy === "mirror"}
+                  onChange={(v) => (v ? setAskMirror(true) : act("mirror", () => a.setMirrorEnabled(false), "أُوقف التحديث التلقائي"))}
+                />
+              </div>
+              <p className="mt-3 flex items-start gap-2 rounded-lg bg-warn-soft px-3 py-2 text-[13px] leading-5 text-warn">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+                التطبيق هو المرجع: أي تعديل يدوي في الجدول يُستبدل عند المزامنة.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2 border-t border-line p-4">
+              <Button
+                variant="secondary"
+                size="sm"
+                busy={busy === "dry"}
+                onClick={() =>
+                  run("dry", a.dryRun)
+                    .then(setDry)
+                    .catch(() => {})
+                }
+              >
+                تجربة دون كتابة
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                busy={busy === "sync"}
+                icon={<RefreshCw className="size-[18px]" />}
+                onClick={() =>
+                  run("sync", a.syncNow)
+                    .then((r) => toast.ok(r.changedCells ? `تمت المزامنة: تغيّرت ${r.changedCells} خلية` : "تمت المزامنة: الجدول مطابق"))
+                    .catch(() => {})
+                }
+              >
+                مزامنة الآن
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => setAskImport(true)}>
+                استيراد من الجدول
+              </Button>
+            </div>
+            {dry && (
+              <p className="border-t border-line px-4 py-3 text-[14px] text-ink-2" role="status">
+                المزامنة ستغيّر <span className="num font-semibold text-ink">{dry.changedCells}</span> خلية في{" "}
+                <span className="num">{dry.rows}</span> صفًا. لم يُكتب شيء.
+              </p>
+            )}
+          </>
+        )}
+      </Panel>
+      <ConfirmSheet
+        open={askMirror}
+        onClose={() => setAskMirror(false)}
+        title="تشغيل التحديث التلقائي؟"
+        confirmLabel="تشغيل"
+        text="يُكتب الجدول من التطبيق بعد كل تغيير. أي تعديل يدوي في أعمدة الاسم والرقم والفئة والحالة والملاحظات يُستبدل. الأعمدة المحسوبة لا تُلمس."
+        onConfirm={() => run("mirror", () => a.setMirrorEnabled(true), "شُغّل التحديث التلقائي")}
+      />
+      <ConfirmSheet
+        open={askImport}
+        onClose={() => {
+          setAskImport(false);
+          setReplace(false);
+        }}
+        title="استيراد الضيوف من الجدول؟"
+        danger={replace}
+        confirmLabel={replace ? "استبدال القائمة" : "استيراد"}
+        text="يُقرأ الجدول من الصف الثالث وتُضاف الأسماء بترتيبها."
+        onConfirm={async () => {
+          const r = await run("import", () => a.importGuests(replace));
+          const skipped = r.skipped?.length
+            ? r.skipped.map((x) => `${x.row} (${SKIP_REASON[x.reason] ?? x.reason})`).join("، ")
+            : r.skippedRows.join("، ");
+          toast.ok(`استُورد ${r.created} ضيفًا` + (skipped ? `، وتُخطّيت الصفوف: ${skipped}` : ""));
+        }}
+      >
+        <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border border-line px-3.5 py-3">
+          <input type="checkbox" className="mt-1 size-5 shrink-0 accent-[var(--color-no)]" checked={replace} onChange={(e) => setReplace(e.target.checked)} />
+          <span className="text-[14px] leading-6">
+            استبدال الضيوف الحاليين
+            <span className="block text-muted">يُحذف الضيوف المسجّلون ويُستورد الجدول مكانهم.</span>
+          </span>
+        </label>
+      </ConfirmSheet>
+    </Section>
+  );
+}
+
+const SKIP_REASON: Record<string, string> = {
+  noName: "بلا اسم",
+  badPhone: "رقم غير صحيح",
+  badCategory: "فئة غير معروفة",
+  duplicatePhone: "رقم مكرر",
+  bothConfirmedAndDeclined: "مؤكد ومعتذر معًا",
+  testNumber: "رقم التجربة",
+};
+
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 px-4 py-3">
+      <dt className="text-muted">{label}</dt>
+      <dd className="min-w-0 text-ink">{children}</dd>
+    </div>
+  );
+}
+
+/* ---------- Audit log ---------- */
+
+const ACTION_LABEL: Record<string, string> = {
+  "settings.testMode": "وضع التجربة",
+  "settings.setTestMode": "وضع التجربة",
+  "settings.autoReply": "الرد التلقائي",
+  "allowedEmails.add": "إضافة بريد",
+  "allowedEmails.remove": "إزالة بريد",
+  "allowedEmails.role": "تغيير دور",
+  "campaign.start": "بدء حملة",
+  "campaign.pause": "إيقاف حملة",
+  "campaign.resume": "استئناف حملة",
+  "campaign.retryFailed": "إعادة الفاشلة",
+  "template.submit": "إرسال قالب إلى Meta",
+  "template.remove": "حذف قالب",
+  "guest.remove": "حذف ضيف",
+  "sheet.import": "استيراد من الجدول",
+  "sheet.mirror": "مزامنة الجدول",
+};
+
+function AuditSection() {
+  const log = useBackend().useAuditLog(true);
+  const [all, setAll] = useState(false);
+  const shown = all ? log : log?.slice(0, 8);
+  return (
+    <Section title="سجل العمليات" sub="من فعل ماذا ومتى.">
+      <Panel>
+        {shown === undefined ? (
+          <div className="p-4">
+            <Spinner />
+          </div>
+        ) : shown.length === 0 ? (
+          <p className="px-4 py-5 text-[14px] text-muted">لا عمليات بعد.</p>
+        ) : (
+          <ul className="divide-y divide-line">
+            {shown.map((e) => (
+              <li key={e._id} className="px-4 py-3">
+                <div className="flex items-baseline justify-between gap-3">
+                  <p className="min-w-0 text-[15px] font-medium">{ACTION_LABEL[e.action] ?? e.action}</p>
+                  <p className="shrink-0 text-[12px] text-muted">{formatAgo(e.at)}</p>
+                </div>
+                {e.detail && (
+                  <p className="truncate text-[13px] text-ink-2" dir="auto">
+                    {e.detail}
+                  </p>
+                )}
+                <p className="truncate text-start text-[12px] text-muted" dir="ltr">
+                  {e.actorEmail}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+        {log && log.length > 8 && !all && (
+          <div className="border-t border-line p-2">
+            <Button variant="ghost" size="sm" className="w-full" onClick={() => setAll(true)}>
+              عرض الكل (<span className="num">{log.length}</span>)
+            </Button>
+          </div>
+        )}
+      </Panel>
+    </Section>
+  );
+}

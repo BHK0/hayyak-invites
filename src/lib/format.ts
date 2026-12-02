@@ -1,0 +1,74 @@
+/** 9665XXXXXXXX -> 05XXXXXXXX (falls back to the digits as they are). */
+export function toLocalPhone(intl: string): string {
+  const d = intl.replace(/\D/g, "");
+  if (d.startsWith("966") && d.length === 12) return "0" + d.slice(3);
+  return d;
+}
+
+/** Accepts 05XXXXXXXX, 5XXXXXXXX, +9665..., 009665..., with spaces. Returns 9665XXXXXXXX or null. */
+export function toIntlPhone(input: string): string | null {
+  const toLatin = input.replace(/[٠-٩]/g, (c) => String(c.charCodeAt(0) - 0x0660));
+  let d = toLatin.replace(/\D/g, "");
+  if (d.startsWith("00")) d = d.slice(2);
+  if (d.startsWith("966")) d = d.slice(3);
+  if (d.startsWith("0")) d = d.slice(1);
+  if (/^5\d{8}$/.test(d)) return "966" + d;
+  return null;
+}
+
+const timeFmt = new Intl.DateTimeFormat("ar-SA-u-nu-latn-ca-gregory", { hour: "numeric", minute: "2-digit" });
+const dayFmt = new Intl.DateTimeFormat("ar-SA-u-nu-latn-ca-gregory", { day: "numeric", month: "short" });
+const fullFmt = new Intl.DateTimeFormat("ar-SA-u-nu-latn-ca-gregory", {
+  day: "numeric",
+  month: "short",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+export function formatTime(ts: number): string {
+  return timeFmt.format(ts);
+}
+
+/** Short stamp for lists: time today, "أمس", otherwise day + month. */
+export function formatStamp(ts: number, now = Date.now()): string {
+  const d = new Date(ts);
+  const n = new Date(now);
+  const sameDay = d.toDateString() === n.toDateString();
+  if (sameDay) return timeFmt.format(ts);
+  const y = new Date(now - 86_400_000);
+  if (d.toDateString() === y.toDateString()) return "أمس";
+  return dayFmt.format(ts);
+}
+
+export function formatDateTime(ts: number): string {
+  return fullFmt.format(ts);
+}
+
+/** "قبل ٥ دقائق" style, in plain words with western digits. */
+export function formatAgo(ts: number, now = Date.now()): string {
+  const s = Math.max(0, Math.round((now - ts) / 1000));
+  if (s < 60) return "الآن";
+  const m = Math.round(s / 60);
+  if (m < 60) return m === 1 ? "قبل دقيقة" : m === 2 ? "قبل دقيقتين" : `قبل ${m} ${m <= 10 ? "دقائق" : "دقيقة"}`;
+  const h = Math.round(m / 60);
+  if (h < 24) return h === 1 ? "قبل ساعة" : h === 2 ? "قبل ساعتين" : `قبل ${h} ${h <= 10 ? "ساعات" : "ساعة"}`;
+  return formatDateTime(ts);
+}
+
+export const WINDOW_MS = 24 * 60 * 60 * 1000;
+export function windowOpen(lastInboundAt: number | undefined, now = Date.now()): boolean {
+  return lastInboundAt !== undefined && now - lastInboundAt < WINDOW_MS;
+}
+/** Hours left in the 24-hour window, rounded up. */
+export function windowHoursLeft(lastInboundAt: number, now = Date.now()): number {
+  return Math.max(0, Math.ceil((lastInboundAt + WINDOW_MS - now) / 3_600_000));
+}
+
+export const NAME_TOKEN = "{{1}}";
+export function renderBody(body: string, name: string): string {
+  return body.split(NAME_TOKEN).join(name);
+}
+
+export function cx(...parts: Array<string | false | null | undefined>): string {
+  return parts.filter(Boolean).join(" ");
+}

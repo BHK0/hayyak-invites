@@ -1,0 +1,107 @@
+import type {
+  AccountEvent,
+  AllowedEmail,
+  Audience,
+  AuditEntry,
+  Campaign,
+  CampaignPreview,
+  Conversation,
+  Dashboard,
+  DryRunResult,
+  Guest,
+  GuestInput,
+  ImportResult,
+  Me,
+  Message,
+  MessageEvent,
+  Recipient,
+  RecipientStatus,
+  Role,
+  SendOutcome,
+  Rsvp,
+  Settings,
+  SheetStatus,
+  Template,
+  TemplateInput,
+} from "../lib/types";
+
+/**
+ * Everything the screens need from the server, as React hooks.
+ * `undefined` from a query hook means "still loading".
+ *
+ * Two implementations: the real one on Convex (convexBackend.tsx) and, in
+ * development only, an in-memory one fed by src/mock/ (open the app with ?mock=1).
+ * The app picks one at start-up and never switches, so calling these hooks
+ * through the object keeps React's rules of hooks.
+ */
+export interface Backend {
+  kind: "convex" | "mock";
+
+  useMe(): Me | undefined;
+  useAuthActions(): {
+    signInWithGoogle(): Promise<void>;
+    signOut(): Promise<void>;
+    /** Why the last Google sign-in failed after coming back (e.g. email not allowed), or null. */
+    signInError: string | null;
+  };
+
+  useDashboard(): Dashboard | undefined;
+
+  useGuests(filter: { search?: string; category?: string; rsvp?: Rsvp }): Guest[] | undefined;
+  useGuestActions(): {
+    create(input: GuestInput): Promise<unknown>;
+    update(id: string, input: GuestInput): Promise<unknown>;
+    setRsvp(id: string, rsvp: Rsvp): Promise<unknown>;
+    remove(id: string): Promise<unknown>;
+  };
+
+  useTemplates(): Template[] | undefined;
+  useTemplateActions(): {
+    save(input: TemplateInput): Promise<string>;
+    remove(id: string): Promise<unknown>;
+    submit(id: string): Promise<unknown>;
+    refresh(): Promise<unknown>;
+  };
+
+  useCampaigns(): Campaign[] | undefined;
+  useCampaign(id: string | undefined): Campaign | null | undefined;
+  useRecipients(campaignId: string | undefined, status?: RecipientStatus): Recipient[] | undefined;
+  useCampaignActions(): {
+    preview(templateId: string, audience: Audience): Promise<CampaignPreview>;
+    start(templateId: string, audience: Audience): Promise<string>;
+    pause(id: string): Promise<unknown>;
+    resume(id: string): Promise<unknown>;
+    retryFailed(id: string): Promise<unknown>;
+    markUncertainFailed(id: string): Promise<unknown>;
+    testSend(templateId: string, sampleName: string): Promise<SendOutcome>;
+  };
+
+  useConversations(search?: string): Conversation[] | undefined;
+  useMessages(conversationId: string | undefined): Message[] | undefined;
+  useMessageEvents(messageId: string | undefined): MessageEvent[] | undefined;
+  useInboxActions(): {
+    markRead(conversationId: string): Promise<unknown>;
+    sendText(conversationId: string, text: string): Promise<SendOutcome>;
+    sendTemplate(conversationId: string, templateId: string): Promise<SendOutcome>;
+  };
+
+  useSettings(): Settings | undefined;
+  useAllowedEmails(): AllowedEmail[] | undefined;
+  useAuditLog(enabled: boolean): AuditEntry[] | undefined;
+  useAccountEvents(enabled: boolean): AccountEvent[] | undefined;
+  useSettingsActions(): {
+    setTestMode(on: boolean, confirmPhrase?: string): Promise<unknown>;
+    setAutoReply(v: { enabled: boolean; confirmText: string; declineText: string }): Promise<unknown>;
+    addEmail(email: string, role: Role): Promise<unknown>;
+    removeEmail(email: string): Promise<unknown>;
+    setRole(email: string, role: Role): Promise<unknown>;
+  };
+
+  useSheetStatus(): SheetStatus | undefined;
+  useSheetActions(): {
+    importGuests(replace: boolean): Promise<ImportResult>;
+    syncNow(): Promise<DryRunResult>;
+    dryRun(): Promise<DryRunResult>;
+    setMirrorEnabled(on: boolean): Promise<unknown>;
+  };
+}

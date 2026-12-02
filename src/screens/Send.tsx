@@ -1,0 +1,498 @@
+import { useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { Check, ChevronLeft, FileText, FlaskConical, Info, Send as SendIcon, Users } from "lucide-react";
+import { useBackend, useSession } from "../backend/context";
+import { Badge, Button, ConfirmSheet, EmptyState, Field, ListSkeleton, PageHeader, Panel, Sheet, Spinner } from "../components/ui";
+import { useRun } from "../components/toast";
+import { ChatBackdrop, WaBubble } from "../components/WaBubble";
+import { CATEGORIES } from "../lib/categories";
+import { cx, formatStamp, toLocalPhone } from "../lib/format";
+import { AUDIENCE_LABEL, CAMPAIGN_STATUS_LABEL, CAMPAIGN_STATUS_TONE, PURPOSE_LABEL } from "../lib/labels";
+import type { Audience, AudienceKind, Campaign, CampaignPreview, Dashboard, Template } from "../lib/types";
+
+export function audienceText(a: Audience): string {
+  return a.kind === "category" && a.category ? `فئة ${a.category}` : AUDIENCE_LABEL[a.kind];
+}
+
+export function SendScreen() {
+  const { isAdmin } = useSession();
+  const [testOpen, setTestOpen] = useState(false);
+  return (
+    <>
+      <PageHeader
+        title="الإرسال"
+        sub="قالب معتمد إلى مجموعة من الضيوف"
+        actions={
+          isAdmin && (
+            <Button variant="secondary" size="sm" icon={<FlaskConical className="size-[18px] text-brass" />} onClick={() => setTestOpen(true)}>
+              إرسال تجريبي
+            </Button>
+          )
+        }
+      />
+      {isAdmin ? (
+        <Wizard />
+      ) : (
+        <p className="flex items-start gap-2 rounded-xl bg-sunk px-4 py-3 text-[14px] leading-6 text-ink-2">
+          <Info className="mt-1 size-4 shrink-0" aria-hidden />
+          الإرسال إلى مجموعة للمشرف فقط. يمكنك متابعة الحملات أدناه، والرد على الضيوف من المحادثات.
+        </p>
+      )}
+      <PastCampaigns />
+      {isAdmin && <TestSendSheet open={testOpen} onClose={() => setTestOpen(false)} />}
+    </>
+  );
+}
+
+/* ---------------- Wizard ---------------- */
+
+const STEPS = ["القالب", "المستلمون", "المراجعة"];
+
+function Steps({ step, onJump }: { step: number; onJump: (i: number) => void }) {
+  return (
+    <ol className="mb-5 flex items-start" aria-label="خطوات الإرسال">
+      {STEPS.map((s, i) => (
+        <li key={s} className="relative flex flex-1 justify-center">
+          {i > 0 && (
+            <span
+              className={cx("absolute top-[22px] -start-1/2 h-0.5 w-full", i <= step ? "bg-pine" : "bg-line-strong")}
+              aria-hidden
+            />
+          )}
+          <button
+            type="button"
+            disabled={i > step}
+            onClick={() => onJump(i)}
+            aria-current={i === step ? "step" : undefined}
+            className="relative flex min-h-11 flex-col items-center gap-1 px-1 disabled:cursor-default"
+          >
+            <span
+              className={cx(
+                "num mt-2 flex size-7 items-center justify-center rounded-full text-[13px] font-semibold",
+                i < step ? "bg-pine text-white" : i === step ? "bg-surface text-pine ring-2 ring-pine" : "bg-sunk text-muted",
+              )}
+            >
+              {i < step ? <Check className="size-4" /> : i + 1}
+            </span>
+            <span className={cx("text-[13px] whitespace-nowrap", i === step ? "font-semibold text-ink" : "text-muted")}>{s}</span>
+          </button>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function audienceCount(d: Dashboard | undefined, a: Audience): number | undefined {
+  if (!d) return undefined;
+  switch (a.kind) {
+    case "all":
+      return d.totals.total;
+    case "category":
+      return d.byCategory.find((c) => c.category === a.category)?.total;
+    case "notSent":
+      return d.totals.total - d.totals.sent;
+    case "noAnswer":
+      return d.totals.noAnswer;
+    case "confirmed":
+      return d.totals.confirmed;
+    case "declined":
+      return d.totals.declined;
+  }
+}
+
+function Wizard() {
+  const b = useBackend();
+  const templates = b.useTemplates();
+  const dash = b.useDashboard();
+  const settings = b.useSettings();
+  const actions = b.useCampaignActions();
+  const nav = useNavigate();
+  const { run } = useRun();
+  const [step, setStep] = useState(0);
+  const [templateId, setTemplateId] = useState<string | null>(null);
+  const [audience, setAudience] = useState<Audience>({ kind: "notSent" });
+  const [preview, setPreview] = useState<CampaignPreview | null>(null);
+  const [checked, setChecked] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+
+  const approved = templates?.filter((t) => t.status === "APPROVED");
+  const tpl = approved?.find((t) => t._id === templateId);
+
+  const loadPreview = async () => {
+    if (!templateId) return;
+    setPreview(null);
+    setChecked(false);
+    setStep(2);
+    try {
+      setPreview(await run("preview", () => actions.preview(templateId, audience)));
+    } catch {
+      setStep(1);
+    }
+  };
+
+  return (
+    <Panel className="p-4 lg:p-5">
+      <Steps step={step} onJump={setStep} />
+
+      {step === 0 &&
+        (approved === undefined ? (
+          <ListSkeleton rows={2} />
+        ) : approved.length === 0 ? (
+          <EmptyState
+            icon={<FileText className="size-6" />}
+            title="لا يوجد قالب معتمد"
+            text="تحتاج قالبًا اعتمدته Meta قبل الإرسال."
+            action={
+              <Link to="/templates" className="font-medium text-pine">
+                الذهاب إلى القوالب
+              </Link>
+            }
+          />
+        ) : (
+          <div role="radiogroup" aria-label="القالب" className="space-y-2">
+            {approved.map((t) => (
+              <TemplateOption key={t._id} t={t} selected={t._id === templateId} onSelect={() => setTemplateId(t._id)} />
+            ))}
+            <div className="flex justify-end pt-2">
+              <Button disabled={!templateId} onClick={() => setStep(1)}>
+                التالي
+              </Button>
+            </div>
+          </div>
+        ))}
+
+      {step === 1 && (
+        <div className="space-y-2">
+          <div role="radiogroup" aria-label="المستلمون" className="space-y-2">
+            {(Object.keys(AUDIENCE_LABEL) as AudienceKind[]).map((k) => {
+              const a: Audience = k === "category" ? { kind: k, category: audience.category ?? CATEGORIES[0] } : { kind: k };
+              const n = audienceCount(dash, a);
+              const sel = audience.kind === k;
+              return (
+                <div key={k} className={cx("rounded-xl border transition-colors", sel ? "border-pine bg-pine-soft/50" : "border-line")}>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={sel}
+                    onClick={() => setAudience(a)}
+                    className="flex min-h-13 w-full items-center gap-3 px-3.5 py-2 text-start"
+                  >
+                    <Radio on={sel} />
+                    <span className="flex-1 text-[15px] font-medium">{AUDIENCE_LABEL[k]}</span>
+                    {n !== undefined && (
+                      <span className="text-[13px] text-muted">
+                        <span className="num">{n}</span> ضيفًا
+                      </span>
+                    )}
+                  </button>
+                  {k === "category" && sel && (
+                    <div className="px-3.5 pb-3">
+                      <select
+                        aria-label="الفئة"
+                        className="field"
+                        value={audience.category}
+                        onChange={(e) => setAudience({ kind: "category", category: e.target.value })}
+                      >
+                        {CATEGORIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <p className="hint">من وصلته رسالة بنفس القالب من قبل يُتخطّى تلقائيًا، فلا تصله مرتين.</p>
+          <div className="flex justify-between gap-2 pt-2">
+            <Button variant="secondary" onClick={() => setStep(0)}>
+              السابق
+            </Button>
+            <Button onClick={loadPreview}>معاينة</Button>
+          </div>
+        </div>
+      )}
+
+      {step === 2 && (
+        <div>
+          {preview === null ? (
+            <div className="flex flex-col items-center gap-3 py-12 text-[14px] text-muted">
+              <Spinner className="size-6" />
+              نحسب المستلمين…
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="rounded-xl bg-paper p-4">
+                <p className="text-[15px] text-ink-2">
+                  {tpl ? PURPOSE_LABEL[tpl.purpose] : "القالب"}، إلى {audienceText(audience)}
+                </p>
+                <p className="mt-1 text-[28px] leading-10 font-bold">
+                  <span className="num">{preview.count}</span>{" "}
+                  <span className="text-[18px] font-semibold">{preview.count === 1 ? "مستلم" : "مستلمًا"}</span>
+                </p>
+                {preview.alreadySent > 0 && (
+                  <p className="text-[14px] text-muted">
+                    تُخطّي <span className="num">{preview.alreadySent}</span> وصلتهم هذه الرسالة من قبل.
+                  </p>
+                )}
+              </div>
+              {(preview.testModeLimited || settings?.testMode) && (
+                <p className="flex items-start gap-2 rounded-xl border border-brass/40 bg-brass-soft px-3.5 py-3 text-[14px] leading-6 font-medium text-[#5e430f]">
+                  <FlaskConical className="mt-0.5 size-[18px] shrink-0 text-brass" aria-hidden />
+                  <span>
+                    وضع التجربة: سيُرسل إلى رقم التجربة فقط
+                    {preview.audienceCount !== undefined && preview.audienceCount !== preview.count && (
+                      <span className="block font-normal">
+                        بعد إيقاف وضع التجربة تصل إلى <span className="num">{preview.audienceCount}</span> ضيفًا في هذه المجموعة.
+                      </span>
+                    )}
+                  </span>
+                </p>
+              )}
+              {preview.samples.length > 0 ? (
+                <div>
+                  <p className="section-title mb-2">نماذج كما ستصل</p>
+                  <ChatBackdrop>
+                    <div className="flex gap-3 overflow-x-auto pb-1 lg:flex-wrap">
+                      {preview.samples.map((s, i) => (
+                        <div key={i} className="w-[17rem] shrink-0">
+                          <p className="mb-1.5 truncate text-[12px] text-ink-2">
+                            {s.name} <span className="num text-muted">{toLocalPhone(s.phone)}</span>
+                          </p>
+                          <WaBubble body={s.body} buttons={preview.buttons} />
+                        </div>
+                      ))}
+                    </div>
+                  </ChatBackdrop>
+                </div>
+              ) : (
+                <p className="text-[15px] text-muted">لا يوجد من يستحق هذه الرسالة في هذه المجموعة.</p>
+              )}
+              {preview.count > 0 && (
+                <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border border-line px-3.5 py-3">
+                  <input
+                    type="checkbox"
+                    className="mt-1 size-5 shrink-0 accent-[var(--color-pine)]"
+                    checked={checked}
+                    onChange={(e) => setChecked(e.target.checked)}
+                  />
+                  <span className="text-[15px] leading-6">راجعت النص والمستلمين، وأريد الإرسال الآن.</span>
+                </label>
+              )}
+              <div className="flex justify-between gap-2">
+                <Button variant="secondary" onClick={() => setStep(1)}>
+                  السابق
+                </Button>
+                <Button disabled={!checked || preview.count === 0} icon={<SendIcon className="size-[18px]" />} onClick={() => setConfirm(true)}>
+                  إرسال إلى <span className="num">{preview.count}</span>
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {preview && templateId && (
+        <ConfirmSheet
+          open={confirm}
+          onClose={() => setConfirm(false)}
+          title="بدء الإرسال؟"
+          confirmLabel={`ابدأ الإرسال (${preview.count})`}
+          text={
+            <>
+              <p>
+                تُرسل {tpl ? `رسالة «${PURPOSE_LABEL[tpl.purpose]}»` : "الرسالة"} إلى <strong className="num text-ink">{preview.count}</strong>{" "}
+                {preview.count === 1 ? "مستلم" : "مستلمًا"} على دفعات. يمكنك إيقافها مؤقتًا في أي وقت، لكن ما أُرسل لا يُسترجع.
+              </p>
+              {preview.testModeLimited && <p className="mt-2 font-medium text-[#5e430f]">وضع التجربة مفعّل: تذهب إلى رقم التجربة فقط.</p>}
+            </>
+          }
+          onConfirm={async () => {
+            const id = await run("start", () => actions.start(templateId, audience), "بدأ الإرسال");
+            nav(`/send/${id}`);
+          }}
+        />
+      )}
+    </Panel>
+  );
+}
+
+function Radio({ on }: { on: boolean }) {
+  return (
+    <span className={cx("flex size-5 shrink-0 items-center justify-center rounded-full border-2", on ? "border-pine" : "border-line-strong")} aria-hidden>
+      {on && <span className="size-2.5 rounded-full bg-pine" />}
+    </span>
+  );
+}
+
+function TemplateOption({ t, selected, onSelect }: { t: Template; selected: boolean; onSelect: () => void }) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      onClick={onSelect}
+      className={cx(
+        "flex w-full items-start gap-3 rounded-xl border px-3.5 py-3 text-start transition-colors",
+        selected ? "border-pine bg-pine-soft/50" : "border-line hover:border-line-strong",
+      )}
+    >
+      <span className="mt-1">
+        <Radio on={selected} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="flex flex-wrap items-baseline gap-x-2">
+          <span className="text-[15px] font-semibold">{PURPOSE_LABEL[t.purpose]}</span>
+          <span className="truncate text-[12px] text-muted" dir="ltr">
+            {t.name}
+          </span>
+        </span>
+        <span className="mt-0.5 line-clamp-2 text-[14px] leading-6 text-ink-2">{t.bodyText.replaceAll("{{1}}", "«اسم الضيف»")}</span>
+        {t.buttons.length > 0 && (
+          <span className="mt-1 block text-[13px] text-muted">أزرار: {t.buttons.map((x) => x.text).join("، ")}</span>
+        )}
+      </span>
+    </button>
+  );
+}
+
+/* ---------------- Past campaigns ---------------- */
+
+export function CampaignProgress({ c }: { c: Campaign }) {
+  const done = c.counts.sent + c.counts.delivered + c.counts.read;
+  return (
+    <span className="text-[13px] text-muted">
+      <span className="num font-semibold text-ink">{done}</span> من <span className="num">{c.counts.total}</span> أُرسلت
+      {c.counts.failed > 0 && (
+        <span className="ms-2 text-no">
+          فشلت <span className="num">{c.counts.failed}</span>
+        </span>
+      )}
+    </span>
+  );
+}
+
+function PastCampaigns() {
+  const campaigns = useBackend().useCampaigns();
+  return (
+    <section className="mt-8">
+      <h2 className="section-title mb-2">الحملات السابقة</h2>
+      {campaigns === undefined ? (
+        <ListSkeleton rows={2} />
+      ) : campaigns.length === 0 ? (
+        <p className="rounded-card border border-dashed border-line-strong px-4 py-6 text-center text-[14px] text-muted">
+          لم تُرسل أي حملة بعد.
+        </p>
+      ) : (
+        <ul className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface">
+          {campaigns.map((c) => (
+            <li key={c._id}>
+              <Link to={`/send/${c._id}`} className="flex items-center gap-3 px-4 py-3.5 hover:bg-paper">
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-pine-soft text-pine">
+                  <Users className="size-5" aria-hidden />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="text-[15px] font-semibold">{PURPOSE_LABEL[c.purpose]}</span>
+                    <span className="text-[13px] text-muted">{audienceText(c.audience)}</span>
+                  </span>
+                  <span className="mt-1 flex flex-wrap items-center gap-2">
+                    <Badge tone={CAMPAIGN_STATUS_TONE[c.status]} dot>
+                      {CAMPAIGN_STATUS_LABEL[c.status]}
+                    </Badge>
+                    {c.testMode && <Badge tone="brass">تجربة</Badge>}
+                    <CampaignProgress c={c} />
+                  </span>
+                </span>
+                <span className="shrink-0 text-[12px] text-muted">{formatStamp(c.createdAt)}</span>
+                <ChevronLeft className="size-5 shrink-0 text-muted" aria-hidden />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/* ---------------- Test send ---------------- */
+
+function TestSendSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const b = useBackend();
+  const templates = b.useTemplates();
+  const settings = b.useSettings();
+  const { testSend } = b.useCampaignActions();
+  const { run, busy, report } = useRun();
+  const approved = templates?.filter((t) => t.status === "APPROVED") ?? [];
+  const [templateId, setTemplateId] = useState<string>("");
+  const [name, setName] = useState("أبو محمد");
+  const tpl = approved.find((t) => t._id === templateId) ?? approved[0];
+
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title="إرسال تجريبي"
+      footer={
+        <Button
+          className="w-full"
+          disabled={!tpl || !name.trim()}
+          busy={busy === "test"}
+          icon={<SendIcon className="size-[18px]" />}
+          onClick={async () => {
+            if (!tpl) return;
+            try {
+              const r = await run("test", () => testSend(tpl._id, name.trim()));
+              report(r, "أُرسلت الرسالة التجريبية");
+              if (r.status === "sent") onClose();
+            } catch {
+              /* toast shown */
+            }
+          }}
+        >
+          أرسل إلى رقم التجربة
+        </Button>
+      }
+    >
+      <div className="space-y-4">
+        <p className="text-[14px] leading-6 text-ink-2">
+          تذهب الرسالة إلى رقم التجربة فقط
+          {settings?.testRecipientMasked && (
+            <>
+              {" "}
+              (<span className="num">{settings.testRecipientMasked}</span>)
+            </>
+          )}
+          ، ولا تُحسب في الحملات.
+        </p>
+        {approved.length === 0 ? (
+          <p className="rounded-xl bg-sunk px-3.5 py-3 text-[14px] text-ink-2">لا يوجد قالب معتمد بعد.</p>
+        ) : (
+          <>
+            <Field label="القالب">
+              {(id) => (
+                <select id={id} className="field" value={tpl?._id} onChange={(e) => setTemplateId(e.target.value)}>
+                  {approved.map((t) => (
+                    <option key={t._id} value={t._id}>
+                      {PURPOSE_LABEL[t.purpose]} ({t.name})
+                    </option>
+                  ))}
+                </select>
+              )}
+            </Field>
+            <Field label="الاسم في الرسالة">
+              {(id) => <input id={id} className="field" value={name} onChange={(e) => setName(e.target.value)} />}
+            </Field>
+            {tpl && (
+              <ChatBackdrop>
+                <WaBubble body={tpl.bodyText} name={name || "اسم الضيف"} buttons={tpl.buttons.map((x) => x.text)} />
+              </ChatBackdrop>
+            )}
+          </>
+        )}
+      </div>
+    </Sheet>
+  );
+}

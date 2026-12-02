@@ -1,0 +1,111 @@
+import type {
+  AudienceKind,
+  ButtonAction,
+  CampaignStatus,
+  RecipientStatus,
+  Rsvp,
+  TemplatePurpose,
+  TemplateStatus,
+} from "./types";
+
+export type Tone = "ok" | "no" | "wait" | "info" | "warn" | "odd" | "pine" | "brass";
+
+export const RSVP_LABEL: Record<Rsvp, string> = {
+  none: "لم يردّ",
+  confirmed: "أكّد الحضور",
+  declined: "اعتذر",
+};
+export const RSVP_TONE: Record<Rsvp, Tone> = { none: "wait", confirmed: "ok", declined: "no" };
+
+export const TEMPLATE_STATUS_LABEL: Record<TemplateStatus, string> = {
+  draft: "مسودة",
+  PENDING: "قيد المراجعة",
+  APPROVED: "معتمد",
+  REJECTED: "مرفوض",
+  PAUSED: "موقوف مؤقتًا",
+  DISABLED: "معطّل",
+};
+export const TEMPLATE_STATUS_TONE: Record<TemplateStatus, Tone> = {
+  draft: "wait",
+  PENDING: "info",
+  APPROVED: "ok",
+  REJECTED: "no",
+  PAUSED: "warn",
+  DISABLED: "no",
+};
+
+export const PURPOSE_LABEL: Record<TemplatePurpose, string> = {
+  invitation: "دعوة",
+  rsvp: "تأكيد الحضور",
+  reminder: "تذكير",
+  custom: "أخرى",
+};
+
+export const BUTTON_ACTION_LABEL: Record<ButtonAction, string> = {
+  confirm: "تأكيد",
+  decline: "اعتذار",
+  none: "بدون",
+};
+
+// "sending" = claimed by the worker; a recipient stuck there is flagged `uncertain` by the server.
+export const RECIPIENT_STATUS_LABEL: Record<RecipientStatus, string> = {
+  queued: "في الانتظار",
+  sending: "جارٍ الإرسال",
+  sent: "أُرسلت",
+  delivered: "وصلت",
+  read: "قُرئت",
+  failed: "فشلت",
+  blocked: "محجوبة",
+};
+export const RECIPIENT_STATUS_TONE: Record<RecipientStatus, Tone> = {
+  queued: "wait",
+  sending: "odd",
+  sent: "info",
+  delivered: "info",
+  read: "ok",
+  failed: "no",
+  blocked: "warn",
+};
+
+export const CAMPAIGN_STATUS_LABEL: Record<CampaignStatus, string> = {
+  queued: "في الطابور",
+  running: "يُرسَل الآن",
+  paused: "موقوف",
+  done: "انتهى",
+};
+export const CAMPAIGN_STATUS_TONE: Record<CampaignStatus, Tone> = {
+  queued: "wait",
+  running: "info",
+  paused: "warn",
+  done: "ok",
+};
+
+export const AUDIENCE_LABEL: Record<AudienceKind, string> = {
+  all: "كل الضيوف",
+  category: "فئة واحدة",
+  notSent: "لم تصلهم الدعوة بعد",
+  noAnswer: "لم يردّوا بعد",
+  confirmed: "أكّدوا الحضور",
+  declined: "اعتذروا",
+};
+
+export const TONE_CLASS: Record<Tone, string> = {
+  ok: "bg-ok-soft text-ok",
+  no: "bg-no-soft text-no",
+  wait: "bg-wait-soft text-wait",
+  info: "bg-info-soft text-info",
+  warn: "bg-warn-soft text-warn",
+  odd: "bg-odd-soft text-odd",
+  pine: "bg-pine-soft text-pine",
+  brass: "bg-brass-soft text-warn",
+};
+export const TONE_DOT: Record<Tone, string> = {
+  ok: "bg-ok",
+  no: "bg-no",
+  wait: "bg-wait",
+  info: "bg-info",
+  warn: "bg-warn",
+  odd: "bg-odd",
+  pine: "bg-pine",
+  brass: "bg-brass",
+};
