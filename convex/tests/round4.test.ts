@@ -7,6 +7,7 @@ import { applyWebhook } from "../whatsapp/webhook";
 import { ACCEPTED, ADMIN, approvedTemplate, guest, mockFetch, newT, settingsRow, setEnv, signIn, TEST_NUMBER, type T } from "./harness.helper";
 import { STALE_PREVIEW, TEST_MODE_BLOCKS_LIVE } from "../campaigns";
 import { DUPLICATE_TEMPLATE } from "../inbox";
+import { reviewSnapshot } from "../lib/templateContent";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -186,7 +187,16 @@ describe("5. the approved text is what we show and send", () => {
     const row = await admin.query(api.templates.get, { id: tpl });
     expect(row).toMatchObject({ bodyText: "نص واتساب الجديد يا {{1}} حياكم.", contentChangePending: true });
     expect(row!.bodyHistory![0].bodyText).toContain("نرجو تأكيد الحضور");
-    await admin.mutation(api.templates.acknowledgeContentChange, { id: tpl });
+    // The components webhook cannot show quick replies: sends wait until a refresh reads the same labels.
+    expect(row!.buttonsPending).toMatchObject({ reason: "unreadable" });
+    vi.setSystemTime(Date.now() + 60_000);
+    await t.mutation(internal.templates.applyMetaStatuses, {
+      items: [{ id: "555", name: "demo_tpl", language: "ar", status: "APPROVED", bodyText: "نص واتساب الجديد يا {{1}} حياكم.", buttonLabels: ["تأكيد الحضور", "اعتذار"] }],
+      startedAt: Date.now(),
+    });
+    const lifted = (await admin.query(api.templates.get, { id: tpl }))!;
+    expect(lifted.buttonsPending).toBeNull();
+    await admin.mutation(api.templates.acknowledgeContentChange, { templateId: tpl, revision: lifted.contentRevision ?? 0 });
     expect((await admin.query(api.templates.get, { id: tpl }))!.contentChangePending).toBe(false);
   });
 
@@ -226,6 +236,7 @@ describe("6. invitation reservation across templates", () => {
           createdBy: ADMIN,
           createdAt: 1,
           testMode: false,
+          ...reviewSnapshot((await ctx.db.get(templateId))!), // reviewed at start, like campaigns.start
         });
         await ctx.db.insert("campaignRecipients", { campaignId: c, guestId: g, phone: "966500000001", renderedName: "ضيف 1", status: "queued", queuedAt: 1, updatedAt: 1 });
         return c;

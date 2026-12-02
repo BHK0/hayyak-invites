@@ -117,6 +117,9 @@ export interface Template {
   /** WhatsApp approved a different text, which the app adopted; true until an admin acknowledges it. */
   contentChangePending?: boolean;
   contentChangedAt?: number;
+  contentRevision?: number;
+  /** WhatsApp changed the quick-reply buttons: nothing is sent with this template until an admin confirms each one */
+  buttonsPending?: { labels: string[] | null; reason: "changed" | "unreadable" } | null;
 }
 
 export interface TemplateInput {
@@ -180,9 +183,13 @@ export interface Campaign {
     mayHaveArrived: number;
     guestChanged: number;
     deliveryFailedAfterAccept: number;
+    /** another campaign has it queued or in progress */
+    pendingInOtherCampaign?: number;
   };
   /** paused because the template's text or approval changed after review; an admin must accept the change */
   templateChangePending?: boolean;
+  /** exactly what would be accepted: show it, and send its revision values back */
+  pendingTemplate?: PendingTemplate | null;
   status: CampaignStatus;
   counts: RecipientCounts;
   createdBy: string;
@@ -190,6 +197,17 @@ export interface Campaign {
   testMode: boolean;
   pausedReason?: string;
   skippedAlreadySent?: number;
+}
+
+export type TemplateChangeCause = "content" | "buttons" | "approval";
+export interface PendingTemplate {
+  revision: number;
+  approvalRevision: number;
+  contentHash: string;
+  status: string;
+  bodyText: string;
+  buttons: TemplateButton[];
+  cause: TemplateChangeCause[];
 }
 
 export interface Recipient {

@@ -14,7 +14,37 @@ Conventions
 - `(admin)` = admin only. Everything else = any allowed user (admin or member).
 - "query" = reactive (`useQuery`); "mutation" = `useMutation`; "action" = `useAction`.
 
-## Round 7 changes (safety review 4) — READ FIRST
+## Round 8 changes (safety review 5) — READ FIRST
+
+Status: **implemented and deployed to dev.** (Dev's seeded paused campaign predates review data, so it shows the
+acceptance screen — useful for building it.)
+
+**Accepting a template change (campaign screen)**
+- `campaigns.get` adds, while `templateChangePending`, `pendingTemplate: { revision, approvalRevision, contentHash, status,
+  bodyText, buttons: { text, action }[], cause: ("content" | "buttons" | "approval")[] }` (else `null`). Show exactly this.
+- `campaigns.acceptTemplateChange({ campaignId, revision, approvalRevision, contentHash })` — pass the three values from the
+  `pendingTemplate` you showed. Refused ("تغيّر القالب مرة أخرى؛ راجعه من جديد") if anything changed since, if the campaign is not
+  paused awaiting acceptance, if the template is not APPROVED, or if its buttons still need confirming (below).
+- A campaign created before this version has no stored review data: it needs this acceptance before it can resume
+  (`templateChangePending` becomes true and `pendingTemplate.cause` lists all three).
+
+**Template buttons confirmed by an admin**
+- Template rows add `approvalRevision: number` and `buttonsPending: { labels: string[] | null, reason: "changed" | "unreadable" } | null`.
+  While `buttonsPending` is set, EVERY send with that template is refused (`template_unconfirmed`).
+- `templates.acknowledgeContentChange({ templateId, revision, buttons?: { text, action }[] })` (admin) — CHANGED signature
+  (was `{ id }`). `revision` = the template's current `contentRevision`. When `buttonsPending.reason === "changed"`, `buttons`
+  is REQUIRED: texts exactly equal `buttonsPending.labels` in order, each with an explicit action (confirm / decline / none).
+  When `reason === "unreadable"` it cannot be acknowledged: ask the admin to press "تحديث" (templates.refresh) first.
+  Note: Meta's components webhook does not list quick-reply buttons, so after it the template waits for a refresh (scheduled
+  automatically) before it can be sent again.
+
+**Campaigns**
+- `campaigns.get` `notRetryable` adds `pendingInOtherCampaign` (another campaign has it queued or in progress); the sum with
+  `retryableFailed` still equals the failed count.
+- A campaign created in TEST mode can be resumed/retried only while test mode is on and its rows are still for the current
+  test number ("حملة التجربة تُستأنف فقط في وضع التجربة وإلى رقم التجربة الحالي؛ ابدأ إرسالاً جديداً").
+
+## Round 7 changes (safety review 4)
 
 Status: **implemented and deployed to dev.**
 

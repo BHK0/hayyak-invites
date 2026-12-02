@@ -6,12 +6,13 @@ import { Avatar, Badge, Button, Chip, ConfirmSheet, EmptyState, ErrorNote, FadeR
 import { useRun, useToast } from "../components/toast";
 import { BodyWithName, ChatBackdrop, MessageText, WaBubble } from "../components/WaBubble";
 import { MessageTimeline } from "../components/MessageTimeline";
+import { InboxOnlyHeader } from "../components/AppShell";
 import { StateIcon } from "../components/status";
 import { cx, formatStamp, formatTime, toLocalPhone, windowHoursLeft, windowOpen } from "../lib/format";
 import { hoursText } from "../lib/arabic";
 import { ConvexError } from "convex/values";
 import { errorText } from "../lib/errors";
-import { STATE_LABEL, templateTitle } from "../lib/labels";
+import { STATE_LABEL, templateBlockedReason, templateTitle } from "../lib/labels";
 import { arabicError } from "../lib/metaErrors";
 import type { Conversation, InboxFilter, Message } from "../lib/types";
 
@@ -121,7 +122,10 @@ export function InboxScreen() {
           ) : current ? (
             <ChatView key={current._id} c={current} />
           ) : (
-            <div className="flex h-full items-center justify-center lg:rounded-card lg:border lg:border-line lg:bg-surface">
+            <div className="flex h-full flex-col lg:items-center lg:justify-center lg:rounded-card lg:border lg:border-line lg:bg-surface">
+              {/* on phones the chat route hides the inbox-only header; this screen keeps it */}
+              {isInbox && <InboxOnlyHeader className="lg:hidden" />}
+              <div className="flex flex-1 items-center justify-center">
               <EmptyState
                 icon={<MessagesSquare className="size-6" />}
                 title="المحادثة غير موجودة"
@@ -131,6 +135,7 @@ export function InboxScreen() {
                   </Link>
                 }
               />
+              </div>
             </div>
           )
         ) : (
@@ -222,7 +227,7 @@ function Bubble({ m, onInspect, latestOut }: { m: Message; onInspect: () => void
       ) : (
         <span className="text-[15px] text-muted">رسالة غير مدعومة</span>
       )}
-      <span className="mt-0.5 flex flex-wrap items-center justify-end gap-x-1.5 text-[12px] text-[#5b6a72]">
+      <span className="mt-0.5 flex flex-wrap items-center justify-end gap-x-1.5 text-[12px] text-[#3e4c53]">
         {out && senderName(m) && <span className="truncate">{senderName(m)}</span>}
         <span>{formatTime(m.createdAt)}</span>
         {out && isOutState(m.status) && (
@@ -233,7 +238,7 @@ function Bubble({ m, onInspect, latestOut }: { m: Message; onInspect: () => void
               m.status === "failed" && "font-semibold text-no",
               m.status === "uncertain" && "font-semibold text-warn",
               blocked && "font-semibold text-ink-2",
-              m.status === "read" && "text-[#1a7fc0]",
+              m.status === "read" && "text-[#0f6aa8]",
               latestOut && "font-semibold",
             )}
           >
@@ -397,10 +402,15 @@ function ChatView({ c }: { c: Conversation }) {
         <span
           className={cx(
             "max-w-[46%] shrink-0 rounded-lg px-2 py-0.5 text-center text-[12px] leading-5 font-medium",
-            open ? "bg-ok-soft text-ok" : "bg-sunk text-muted",
+            open && !testBlocked ? "bg-ok-soft text-ok" : "bg-sunk text-muted",
           )}
         >
-          {open ? (
+          {testBlocked ? (
+            <>
+              <span className="block">{open ? "النافذة مفتوحة" : "النافذة مغلقة"}</span>
+              <span className="block font-normal">الإرسال متوقف</span>
+            </>
+          ) : open ? (
             <>
               <span className="block">النافذة مفتوحة</span>
               <span className="block font-normal">باقٍ {hoursText(windowHoursLeft(c.lastInboundAt!, now))}</span>
@@ -436,13 +446,13 @@ function ChatView({ c }: { c: Conversation }) {
       </div>
 
       <div className="pb-safe border-t border-line bg-surface px-3 py-2.5 lg:px-4">
-        {testBlocked && (
+        {testBlocked && open && (
           <p
             role="status"
             className="mb-2 flex items-start gap-2 rounded-lg bg-brass-soft px-3 py-2 text-[13px] leading-5 font-medium text-[#5e430f]"
           >
             <FlaskConical className="mt-0.5 size-4 shrink-0 text-brass" aria-hidden />
-            وضع التجربة مفعّل: لن تُرسل الرسالة إلى هذا الرقم
+            وضع التجربة مفعّل: الإرسال إلى هذا الرقم متوقف.
           </p>
         )}
         {open ? (
@@ -487,6 +497,22 @@ function ChatView({ c }: { c: Conversation }) {
               {busy === "send" ? <Spinner className="size-5 text-white" /> : <SendHorizontal className="size-5 -scale-x-100" />}
             </button>
           </div>
+        ) : testBlocked ? (
+          // window closed AND test mode: one notice, no template offer beside a button that would not work
+          <p
+            role="status"
+            className="flex items-start gap-2 rounded-lg bg-brass-soft px-3 py-2.5 text-[14px] leading-6 text-[#5e430f]"
+          >
+            <FlaskConical className="mt-1 size-4 shrink-0 text-brass" aria-hidden />
+            <span>
+              <span className="block font-medium">وضع التجربة مفعّل: الإرسال إلى هذا الرقم متوقف.</span>
+              <span className="block text-[13px] leading-5">
+                {canTemplate
+                  ? "ونافذة الرد مغلقة، فبعد إيقاف وضع التجربة لا يُرسل إليه إلا قالب."
+                  : "ونافذة الرد مغلقة، فبعد إيقاف وضع التجربة يرسل المنظّم له قالبًا إن لزم."}
+              </span>
+            </span>
+          </p>
         ) : (
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             <p className="flex flex-1 items-start gap-2 text-[14px] leading-6 text-ink-2">
@@ -497,7 +523,7 @@ function ChatView({ c }: { c: Conversation }) {
                 (canTemplate ? " يمكنك إرسال قالب معتمد." : " إرسال القوالب للمنظّم فقط.")}
             </p>
             {canTemplate && (
-              <Button size="sm" disabled={testBlocked} icon={<FileText className="size-[18px]" />} onClick={() => setTplOpen(true)}>
+              <Button size="sm" icon={<FileText className="size-[18px]" />} onClick={() => setTplOpen(true)}>
                 إرسال قالب
               </Button>
             )}
@@ -522,6 +548,12 @@ function duplicateReason(e: unknown): DuplicateReason | null {
   // older servers sent a plain Arabic string
   return /من قبل|ربما أُرسل/.test(errorText(e)) ? "sent" : null;
 }
+const INVITATION_DUPLICATE_TEXT: Record<DuplicateReason, string> = {
+  sent: "سبق إرسال هذه الدعوة إلى هذا الرقم.",
+  pending: "هذه الدعوة في قائمة الإرسال لهذا الرقم، ولم تُرسل بعد.",
+  uncertain: "أُرسلت هذه الدعوة سابقًا ولم تُعرف نتيجتها؛ ربما وصلت.",
+  other_invitation: "سبق إرسال دعوة أخرى إلى هذا الرقم.",
+};
 const DUPLICATE_TEXT: Record<DuplicateReason, string> = {
   sent: "سبق إرسال هذا القالب إلى هذا الرقم.",
   pending: "هذا القالب في قائمة الإرسال لهذا الرقم، ولم يُرسل بعد.",
@@ -582,21 +614,29 @@ function SendTemplateSheet({ open, onClose, c }: { open: boolean; onClose: () =>
         ) : (
           <div className="space-y-3">
             <div role="radiogroup" aria-label="القالب" className="space-y-2">
-              {approved.map((t) => (
-                <button
-                  key={t._id}
-                  type="button"
-                  role="radio"
-                  aria-checked={sel === t._id}
-                  onClick={() => setSel(t._id)}
-                  className={cx("w-full rounded-xl border px-3.5 py-3 text-start", sel === t._id ? "border-pine bg-pine-soft/50" : "border-line")}
-                >
-                  <span className="block text-[15px] font-semibold">{templateTitle(t)}</span>
-                  <span className="mt-0.5 line-clamp-2 block text-[13px] leading-6 text-muted">
-                    <BodyWithName body={t.bodyText} />
-                  </span>
-                </button>
-              ))}
+              {approved.map((t) => {
+                const blocked = templateBlockedReason(t);
+                return (
+                  <button
+                    key={t._id}
+                    type="button"
+                    role="radio"
+                    aria-checked={sel === t._id}
+                    disabled={!!blocked}
+                    onClick={() => setSel(t._id)}
+                    className={cx(
+                      "w-full rounded-xl border px-3.5 py-3 text-start",
+                      blocked ? "cursor-not-allowed border-line bg-sunk/50" : sel === t._id ? "border-pine bg-pine-soft/50" : "border-line",
+                    )}
+                  >
+                    <span className="block text-[15px] font-semibold">{templateTitle(t)}</span>
+                    <span className="mt-0.5 line-clamp-2 block text-[13px] leading-6 text-muted">
+                      <BodyWithName body={t.bodyText} />
+                    </span>
+                    {blocked && <span className="mt-1 block text-[13px] leading-5 font-medium text-no">غير متاح الآن: {blocked}</span>}
+                  </button>
+                );
+              })}
             </div>
             {tpl && (
               <ChatBackdrop>
@@ -620,7 +660,7 @@ function SendTemplateSheet({ open, onClose, c }: { open: boolean; onClose: () =>
         <Sheet
           open={!!duplicate}
           onClose={() => setDuplicate(null)}
-          title="لم يُرسل القالب"
+          title="لم تُرسل الدعوة"
           footer={
             <Button variant="secondary" className="w-full" onClick={() => setDuplicate(null)}>
               حسنًا
@@ -628,7 +668,7 @@ function SendTemplateSheet({ open, onClose, c }: { open: boolean; onClose: () =>
           }
         >
           <p className="text-[15px] leading-7 text-ink-2">
-            {duplicate && DUPLICATE_TEXT[duplicate]} إعادة إرسال الدعوة للمشرف فقط.
+            {duplicate && INVITATION_DUPLICATE_TEXT[duplicate]} إعادة إرسال الدعوة للمشرف فقط.
           </p>
         </Sheet>
       )}

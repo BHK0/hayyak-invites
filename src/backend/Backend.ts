@@ -26,6 +26,7 @@ import type {
   Settings,
   SheetStatus,
   Template,
+  TemplateButton,
   TemplateInput,
 } from "../lib/types";
 
@@ -68,7 +69,8 @@ export interface Backend {
     remove(id: string): Promise<unknown>;
     submit(id: string): Promise<unknown>;
     refresh(): Promise<unknown>;
-    acknowledgeContentChange(id: string): Promise<unknown>;
+    /** acknowledge WhatsApp's change; when its buttons changed, each must come with an explicit action */
+    acknowledgeContentChange(id: string, revision: number, buttons?: TemplateButton[]): Promise<unknown>;
   };
 
   useCampaigns(): Campaign[] | undefined;
@@ -80,8 +82,11 @@ export interface Backend {
     pause(id: string): Promise<unknown>;
     resume(id: string): Promise<unknown>;
     retryFailed(id: string): Promise<{ requeued: number; skippedDuplicates?: number }>;
-    /** record the template's current text as reviewed for this campaign (admin) */
-    acceptTemplateChange(id: string): Promise<unknown>;
+    /** record the shown template snapshot as reviewed for this campaign (admin); refused if it changed again */
+    acceptTemplateChange(
+      id: string,
+      snapshot: { revision: number; approvalRevision: number; contentHash: string },
+    ): Promise<unknown>;
     /** For recipients whose result is unknown: record them as not delivered, or send again (may duplicate). */
     resolveUncertain(
       target: { campaignId: string } | { recipientId: string },

@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowRight, ChevronLeft, HelpCircle, Pause, Play, RotateCcw, X } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
-import { Badge, Button, ConfirmSheet, EmptyState, ErrorNote, ListSkeleton, Panel, Spinner } from "../components/ui";
+import { Badge, Button, ConfirmSheet, EmptyState, ErrorNote, ListSkeleton, Panel, Sheet, Spinner } from "../components/ui";
+import { ConvexError } from "convex/values";
+import { errorText } from "../lib/errors";
 import { useRun, useToast } from "../components/toast";
 import { StateIcon, StatePill } from "../components/status";
 import { MessageTimeline } from "../components/MessageTimeline";
@@ -11,7 +13,7 @@ import { guestsText, messagesText } from "../lib/arabic";
 import { cx, formatDateTime, toLocalPhone } from "../lib/format";
 import { CAMPAIGN_STATUS_LABEL, CAMPAIGN_STATUS_TONE, PIPELINE, PURPOSE_LABEL, RECIPIENT_STATUS_LABEL, STATUS_BG } from "../lib/labels";
 import { arabicError } from "../lib/metaErrors";
-import type { Campaign, Recipient, RecipientStatus } from "../lib/types";
+import type { Campaign, PendingTemplate, Recipient, RecipientStatus } from "../lib/types";
 import { audienceText } from "./Send";
 
 export const RESEND_PHRASE = "إعادة الإرسال";
@@ -33,7 +35,18 @@ export function CampaignScreen() {
   const toast = useToast();
   const [askResend, setAskResend] = useState(false);
   const [askResume, setAskResume] = useState(false);
-  const [askAccept, setAskAccept] = useState(false);
+  // the accept sheet shows (and sends back) the snapshot it was opened with, never a later one
+  const [acceptSnap, setAcceptSnap] = useState<PendingTemplate | null>(null);
+  const [changedAgain, setChangedAgain] = useState(false);
+  // after "changed again", reopen the review as soon as the newer snapshot arrives
+  const [reopenAfter, setReopenAfter] = useState<string | null>(null);
+  const latest = c?.pendingTemplate ?? null;
+  useEffect(() => {
+    if (reopenAfter && latest && `${latest.revision}:${latest.approvalRevision}:${latest.contentHash}` !== reopenAfter) {
+      setAcceptSnap(latest);
+      setReopenAfter(null);
+    }
+  }, [latest, reopenAfter]);
   const templates = b.useTemplates();
   const [timeline, setTimeline] = useState<Recipient | null>(null);
 
@@ -72,6 +85,7 @@ export function CampaignScreen() {
         [nr.mayHaveArrived, "ربما وصلت في محاولة سابقة"],
         [nr.guestChanged, "تغيّر رقم الضيف أو حُذف"],
         [nr.deliveryFailedAfterAccept, "قبلها واتساب ثم تعذّر توصيلها"],
+        [nr.pendingInOtherCampaign ?? 0, "في قائمة الإرسال في حملة أخرى"],
       ]
     : [
         [c.failedClosedNoResend ?? 0, "أُغلقت دون إعادة إرسال"],
@@ -81,6 +95,41 @@ export function CampaignScreen() {
   const showNotRetried = isAdmin && !lockedByTestMode && k.failed > 0 && notRetriedLines.length > 0;
   const changePending = !!c.templateChangePending;
   const tpl = templates?.find((t) => t._id === c.templateId);
+  const pt = c.pendingTemplate ?? null;
+  const notApproved = !!pt && pt.status !== "APPROVED";
+  const buttonsUnconfirmed = !!tpl?.buttonsPending;
+  const CAUSE_TEXT: Record<string, string> = {
+    content: "تغيّر نص القالب",
+    buttons: "تغيّرت أزرار القالب",
+    approval: "انقطع اعتماد القالب ثم عاد",
+  };
+  const openAccept = () => {
+    setChangedAgain(false);
+    setAcceptSnap(pt);
+  };
+  const accept = async () => {
+    if (!acceptSnap) return;
+    try {
+      await actions.acceptTemplateChange(c._id, {
+        revision: acceptSnap.revision,
+        approvalRevision: acceptSnap.approvalRevision,
+        contentHash: acceptSnap.contentHash,
+      });
+      toast.ok("اعتُمد النص الجديد. يمكنك الاستئناف الآن.");
+      setAcceptSnap(null);
+    } catch (e) {
+      if (/مرة أخرى/.test(errorText(e))) {
+        // the template moved on while the sheet was open: close, say so, and review the new snapshot
+        setReopenAfter(`${acceptSnap.revision}:${acceptSnap.approvalRevision}:${acceptSnap.contentHash}`);
+        setAcceptSnap(null);
+        setChangedAgain(true);
+        toast.error(new ConvexError("تغيّر القالب مرة أخرى، راجعه من جديد"));
+        return;
+      }
+      toast.error(e);
+      throw e;
+    }
+  };
   const resumeLabel = `استئناف الإرسال (${k.queued} في الانتظار)`;
   const resume = () => act("resume", () => actions.resume(c._id), "استُؤنف الإرسال");
   const retry = () =>
@@ -141,11 +190,28 @@ export function CampaignScreen() {
             )}
             {changePending && (
               <div className="mt-4 rounded-xl border border-warn/40 bg-warn-soft p-3.5 text-[14px] leading-6">
-                <p className="font-semibold text-warn">تغيّر نص القالب بعد المراجعة</p>
+                <p className="font-semibold text-warn">تغيّر القالب بعد المراجعة</p>
+                {pt && pt.cause.length > 0 && (
+                  <ul className="mt-1 list-inside list-disc text-ink-2">
+                    {pt.cause.map((x) => (
+                      <li key={x}>{CAUSE_TEXT[x] ?? x}</li>
+                    ))}
+                  </ul>
+                )}
                 <p className="mt-1 text-ink-2">
-                  أوقفنا الإرسال قبل الرسالة التالية، لأن نص القالب أو حالة اعتماده تغيّرت بعد أن راجعته. لم يُرسل شيء بالنص الجديد.
-                  راجع النص، ثم اعتمده لهذه الحملة أو أنشئ إرسالًا جديدًا.
+                  أوقفنا الإرسال قبل الرسالة التالية، ولم يُرسل شيء بالقالب الجديد. راجعه، ثم اعتمده لهذه الحملة أو أنشئ إرسالًا جديدًا.
                 </p>
+                {changedAgain && <p className="mt-2 font-semibold text-no">تغيّر القالب مرة أخرى، راجعه من جديد.</p>}
+                {notApproved && (
+                  <p className="mt-2 rounded-lg bg-surface/70 px-3 py-2 font-medium text-no">
+                    القالب غير معتمد حاليًا. لا يمكن اعتماده لهذه الحملة حتى تعتمده واتساب من جديد.
+                  </p>
+                )}
+                {!notApproved && buttonsUnconfirmed && (
+                  <p className="mt-2 rounded-lg bg-surface/70 px-3 py-2 font-medium text-no">
+                    غيّرت واتساب أزرار القالب: أكّد وظيفة كل زر في صفحة القالب أولًا.
+                  </p>
+                )}
                 <div className="mt-3 flex flex-col gap-2 sm:flex-row">
                   <Link
                     to={`/templates/${c.templateId}`}
@@ -153,8 +219,8 @@ export function CampaignScreen() {
                   >
                     عرض القالب
                   </Link>
-                  {isAdmin && (
-                    <Button className="w-full sm:w-auto" onClick={() => setAskAccept(true)}>
+                  {isAdmin && !notApproved && !buttonsUnconfirmed && (
+                    <Button className="w-full sm:w-auto" disabled={!pt} onClick={openAccept}>
                       اعتماد النص الجديد لهذه الحملة
                     </Button>
                   )}
@@ -347,25 +413,41 @@ export function CampaignScreen() {
         subtitle={timeline ? toLocalPhone(timeline.phone) : undefined}
         onClose={() => setTimeline(null)}
       />
-      <ConfirmSheet
-        open={askAccept}
-        onClose={() => setAskAccept(false)}
+      <Sheet
+        open={!!acceptSnap}
+        onClose={() => setAcceptSnap(null)}
         title="اعتماد النص الجديد لهذه الحملة؟"
-        confirmLabel="اعتماد النص الجديد"
-        text={
-          <div className="space-y-3">
-            <p>تُرسل بقية رسائل الحملة بهذا النص بعد الاستئناف. ما أُرسل من قبل يبقى كما هو.</p>
-            {tpl ? (
-              <ChatBackdrop>
-                <WaBubble body={tpl.bodyText} name={tpl.exampleName || "اسم الضيف"} buttons={tpl.buttons.map((x) => x.text)} />
-              </ChatBackdrop>
-            ) : (
-              <Spinner />
-            )}
+        footer={
+          <div className="flex gap-2">
+            <Button className="flex-1" disabled={!acceptSnap} busy={busy === "accept"} onClick={() => void run("accept", accept).catch(() => {})}>
+              اعتماد هذا النص
+            </Button>
+            <Button variant="secondary" onClick={() => setAcceptSnap(null)}>
+              إلغاء
+            </Button>
           </div>
         }
-        onConfirm={() => run("accept", () => actions.acceptTemplateChange(c._id), "اعتُمد النص الجديد. يمكنك الاستئناف الآن.")}
-      />
+      >
+        {acceptSnap ? (
+          <div className="space-y-3 text-[15px] leading-7 text-ink-2">
+            <p>تُرسل بقية رسائل الحملة بهذا النص بعد الاستئناف. ما أُرسل من قبل يبقى كما هو.</p>
+            <ChatBackdrop>
+              <WaBubble body={acceptSnap.bodyText} name={tpl?.exampleName || "اسم الضيف"} buttons={acceptSnap.buttons.map((x) => x.text)} />
+            </ChatBackdrop>
+            {acceptSnap.buttons.length > 0 && (
+              <ul className="space-y-1 text-[14px]">
+                {acceptSnap.buttons.map((x) => (
+                  <li key={x.text}>
+                    زر «{x.text}»: {x.action === "confirm" ? "يسجّل تأكيد الحضور" : x.action === "decline" ? "يسجّل الاعتذار" : "بلا تسجيل"}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : (
+          <Spinner />
+        )}
+      </Sheet>
       <ConfirmSheet
         open={askResume}
         onClose={() => setAskResume(false)}

@@ -41,7 +41,7 @@ export type StatusEvent = {
 export type TemplateEvent = { eventKey: string } & (
   | { type: "status"; templateId?: string; name?: string; language?: string; event: string; reason?: string; category?: string; detail?: string; at: number; raw: string }
   | { type: "quality"; templateId?: string; name?: string; language?: string; previous?: string; next: string; at: number; raw: string }
-  | { type: "components"; templateId?: string; name?: string; language?: string; bodyText?: string; at: number; raw: string }
+  | { type: "components"; templateId?: string; name?: string; language?: string; bodyText?: string; hasOtherButtons?: boolean; at: number; raw: string }
   | { type: "category"; templateId?: string; name?: string; language?: string; previous?: string; next: string; correct?: string; effectiveAt?: number; at: number; raw: string }
 );
 
@@ -326,7 +326,15 @@ export function parseWebhook(body: unknown, ours: Ours, now: number = Date.now()
             raw,
           });
         } else if (field === "message_template_components_update") {
-          out.templateEvents.push({ eventKey, type: "components", ...ref, bodyText: str(value.message_template_element), at: entryAt, raw });
+          out.templateEvents.push({
+            eventKey,
+            type: "components",
+            ...ref,
+            bodyText: str(value.message_template_element),
+            hasOtherButtons: Array.isArray(value.message_template_buttons) && value.message_template_buttons.length > 0,
+            at: entryAt,
+            raw,
+          });
         } else {
           out.templateEvents.push({
             eventKey,

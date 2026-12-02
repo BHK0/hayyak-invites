@@ -272,6 +272,8 @@ export const applyImport = internalMutation({
     const skippedRows: number[] = [];
 
     // 1. Same phone => the same guest: update in place (keeps _id, owner, conversation links, send history).
+    //    A matched guest without an owner gets one by the standing rule (a failure rolls the import back).
+    const assign = await ownerAssigner(ctx);
     const toCreate: typeof guests = [];
     for (const g of guests) {
       if (testPhones.has(g.phone)) {
@@ -298,6 +300,7 @@ export const applyImport = internalMutation({
         patch.rsvpSource = g.rsvp !== "none" ? "import" : undefined;
       }
       if (g.invitationSent && old.invitationSentAt === undefined) patch.invitationSentAt = now; // never cleared by an import
+      if (!old.assigneeId) patch.assigneeId = await assign.next(g.category);
       await ctx.db.patch(old._id, patch);
       updated++;
     }
@@ -316,7 +319,6 @@ export const applyImport = internalMutation({
     }
 
     // 3. New guests, in sheet order, each with an owner by the standing rule.
-    const assign = await ownerAssigner(ctx);
     for (const g of toCreate) {
       const id = await ctx.db.insert("guests", {
         name: g.name,

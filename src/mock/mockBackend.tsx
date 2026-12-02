@@ -53,6 +53,9 @@ export function createMockBackend(params: URLSearchParams): Backend {
   db.conversations.forEach((c) => c.guestId && ["t1", "t2"].forEach((t) => sentTemplates.add(`${c._id}:${t}`)));
 
   let staleOnce = params.get("stale") === "1";
+  let changedAgainOnce = params.get("changedAgain") === "1";
+  if (params.get("pendingStatus"))
+    db.campaigns.forEach((c) => c.pendingTemplate && (c.pendingTemplate.status = params.get("pendingStatus")!));
   let version = 0;
   const listeners = new Set<() => void>();
   const bump = () => {
@@ -256,10 +259,16 @@ export function createMockBackend(params: URLSearchParams): Backend {
         db.templates.forEach((t) => t.status !== "draft" && (t.lastSyncedAt = Date.now()));
         bump();
       },
-      acknowledgeContentChange: async (id) => {
+      acknowledgeContentChange: async (id, _revision, buttons) => {
         await wait(200);
         requireAdmin();
-        db.templates.find((x) => x._id === id)!.contentChangePending = false;
+        const t = db.templates.find((x) => x._id === id)!;
+        if (t.buttonsPending?.reason === "changed") {
+          if (!buttons || buttons.length !== (t.buttonsPending.labels ?? []).length) fail("اختر وظيفة كل زر");
+          t.buttons = buttons!;
+          t.buttonsPending = null;
+        }
+        t.contentChangePending = false;
         bump();
       },
     }),
@@ -347,10 +356,21 @@ export function createMockBackend(params: URLSearchParams): Backend {
         db.campaigns.find((c) => c._id === id)!.status = "paused";
         bump();
       },
-      acceptTemplateChange: async (id) => {
+      acceptTemplateChange: async (id, snap) => {
         await wait(300);
         requireAdmin();
-        db.campaigns.find((x) => x._id === id)!.templateChangePending = false;
+        const c = db.campaigns.find((x) => x._id === id)!;
+        const pt = c.pendingTemplate;
+        if (changedAgainOnce && pt) {
+          // simulate WhatsApp changing the template again while the sheet was open
+          changedAgainOnce = false;
+          c.pendingTemplate = { ...pt, revision: pt.revision + 1, contentHash: `${pt.contentHash}-b`, bodyText: pt.bodyText.replace("في قاعة الفرح", "في قاعة الربيع") };
+          bump();
+          fail("تغيّر القالب مرة أخرى؛ راجعه من جديد");
+        }
+        if (!pt || pt.revision !== snap.revision || pt.contentHash !== snap.contentHash) fail("تغيّر القالب مرة أخرى؛ راجعه من جديد");
+        c.templateChangePending = false;
+        c.pendingTemplate = null;
         bump();
       },
       resume: async (id) => {

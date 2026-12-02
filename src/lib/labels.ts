@@ -134,6 +134,12 @@ export const TONE_DOT: Record<Tone, string> = {
   brass: "bg-brass",
 };
 
+/** Why a template cannot be used to send right now (null when it can). */
+export function templateBlockedReason(t: { buttonsPending?: { reason: string } | null }): string | null {
+  if (t.buttonsPending) return "غيّرت واتساب أزرار هذا القالب، ولن يُرسل حتى يؤكد المشرف وظيفة كل زر.";
+  return null;
+}
+
 /** The Arabic name to show for a template: its title, or its purpose when it has none. */
 export function templateTitle(t: { title?: string; purpose: TemplatePurpose }): string {
   return t.title?.trim() || PURPOSE_LABEL[t.purpose];

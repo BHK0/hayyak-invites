@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Check, ChevronLeft, FileText, FlaskConical, Info, Send as SendIcon, Users } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
@@ -9,7 +9,7 @@ import { CATEGORIES } from "../lib/categories";
 import { cx, formatStamp, toLocalPhone } from "../lib/format";
 import { guestsText } from "../lib/arabic";
 import { errorText } from "../lib/errors";
-import { AUDIENCE_LABEL, CAMPAIGN_STATUS_LABEL, CAMPAIGN_STATUS_TONE, templateTitle } from "../lib/labels";
+import { AUDIENCE_LABEL, CAMPAIGN_STATUS_LABEL, CAMPAIGN_STATUS_TONE, templateBlockedReason, templateTitle } from "../lib/labels";
 import { BodyWithName } from "../components/WaBubble";
 import { campaignTitle } from "./Campaign";
 import type { Audience, AudienceKind, Campaign, CampaignPreview, Dashboard, Template } from "../lib/types";
@@ -122,6 +122,14 @@ function Wizard() {
   const [checked, setChecked] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [staleNote, setStaleNote] = useState(false);
+  const reviewTop = useRef<HTMLDivElement>(null);
+  // when the preview is refreshed after a refused send, bring the refreshed review into view
+  useEffect(() => {
+    if (staleNote && preview) {
+      reviewTop.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+      reviewTop.current?.focus({ preventScroll: true });
+    }
+  }, [staleNote, preview]);
 
   const approved = templates?.filter((t) => t.status === "APPROVED");
   const tpl = approved?.find((t) => t._id === templateId);
@@ -233,11 +241,13 @@ function Wizard() {
             </div>
           ) : (
             <div className="space-y-4">
-              {staleNote && (
-                <p role="status" className="rounded-xl border border-info/30 bg-info-soft px-3.5 py-3 text-[14px] leading-6 text-info">
-                  تغيّرت البيانات منذ المعاينة السابقة، فحدّثناها. راجعها ثم أرسل.
-                </p>
-              )}
+              <div ref={reviewTop} tabIndex={-1} className="scroll-mt-16 outline-none" aria-hidden={!staleNote}>
+                {staleNote && (
+                  <p role="status" className="rounded-xl border border-info/30 bg-info-soft px-3.5 py-3 text-[14px] leading-6 text-info">
+                    تغيّرت البيانات منذ المعاينة السابقة، فحدّثناها. راجعها ثم أرسل.
+                  </p>
+                )}
+              </div>
               <div className="rounded-xl bg-paper p-4">
                 <p className="text-[15px] font-medium text-ink">{tpl ? templateTitle(tpl) : "القالب"}</p>
                 <p className="text-[14px] text-muted">المستلمون: {audienceText(audience)}</p>
@@ -291,7 +301,15 @@ function Wizard() {
                     checked={checked}
                     onChange={(e) => setChecked(e.target.checked)}
                   />
-                  <span className="text-[15px] leading-6">راجعت النص والمستلمين، وأريد الإرسال الآن.</span>
+                  <span className="text-[15px] leading-6">
+                    راجعت النص والمستلمين، وأريد الإرسال الآن.
+                    {staleNote && !checked && (
+                      // the reason is repeated right where the organiser looks to tick the box again
+                      <span className="mt-1 block text-[13px] leading-5 font-medium text-info">
+                        أزلنا العلامة لأن البيانات تغيّرت بعد معاينتك؛ راجع المعاينة الجديدة ثم ضعها من جديد.
+                      </span>
+                    )}
+                  </span>
                 </label>
               )}
               <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-between">
@@ -371,15 +389,18 @@ function Radio({ on }: { on: boolean }) {
 }
 
 function TemplateOption({ t, selected, onSelect }: { t: Template; selected: boolean; onSelect: () => void }) {
+  const blocked = templateBlockedReason(t);
   return (
     <button
       type="button"
       role="radio"
       aria-checked={selected}
+      aria-disabled={!!blocked}
+      disabled={!!blocked}
       onClick={onSelect}
       className={cx(
         "flex w-full items-start gap-3 rounded-xl border px-3.5 py-3 text-start transition-colors",
-        selected ? "border-pine bg-pine-soft/50" : "border-line hover:border-line-strong",
+        blocked ? "cursor-not-allowed border-line bg-sunk/50" : selected ? "border-pine bg-pine-soft/50" : "border-line hover:border-line-strong",
       )}
     >
       <span className="mt-1">
@@ -393,6 +414,7 @@ function TemplateOption({ t, selected, onSelect }: { t: Template; selected: bool
         {t.buttons.length > 0 && (
           <span className="mt-1 block text-[13px] text-muted">أزرار: {t.buttons.map((x) => x.text).join("، ")}</span>
         )}
+        {blocked && <span className="mt-1.5 block text-[13px] leading-5 font-medium text-no">غير متاح الآن: {blocked}</span>}
       </span>
     </button>
   );
@@ -475,7 +497,7 @@ function TestSendSheet({ open, onClose }: { open: boolean; onClose: () => void }
   const approved = templates?.filter((t) => t.status === "APPROVED") ?? [];
   const [templateId, setTemplateId] = useState<string>("");
   const [name, setName] = useState("أبو محمد");
-  const tpl = approved.find((t) => t._id === templateId) ?? approved[0];
+  const tpl = approved.find((t) => t._id === templateId) ?? approved.find((t) => !templateBlockedReason(t));
 
   return (
     <Sheet
@@ -522,8 +544,9 @@ function TestSendSheet({ open, onClose }: { open: boolean; onClose: () => void }
               {(id) => (
                 <select id={id} className="field" value={tpl?._id} onChange={(e) => setTemplateId(e.target.value)}>
                   {approved.map((t) => (
-                    <option key={t._id} value={t._id}>
+                    <option key={t._id} value={t._id} disabled={!!templateBlockedReason(t)}>
                       {templateTitle(t)}
+                      {templateBlockedReason(t) ? " (غير متاح الآن)" : ""}
                     </option>
                   ))}
                 </select>

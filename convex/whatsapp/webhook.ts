@@ -9,7 +9,7 @@ import { parseWebhook, rsvpFromButton, type InboundMessage, type StatusEvent, ty
 import { nextStatus, normalizeWebhookStatus } from "../lib/status";
 import { mapMetaTemplateStatus } from "../lib/templates";
 import { audit, ensureSettings, markMirrorDirty, preview, recountCampaign } from "../lib/store";
-import { adoptMetaBody } from "../lib/templateContent";
+import { adoptMetaBody, adoptMetaButtons, applyTemplateStatus } from "../lib/templateContent";
 
 export const ingest = internalMutation({
   args: { body: v.string() },
@@ -307,18 +307,19 @@ async function handleTemplateEvent(ctx: MutationCtx, e: TemplateEvent) {
   if (e.type === "status") {
     summary = `قالب ${label}: ${e.event}${e.reason && e.reason !== "NONE" ? ` — ${e.reason}` : ""}${e.detail ? ` (${e.detail})` : ""}`;
     severity = SEVERITY_FOR_EVENT[e.event] ?? "info";
-    stale = !!t && (t.statusEventAt ?? 0) > e.at;
-    if (t && !stale) {
+    if (t) {
+      // Ordering against refreshes (older ignored; same second => more restrictive + one re-fetch);
+      // every effective change advances approvalRevision.
       const status = mapMetaTemplateStatus(e.event, t.status);
-      await ctx.db.patch(t._id, {
-        status,
-        statusEventAt: e.at,
+      const st = await applyTemplateStatus(ctx, t, status, e.at, "webhook", {
         metaStatusRaw: e.event,
         metaTemplateId: t.metaTemplateId ?? e.templateId,
         rejectedReason: e.event === "REJECTED" ? [e.reason, e.detail].filter(Boolean).join(" — ") || undefined : status === "APPROVED" ? undefined : t.rejectedReason,
         lastSyncedAt: now,
         updatedAt: now,
       });
+      if (!st.applied) stale = true;
+      if (st.refetch) await ctx.scheduler.runAfter(30_000, internal.templates.refreshFromMeta, {});
     }
   } else if (e.type === "quality") {
     summary = `جودة القالب ${label}: ${e.previous ?? "?"} ← ${e.next}`;
@@ -332,7 +333,17 @@ async function handleTemplateEvent(ctx: MutationCtx, e: TemplateEvent) {
       // webhook or refresh). An older observation is kept in history only.
       const r = await adoptMetaBody(ctx, t, e.bodyText, "webhook", e.at);
       if (r === "stale") stale = true;
-      else await ctx.db.patch(t._id, { componentsEventAt: Math.max(t.componentsEventAt ?? 0, e.at), updatedAt: now });
+      else {
+        await ctx.db.patch(t._id, { componentsEventAt: Math.max(t.componentsEventAt ?? 0, e.at), updatedAt: now });
+        // Meta's components webhook does not list quick-reply buttons, so their labels are unknown now:
+        // block sends with this template and read them with a refresh (which lifts the block if unchanged).
+        {
+          await adoptMetaButtons(ctx, (await ctx.db.get(t._id))!, null, e.at);
+          await ctx.scheduler.runAfter(5_000, internal.templates.refreshFromMeta, {});
+          summary += " — الأزرار بانتظار التحقق";
+          severity = "warning";
+        }
+      }
       if (r === "adopted") {
         summary += " — اعتُمد نص واتساب الجديد";
         severity = "warning";

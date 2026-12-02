@@ -41,6 +41,8 @@ function toTemplate(t: ServerTemplate): Template {
     categoryChange,
     contentChangePending: t.contentChangePending,
     contentChangedAt: t.contentChangedAt,
+    contentRevision: "contentRevision" in t ? (t.contentRevision as number) : undefined,
+    buttonsPending: "buttonsPending" in t ? (t.buttonsPending as Template["buttonsPending"]) : undefined,
   };
 }
 
@@ -56,6 +58,7 @@ function toCampaign(c: ServerCampaign, titles: Map<string, string | undefined>):
     failedDuplicateBlocked: "failedDuplicateBlocked" in c ? (c.failedDuplicateBlocked as number) : undefined,
     notRetryable: "notRetryable" in c ? (c.notRetryable as Campaign["notRetryable"]) : undefined,
     templateChangePending: "templateChangePending" in c ? (c.templateChangePending as boolean | undefined) : undefined,
+    pendingTemplate: "pendingTemplate" in c ? (c.pendingTemplate as Campaign["pendingTemplate"]) : undefined,
     purpose: c.purpose,
     audience: c.audience,
     status: c.status,
@@ -237,7 +240,7 @@ const backend: Backend = {
         remove: (id) => remove({ id: tid(id) }),
         submit: (id) => submit({ id: tid(id) }),
         refresh: () => refresh({}),
-        acknowledgeContentChange: (id) => acknowledge({ id: tid(id) }),
+        acknowledgeContentChange: (id, revision, buttons) => acknowledge({ templateId: tid(id), revision, buttons }),
       }),
       [save, remove, submit, refresh, acknowledge],
     );
@@ -286,7 +289,8 @@ const backend: Backend = {
         pause: (id) => pause({ campaignId: kid(id) }),
         resume: (id) => resume({ campaignId: kid(id) }),
         retryFailed: (id) => retryFailed({ campaignId: kid(id) }),
-        acceptTemplateChange: (id) => acceptTemplateChange({ campaignId: kid(id) }),
+        // send back exactly the snapshot that was shown; the server refuses if the template moved on
+        acceptTemplateChange: (id, snap) => acceptTemplateChange({ campaignId: kid(id), ...snap }),
         resolveUncertain: (target, as, confirmPhrase) =>
           resolveUncertain({
             ...("campaignId" in target

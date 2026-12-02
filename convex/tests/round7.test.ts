@@ -112,7 +112,14 @@ describe("2. a running campaign never sends content nobody reviewed", () => {
     expect(r).toMatchObject({ status: "queued" });
     expect(r.attemptId).toBeUndefined();
     await expect(admin.mutation(api.campaigns.resume, { campaignId: id })).rejects.toThrow(TEMPLATE_CHANGE_PENDING);
-    await admin.mutation(api.campaigns.acceptTemplateChange, { campaignId: id });
+    // a refresh reads the (unchanged) quick-reply labels, lifting the button block
+    vi.setSystemTime(Date.now() + 60_000);
+    await t.mutation(internal.templates.applyMetaStatuses, {
+      items: [{ id: "888", name: "demo_tpl", language: "ar", status: "APPROVED", bodyText: "نص جديد لم يراجعه أحد يا {{1}} أهلاً.", buttonLabels: ["تأكيد الحضور", "اعتذار"] }],
+      startedAt: Date.now(),
+    });
+    const pt = (await admin.query(api.campaigns.get, { id }))!.pendingTemplate!;
+    await admin.mutation(api.campaigns.acceptTemplateChange, { campaignId: id, revision: pt.revision, approvalRevision: pt.approvalRevision, contentHash: pt.contentHash });
     await admin.mutation(api.campaigns.resume, { campaignId: id });
     await t.action(internal.campaigns.work, { campaignId: id });
     expect(calls).toHaveLength(1);
@@ -135,7 +142,11 @@ describe("2. a running campaign never sends content nobody reviewed", () => {
     expect(await t.mutation(internal.whatsapp.send.beginDispatch, { messageId: mid(prep), to: claim.phone })).toMatchObject({ ok: false, code: "template_changed" });
     expect((await rows(t, id))[0].status).toBe("queued");
     expect((await t.run(async (ctx) => ctx.db.get(id)))!.templateChangePending).toBe(true);
-    await expect(admin.mutation(api.campaigns.acceptTemplateChange, { campaignId: id })).rejects.toThrow("غير معتمد");
+    const pt = (await admin.query(api.campaigns.get, { id }))!.pendingTemplate!;
+    expect(pt.cause).toContain("approval");
+    await expect(
+      admin.mutation(api.campaigns.acceptTemplateChange, { campaignId: id, revision: pt.revision, approvalRevision: pt.approvalRevision, contentHash: pt.contentHash }),
+    ).rejects.toThrow("غير معتمد");
     expect(calls).toHaveLength(0);
   });
 
@@ -310,7 +321,7 @@ describe("6. why failed rows are not retryable", () => {
       return c;
     });
     const g = await admin.query(api.campaigns.get, { id });
-    expect(g!.notRetryable).toEqual({ closedNoResend: 1, deliveryFailedAfterAccept: 1, guestChanged: 1, mayHaveArrived: 1, sentInOtherCampaign: 1 });
+    expect(g!.notRetryable).toEqual({ closedNoResend: 1, deliveryFailedAfterAccept: 1, guestChanged: 1, mayHaveArrived: 1, sentInOtherCampaign: 1, pendingInOtherCampaign: 0 });
     expect(g!.retryableFailed).toBe(1);
     const sum = Object.values(g!.notRetryable).reduce((a, b) => a + b, 0) + g!.retryableFailed;
     expect(sum).toBe(6);

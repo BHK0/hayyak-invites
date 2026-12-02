@@ -140,7 +140,7 @@ export function FadeRow({ children, className }: { children: ReactNode; classNam
   return (
     <div
       className={cx(
-        "-me-4 min-w-0 overflow-x-auto pe-4 [mask-image:linear-gradient(to_right,transparent_0,black_40px)] [scrollbar-width:none] lg:me-0 lg:pe-0",
+        "-me-4 min-w-0 overflow-x-auto pe-4 [mask-image:linear-gradient(to_right,rgba(0,0,0,0.3)_0,black_88px)] [scrollbar-width:none] lg:me-0 lg:pe-0",
         className,
       )}
     >

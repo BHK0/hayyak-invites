@@ -15,7 +15,7 @@ import { audit, recountCampaign } from "./lib/store";
 import { renderBody } from "./lib/templates";
 import { vAudience, vRecipientStatus } from "./schema";
 import type { SendResult } from "./whatsapp/send";
-import { contentHash } from "./lib/templateContent";
+import { changeCause, contentHash, reviewSnapshot, TEMPLATE_UNCONFIRMED, templateStillReviewed } from "./lib/templateContent";
 
 /** Recipients sent per worker run (each one claimed right before its own send). */
 const PER_RUN = 10;
@@ -26,6 +26,17 @@ export const RESEND_PHRASE = "إعادة الإرسال";
 export const STALE_PREVIEW = "تغيّرت البيانات منذ المعاينة؛ اعرض المعاينة من جديد ثم أرسل";
 export const TEST_MODE_BLOCKS_LIVE = "وضع التجربة مفعّل؛ أوقفه أولاً لاستئناف حملة حقيقية";
 export const TEMPLATE_CHANGE_PENDING = "تغيّر القالب بعد المراجعة؛ راجعه واقبل التغيير أولاً";
+export const TEMPLATE_CHANGED_AGAIN = "تغيّر القالب مرة أخرى؛ راجعه من جديد";
+export const TEST_CAMPAIGN_ONLY_IN_TEST_MODE = "حملة التجربة تُستأنف فقط في وضع التجربة وإلى رقم التجربة الحالي؛ ابدأ إرسالاً جديداً";
+
+/**
+ * Does this campaign need an admin to accept the template's current content before sending again?
+ * True when flagged, when the template no longer matches what was reviewed (content, buttons or an
+ * approval interruption), or when the campaign predates stored review data.
+ */
+function needsAcceptance(c: Doc<"campaigns">, t: Doc<"templates"> | null): boolean {
+  return !!c.templateChangePending || !templateStillReviewed(c, t);
+}
 
 function greeting(g: Doc<"guests">) {
   return g.greetingName?.trim() || g.name;
@@ -77,6 +88,7 @@ async function loadTemplate(ctx: QueryCtx, templateId: Id<"templates">) {
   const t = await ctx.db.get(templateId);
   if (!t) throw userError("القالب غير موجود");
   if (t.status !== "APPROVED") throw userError("لا يمكن الإرسال إلا بقالب معتمد من واتساب");
+  if (t.buttonsPending) throw userError(TEMPLATE_UNCONFIRMED);
   return t;
 }
 
@@ -102,13 +114,22 @@ export const get = query({
     const uncertain = (await byStatus("uncertain")).length;
     const queued = (await byStatus("queued")).length;
     // Why failed rows are (not) retryable. Sum of notRetryable + retryableFailed = failed count.
-    const notRetryable = { closedNoResend: 0, sentInOtherCampaign: 0, mayHaveArrived: 0, guestChanged: 0, deliveryFailedAfterAccept: 0 };
+    const notRetryable = {
+      closedNoResend: 0,
+      sentInOtherCampaign: 0,
+      pendingInOtherCampaign: 0,
+      mayHaveArrived: 0,
+      guestChanged: 0,
+      deliveryFailedAfterAccept: 0,
+    };
     let retryableFailed = 0;
     for (const r of await byStatus("failed")) {
       const why = await whyNotRetryable(ctx, c, r);
       if (why === "retryable") retryableFailed++;
       else notRetryable[why]++;
     }
+    const t = await ctx.db.get(c.templateId);
+    const templateChangePending = c.status !== "done" && needsAcceptance(c, t);
     return {
       ...c,
       uncertain,
@@ -117,7 +138,21 @@ export const get = query({
       notRetryable,
       // kept for compatibility
       failedClosedNoResend: notRetryable.closedNoResend,
-      failedDuplicateBlocked: notRetryable.sentInOtherCampaign + notRetryable.mayHaveArrived,
+      failedDuplicateBlocked: notRetryable.sentInOtherCampaign + notRetryable.pendingInOtherCampaign + notRetryable.mayHaveArrived,
+      templateChangePending,
+      // Exactly what the admin accepts with acceptTemplateChange (the three values must be passed back).
+      pendingTemplate:
+        templateChangePending && t
+          ? {
+              revision: t.contentRevision ?? 0,
+              approvalRevision: t.approvalRevision ?? 0,
+              contentHash: contentHash(t),
+              status: t.status,
+              bodyText: t.bodyText,
+              buttons: t.buttons,
+              cause: changeCause(c, t),
+            }
+          : null,
     };
   },
 });
@@ -209,8 +244,7 @@ export const start = mutation({
       startedAt: now,
       testMode: sel.testMode,
       // What the preview covered: the template's content revision and hash.
-      templateRevision: t.contentRevision ?? 0,
-      templateContentHash: contentHash(t),
+      ...reviewSnapshot(t),
     });
     for (const g of sel.eligible) {
       // (campaign, guest) is unique: checked through the index before every insert.
@@ -244,7 +278,18 @@ export const start = mutation({
 /** A live campaign is never resumed or retried while test mode is on (it would only be blocked). */
 async function refuseLiveInTestMode(ctx: QueryCtx, c: Doc<"campaigns">) {
   const s = await ctx.db.query("settings").first();
-  if (!c.testMode && isTestModeOn(s?.testMode)) throw userError(TEST_MODE_BLOCKS_LIVE);
+  const testModeNow = isTestModeOn(s?.testMode);
+  if (!c.testMode && testModeNow) throw userError(TEST_MODE_BLOCKS_LIVE);
+  if (c.testMode) {
+    // A test campaign only ever goes to the CURRENT test number, and only while test mode is on.
+    const test = normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT);
+    if (!testModeNow || !test) throw userError(TEST_CAMPAIGN_ONLY_IN_TEST_MODE);
+    const rows = await ctx.db
+      .query("campaignRecipients")
+      .withIndex("by_campaign_status", (q) => q.eq("campaignId", c._id))
+      .collect();
+    if (rows.some((r) => r.phone !== test)) throw userError(TEST_CAMPAIGN_ONLY_IN_TEST_MODE);
+  }
 }
 
 /** After re-queueing: running stays running (with a worker); paused stays paused; done becomes paused. */
@@ -289,16 +334,20 @@ export const pause = mutation({
 
 /** Admin re-approves the template's CURRENT content for this campaign after it changed. */
 export const acceptTemplateChange = mutation({
-  args: { campaignId: v.id("campaigns") },
-  handler: async (ctx, { campaignId }) => {
+  args: { campaignId: v.id("campaigns"), revision: v.number(), approvalRevision: v.number(), contentHash: v.string() },
+  handler: async (ctx, { campaignId, revision, approvalRevision, contentHash: shownHash }) => {
     const me = await requireAdmin(ctx);
     const c = await getCampaignOrThrow(ctx, campaignId);
     const t = await ctx.db.get(c.templateId);
     if (!t) throw userError("القالب غير موجود");
+    if (c.status !== "paused" || !needsAcceptance(c, t)) throw userError("الحملة لا تنتظر قبول تغيير في القالب");
     if (t.status !== "APPROVED") throw userError("القالب غير معتمد من واتساب الآن؛ لا يمكن قبول التغيير");
+    if (t.buttonsPending) throw userError(TEMPLATE_UNCONFIRMED);
+    if ((t.contentRevision ?? 0) !== revision || (t.approvalRevision ?? 0) !== approvalRevision || contentHash(t) !== shownHash) {
+      throw userError(TEMPLATE_CHANGED_AGAIN);
+    }
     await ctx.db.patch(campaignId, {
-      templateRevision: t.contentRevision ?? 0,
-      templateContentHash: contentHash(t),
+      ...reviewSnapshot(t),
       templateChangePending: false,
       pausedReason: c.status === "paused" ? "قُبل التغيير؛ اضغط استئناف للإرسال" : c.pausedReason,
     });
@@ -313,7 +362,7 @@ export const resume = mutation({
     const me = await requireAdmin(ctx);
     const c = await getCampaignOrThrow(ctx, campaignId);
     if (c.status !== "paused") throw userError("الحملة ليست متوقفة");
-    if (c.templateChangePending) throw userError(TEMPLATE_CHANGE_PENDING);
+    if (needsAcceptance(c, await ctx.db.get(c.templateId))) throw userError(TEMPLATE_CHANGE_PENDING);
     await refuseLiveInTestMode(ctx, c);
     await ctx.db.patch(campaignId, { status: "running", pausedReason: undefined, finishedAt: undefined });
     await audit(ctx, me.email, "campaign.resume", c.templateName);
@@ -341,7 +390,13 @@ async function ownPossibleAttempts(ctx: QueryCtx, r: Doc<"campaignRecipients">):
   return msgs.filter((m) => m.recipientId === r._id && (m.status === "uncertain" || m.status === "dispatching")).map((m) => m._id);
 }
 
-type NotRetryableReason = "closedNoResend" | "sentInOtherCampaign" | "mayHaveArrived" | "guestChanged" | "deliveryFailedAfterAccept";
+type NotRetryableReason =
+  | "closedNoResend"
+  | "sentInOtherCampaign"
+  | "pendingInOtherCampaign"
+  | "mayHaveArrived"
+  | "guestChanged"
+  | "deliveryFailedAfterAccept";
 
 /** Classify a failed row: retryable, or the one reason it is not. */
 async function whyNotRetryable(ctx: QueryCtx, c: Doc<"campaigns">, r: Doc<"campaignRecipients">): Promise<"retryable" | NotRetryableReason> {
@@ -354,7 +409,7 @@ async function whyNotRetryable(ctx: QueryCtx, c: Doc<"campaigns">, r: Doc<"campa
   if (!template) return "mayHaveArrived";
   const el = await sendEligibility(ctx, { phone: r.phone, template, guest, excludeRecipientId: r._id, stage: "plan" });
   if (el.ok) return "retryable";
-  return el.prior === "maybe" ? "mayHaveArrived" : "sentInOtherCampaign";
+  return el.prior === "maybe" ? "mayHaveArrived" : el.prior === "pending" ? "pendingInOtherCampaign" : "sentInOtherCampaign";
 }
 
 /** A definite failure that retryFailed would re-queue. */

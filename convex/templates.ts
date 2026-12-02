@@ -5,8 +5,8 @@ import type { Doc } from "./_generated/dataModel";
 import { requireAdmin, requireStaff } from "./lib/access";
 import { userError } from "./lib/errors";
 import { audit } from "./lib/store";
-import { adoptMetaBody } from "./lib/templateContent";
-import { buildCreatePayload, mapMetaTemplateStatus, validateTemplate } from "./lib/templates";
+import { adoptMetaBody, adoptMetaButtons, applyTemplateStatus } from "./lib/templateContent";
+import { buildCreatePayload, mapMetaTemplateStatus, parseQuickReplies, validateTemplate } from "./lib/templates";
 import { createOrEditTemplate, GraphError, listMetaTemplates } from "./whatsapp/graph";
 import { vMetaCategory, vTemplateButton, vTemplatePurpose } from "./schema";
 
@@ -22,13 +22,38 @@ export function categoryView(t: Pick<Doc<"templates">, "metaCategory" | "categor
   };
 }
 
+/**
+ * Admin acknowledges Meta's current content. When Meta's button labels changed, the admin must give the
+ * action for each label explicitly (texts = Meta's labels, same order); only then can the template be sent.
+ */
 export const acknowledgeContentChange = mutation({
-  args: { id: v.id("templates") },
-  handler: async (ctx, { id }) => {
+  args: { templateId: v.id("templates"), revision: v.number(), buttons: v.optional(v.array(vTemplateButton)) },
+  handler: async (ctx, { templateId, revision, buttons }) => {
     const me = await requireAdmin(ctx);
-    const t = await ctx.db.get(id);
+    const t = await ctx.db.get(templateId);
     if (!t) throw userError("القالب غير موجود");
-    await ctx.db.patch(id, { contentChangeAcknowledgedAt: Date.now() });
+    if ((t.contentRevision ?? 0) !== revision) throw userError("تغيّر القالب مرة أخرى؛ راجعه من جديد");
+    const pending = t.buttonsPending;
+    if (pending?.reason === "unreadable") throw userError("تعذّرت قراءة أزرار القالب من واتساب؛ اضغط «تحديث» أولاً");
+    const now = Date.now();
+    if (pending?.reason === "changed") {
+      const labels = pending.labels ?? [];
+      if (!buttons || buttons.length !== labels.length || buttons.some((b, i) => b.text.trim() !== labels[i])) {
+        throw userError("يجب تحديد إجراء لكل زر بنفس نصوص واتساب وترتيبها");
+      }
+      const actions = buttons.map((b) => b.action).filter((a) => a !== "none");
+      if (new Set(actions).size !== actions.length) throw userError("لا يتكرر زر التأكيد أو الاعتذار");
+      await ctx.db.patch(templateId, {
+        buttons: buttons.map((b, i) => ({ text: labels[i], action: b.action })),
+        buttonsPending: null,
+        contentRevision: revision + 1, // the confirmed mapping is new reviewed content
+        contentRevisionAt: now,
+        contentChangeAcknowledgedAt: now,
+        updatedAt: now,
+      });
+    } else {
+      await ctx.db.patch(templateId, { contentChangeAcknowledgedAt: now });
+    }
     await audit(ctx, me.email, "template.contentAck", t.title ?? t.name);
     return null;
   },
@@ -149,12 +174,9 @@ export const markSubmitted = internalMutation({
     if (!t) return;
     const now = Date.now();
     const status = mapMetaTemplateStatus(a.status, "PENDING");
+    await applyTemplateStatus(ctx, t, status, now, "submit", { metaStatusRaw: a.status, rejectedReason: undefined });
     await ctx.db.patch(a.id, {
-      statusEventAt: Date.now(),
       metaTemplateId: a.metaTemplateId,
-      status,
-      metaStatusRaw: a.status,
-      rejectedReason: undefined,
       submittedAt: now,
       lastSyncedAt: now,
       updatedAt: now,
@@ -209,6 +231,8 @@ export const applyMetaStatuses = internalMutation({
         rejectedReason: v.optional(v.string()),
         qualityScore: v.optional(v.string()),
         bodyText: v.optional(v.string()),
+        /** Ordered quick-reply labels; null = unreadable/unsupported; omitted = not provided. */
+        buttonLabels: v.optional(v.union(v.array(v.string()), v.null())),
       }),
     ),
     /** When the refresh STARTED its Graph request (our clock). Defaults to now (tests, old callers). */
@@ -226,20 +250,14 @@ export const applyMetaStatuses = internalMutation({
         items.find((i) => t.metaTemplateId && i.id === t.metaTemplateId) ??
         items.find((i) => i.name === t.name && i.language === t.language);
       if (!m) continue;
-      // Status ordering against webhooks: a refresh that started before the latest applied status
-      // observation (webhook provider time, or an earlier refresh) does not overwrite it.
-      const statusFresh = startedAt >= (t.statusEventAt ?? 0);
-      const status = statusFresh ? mapMetaTemplateStatus(m.status, t.status) : t.status;
-      const patch: Partial<Doc<"templates">> = statusFresh
-        ? {
-            status,
-            statusEventAt: startedAt,
-            metaStatusRaw: m.status,
-            metaTemplateId: t.metaTemplateId ?? m.id,
-            lastSyncedAt: now,
-            rejectedReason: status === "REJECTED" ? m.rejectedReason && m.rejectedReason !== "NONE" ? m.rejectedReason : t.rejectedReason : undefined,
-          }
-        : { metaTemplateId: t.metaTemplateId ?? m.id, lastSyncedAt: now };
+      // Status ordering against webhooks (older ignored; same second => more restrictive + re-fetch).
+      const mapped = mapMetaTemplateStatus(m.status, t.status);
+      const st = await applyTemplateStatus(ctx, t, mapped, startedAt, "refresh", {
+        metaStatusRaw: m.status,
+        rejectedReason: mapped === "REJECTED" ? (m.rejectedReason && m.rejectedReason !== "NONE" ? m.rejectedReason : t.rejectedReason) : undefined,
+      });
+      if (st.refetch) refetch = true;
+      const patch: Partial<Doc<"templates">> = { metaTemplateId: t.metaTemplateId ?? m.id, lastSyncedAt: now };
       if (m.qualityScore) patch.qualityScore = m.qualityScore;
       if ((m.category === "MARKETING" || m.category === "UTILITY") && m.category !== t.metaCategory) {
         patch.metaCategory = m.category;
@@ -255,6 +273,8 @@ export const applyMetaStatuses = internalMutation({
         if (m.bodyText) refetch = true;
       } else {
         await adoptMetaBody(ctx, fresh, m.bodyText, "refresh", startedAt);
+        // Buttons: Meta's ordered quick-reply labels must equal ours, else every send waits for the admin.
+        if (m.buttonLabels !== undefined) await adoptMetaButtons(ctx, (await ctx.db.get(t._id))!, m.buttonLabels, startedAt);
       }
       updated++;
     }
@@ -281,6 +301,7 @@ export const refreshFromMeta = internalAction({
         const body = ((r.components as { type?: string; text?: string }[] | undefined) ?? []).find((c) => String(c.type).toUpperCase() === "BODY");
         return body?.text ? String(body.text) : undefined;
       })(),
+      buttonLabels: parseQuickReplies(r.components),
     }));
     const updated: number = await ctx.runMutation(internal.templates.applyMetaStatuses, { items, startedAt });
     return { updated, atMeta: items.length };

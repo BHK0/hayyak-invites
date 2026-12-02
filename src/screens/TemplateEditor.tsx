@@ -11,12 +11,13 @@ import {
   IconButton,
   Panel,
   Segmented,
+  Sheet,
   Spinner,
   useAutoGrow,
 } from "../components/ui";
 import { useRun } from "../components/toast";
 import { ChatBackdrop, MessageText, NameChip, WaBubble } from "../components/WaBubble";
-import { NAME_TOKEN } from "../lib/format";
+import { cx, NAME_TOKEN } from "../lib/format";
 
 /**
  * In the editor the variable is written as a readable token instead of {{1}}: «اسم الضيف»
@@ -96,12 +97,39 @@ function Header({ title, onDelete }: { title: string; onDelete?: () => void }) {
 
 function StatusBlock({ t }: { t: Template }) {
   const { isAdmin } = useSession();
-  const { acknowledgeContentChange } = useBackend().useTemplateActions();
+  const { acknowledgeContentChange, refresh } = useBackend().useTemplateActions();
   const { act, busy } = useRun();
+  const [confirmButtons, setConfirmButtons] = useState(false);
+  const bp = t.buttonsPending;
   return (
     <div className="mb-4 space-y-2">
       <TemplateMeta t={t} />
-      {t.contentChangePending && (
+      {bp && (
+        <div role="alert" className="rounded-lg border border-no/30 bg-no-soft px-3 py-2.5 text-[14px] leading-6 text-no">
+          <p className="font-semibold">غيّرت واتساب أزرار هذا القالب، ولن يُرسل حتى تؤكد وظيفة كل زر.</p>
+          {bp.reason === "unreadable" ? (
+            <p className="mt-1 text-ink-2">
+              تعذّرت قراءة الأزرار الجديدة من واتساب. حدّث حالة القوالب أولًا، ثم أكّد وظيفة كل زر.
+            </p>
+          ) : (
+            <p className="mt-1 text-ink-2">الأزرار الآن: {(bp.labels ?? []).map((x) => `«${x}»`).join("، ")}.</p>
+          )}
+          {isAdmin &&
+            (bp.reason === "unreadable" ? (
+              <Button size="sm" variant="secondary" className="mt-2" busy={busy === "refresh"} onClick={() => act("refresh", refresh, "حُدّثت حالات القوالب")}>
+                تحديث الحالات
+              </Button>
+            ) : (
+              <Button size="sm" className="mt-2" onClick={() => setConfirmButtons(true)}>
+                تأكيد وظيفة الأزرار
+              </Button>
+            ))}
+        </div>
+      )}
+      {bp && bp.reason === "changed" && (
+        <ButtonsSheet t={t} open={confirmButtons} onClose={() => setConfirmButtons(false)} />
+      )}
+      {t.contentChangePending && !bp && (
         <div className="rounded-lg bg-info-soft px-3 py-2.5 text-[14px] leading-6 text-info">
           <p>اعتمدت واتساب نصًا يختلف قليلًا عمّا كُتب هنا، فصار نصها هو المعروض والمُرسل.</p>
           {isAdmin && (
@@ -110,7 +138,7 @@ function StatusBlock({ t }: { t: Template }) {
               variant="secondary"
               className="mt-2"
               busy={busy === "ack"}
-              onClick={() => act("ack", () => acknowledgeContentChange(t._id), "تم")}
+              onClick={() => act("ack", () => acknowledgeContentChange(t._id, t.contentRevision ?? 0), "تم")}
             >
               علمت بذلك
             </Button>
@@ -125,6 +153,78 @@ function StatusBlock({ t }: { t: Template }) {
       )}
       <CategoryChangeNote t={t} />
     </div>
+  );
+}
+
+/** Each new button label needs an explicit action; nothing is preselected and Save waits for all of them. */
+function ButtonsSheet({ t, open, onClose }: { t: Template; open: boolean; onClose: () => void }) {
+  const { acknowledgeContentChange } = useBackend().useTemplateActions();
+  const { run, busy } = useRun();
+  const labels = t.buttonsPending?.labels ?? [];
+  const [actions, setActions] = useState<Array<ButtonAction | null>>(() => labels.map(() => null));
+  const complete = actions.length === labels.length && actions.every((a) => a !== null);
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title="وظيفة كل زر"
+      footer={
+        <div className="flex gap-2">
+          <Button
+            className="flex-1"
+            disabled={!complete}
+            busy={busy === "buttons"}
+            onClick={() =>
+              run(
+                "buttons",
+                () =>
+                  acknowledgeContentChange(
+                    t._id,
+                    t.contentRevision ?? 0,
+                    labels.map((text, i) => ({ text, action: actions[i]! })),
+                  ),
+                "حُفظت وظائف الأزرار، ويمكن الإرسال بالقالب",
+              )
+                .then(onClose)
+                .catch(() => {})
+            }
+          >
+            حفظ
+          </Button>
+          <Button variant="secondary" onClick={onClose}>
+            إلغاء
+          </Button>
+        </div>
+      }
+    >
+      <p className="mb-4 text-[14px] leading-6 text-ink-2">
+        اختر ماذا يسجّل كل زر حين يضغطه الضيف. لا يُرسل القالب حتى تختار لكل زر.
+      </p>
+      <div className="space-y-4">
+        {labels.map((label, i) => (
+          <fieldset key={label} className="rounded-xl border border-line p-3">
+            <legend className="px-1 text-[15px] font-semibold">«{label}»</legend>
+            <div role="radiogroup" aria-label={`وظيفة الزر ${label}`} className="mt-1 grid grid-cols-3 gap-1.5">
+              {(["confirm", "decline", "none"] as const).map((a) => (
+                <button
+                  key={a}
+                  type="button"
+                  role="radio"
+                  aria-checked={actions[i] === a}
+                  onClick={() => setActions((xs) => xs.map((x, j) => (j === i ? a : x)))}
+                  className={cx(
+                    "min-h-11 rounded-lg border px-2 text-[14px]",
+                    actions[i] === a ? "border-pine bg-pine font-semibold text-white" : "border-line-strong bg-surface text-ink-2",
+                  )}
+                >
+                  {a === "confirm" ? "تأكيد الحضور" : a === "decline" ? "اعتذار" : "بدون"}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+        ))}
+      </div>
+    </Sheet>
   );
 }
 

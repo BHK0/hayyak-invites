@@ -117,7 +117,7 @@ export function GuestsScreen() {
             <ChevronDown className="size-4" aria-hidden />
           </button>
           {/* the fade on the far edge shows the row scrolls */}
-          <div className="-me-4 min-w-0 flex-1 overflow-x-auto pe-4 [mask-image:linear-gradient(to_right,transparent_0,black_40px)] [scrollbar-width:none] lg:me-0 lg:pe-0 lg:[mask-image:none]">
+          <div className="-me-4 min-w-0 flex-1 overflow-x-auto pe-4 [mask-image:linear-gradient(to_right,rgba(0,0,0,0.3)_0,black_88px)] [scrollbar-width:none] lg:me-0 lg:pe-0 lg:[mask-image:none]">
             <div className="flex w-max gap-2 pb-1 lg:w-auto lg:flex-wrap">
               <Chip active={!category} onClick={() => setCategory(undefined)} count={counts?.total}>
                 كل الفئات

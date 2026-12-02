@@ -352,10 +352,18 @@ function buildCampaigns(guests: Guest[]): { campaigns: Campaign[]; recipients: R
         testMode: false,
         pausedReason: "أوقفه المنظّم",
         // one failed recipient already has a WhatsApp id, so only the others can be retried
-        retryableFailed: Math.max(0, rec1.filter((r) => r.status === "failed").length - 1),
+        // 3 failed: 1 can be retried, 1 already went out in another campaign, 1 is waiting in another campaign
+        retryableFailed: Math.max(0, rec1.filter((r) => r.status === "failed").length - 2),
         failedClosedNoResend: 0,
         failedDuplicateBlocked: 1,
-        notRetryable: { closedNoResend: 0, sentInOtherCampaign: 1, mayHaveArrived: 0, guestChanged: 0, deliveryFailedAfterAccept: 0 },
+        notRetryable: {
+          closedNoResend: 0,
+          sentInOtherCampaign: 1,
+          pendingInOtherCampaign: 1,
+          mayHaveArrived: 0,
+          guestChanged: 0,
+          deliveryFailedAfterAccept: 0,
+        },
       },
       {
         _id: "k2",
@@ -385,6 +393,16 @@ function buildCampaigns(guests: Guest[]): { campaigns: Campaign[]; recipients: R
         testMode: true,
         pausedReason: "تغيّر نص القالب أو حالته بعد المراجعة؛ راجع القالب ثم اقبل التغيير أو أنشئ إرسالًا جديدًا",
         templateChangePending: true,
+        pendingTemplate: {
+          revision: 3,
+          approvalRevision: 2,
+          contentHash: "mock-h3",
+          status: "APPROVED",
+          bodyText:
+            "السلام عليكم {{1}}،\n\nيسعدنا دعوتكم لحضور حفل تكريم والدنا بمناسبة تقاعده، مساء الجمعة 18 ديسمبر 2026 بعد صلاة المغرب، في قاعة الفرح.\n\nحضوركم يسعدنا ويشرّفنا.",
+          buttons: [],
+          cause: ["content"],
+        },
       },
     ],
     recipients: { k1: rec1, k2: rec2, k3: rec3 },
@@ -540,6 +558,13 @@ export function buildFixtures() {
     g.assigneeName = a.name;
   });
   templates[0].contentChangePending = true;
+  // WhatsApp changed this template's quick-reply buttons: it cannot be sent until an admin confirms each one
+  templates[1].contentRevision = 4;
+  templates[1].buttons = [
+    { text: "سأحضر", action: "none" },
+    { text: "أعتذر", action: "none" },
+  ];
+  templates[1].buttonsPending = { labels: ["سأحضر", "أعتذر"], reason: "changed" };
   templates[0].contentChangedAt = MOCK_NOW - 3 * H;
   return { guests, templates, conversations, messages, campaigns, recipients, settings, allowed, audit, sheet, accountEvents, events, assignees };
 }

@@ -29,7 +29,7 @@ import { conversationInScope, grantForEmail } from "../lib/access";
 import { assigneeForEmail } from "../lib/assignees";
 import { errorArabic } from "../lib/metaErrors";
 import { classifySendResponse } from "../lib/sendOutcome";
-import { TEMPLATE_CHANGED_REASON, templateStillReviewed } from "../lib/templateContent";
+import { TEMPLATE_CHANGED_REASON, TEMPLATE_UNCONFIRMED, templateStillReviewed } from "../lib/templateContent";
 import { vRsvp } from "../schema";
 
 const GRAPH = "https://graph.facebook.com/v25.0";
@@ -240,6 +240,8 @@ export const prepare = internalMutation({
         buttons = templateDoc.buttons.length ? templateDoc.buttons.map((b) => b.text) : undefined;
         if (templateDoc.status !== "APPROVED") {
           problem = { code: "template_not_approved", message: "القالب غير معتمد من واتساب بعد", status: "failed" };
+        } else if (templateDoc.buttonsPending) {
+          problem = { code: "template_unconfirmed", message: TEMPLATE_UNCONFIRMED, status: "blocked" };
         }
       }
     }
@@ -397,6 +399,7 @@ export const beginDispatch = internalMutation({
     if (msg.kind === "template" && (!tpl || tpl.status !== "APPROVED")) {
       return await refuse("template_not_approved", "القالب غير معتمد من واتساب الآن", "blocked");
     }
+    if (msg.kind === "template" && tpl?.buttonsPending) return await refuse("template_unconfirmed", TEMPLATE_UNCONFIRMED, "blocked");
     if (msg.templateId && tpl && !msg.isTest && !(campaign?.testMode ?? false) && !msg.duplicateConfirmed) {
       const el = await sendEligibility(ctx, {
         phone: msg.phone,

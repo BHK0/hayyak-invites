@@ -179,34 +179,42 @@ export function AppShell() {
  * No tab bar (there is nowhere else to go): a slim header with whose guests these are, and sign-out.
  * Without a linked owner the account sees nothing, and says so.
  */
+/** The slim header of a "محادثات فقط" account: name, whose guests, sign out. */
+export function InboxOnlyHeader({ className }: { className?: string }) {
+  const { email, assignee } = useSession();
+  const { signOut } = useBackend().useAuthActions();
+  return (
+    <header className={cx("border-b border-line bg-surface", className)}>
+      <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-2.5 lg:px-8">
+        <Wordmark className="text-[30px]" />
+        <div className="min-w-0 flex-1 border-s border-line ps-3">
+          <p className="text-[13px] leading-5 text-muted">محادثات فقط</p>
+          <p className="truncate text-[15px] leading-5 font-semibold text-ink">{assignee ? `ضيوف ${assignee.name}` : "لم يُربط بمسؤول"}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void signOut()}
+          title={email}
+          className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[14px] text-ink-2 hover:bg-sunk"
+        >
+          <LogOut className="size-[18px]" aria-hidden />
+          خروج
+        </button>
+      </div>
+    </header>
+  );
+}
+
 export function InboxShell() {
   const backend = useBackend();
-  const { email, assignee } = useSession();
-  const { signOut } = backend.useAuthActions();
+  const { assignee } = useSession();
   const filters = backend.useInboxFilters();
   const loc = useLocation();
   const inChat = /^\/inbox\/[^/]+/.test(loc.pathname);
   return (
     <div className="flex h-dvh flex-col">
       <TestModeStrip on={!!filters?.testMode} settling={filters?.testModeSettling ?? 0} />
-      <header className={cx("border-b border-line bg-surface", inChat && "hidden lg:block")}>
-        <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-2.5 lg:px-8">
-          <Wordmark className="text-[30px]" />
-          <div className="min-w-0 flex-1 border-s border-line ps-3">
-            <p className="text-[13px] leading-5 text-muted">محادثات فقط</p>
-            <p className="truncate text-[15px] leading-5 font-semibold text-ink">{assignee ? `ضيوف ${assignee.name}` : "لم يُربط بمسؤول"}</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => void signOut()}
-            title={email}
-            className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[14px] text-ink-2 hover:bg-sunk"
-          >
-            <LogOut className="size-[18px]" aria-hidden />
-            خروج
-          </button>
-        </div>
-      </header>
+      <InboxOnlyHeader className={cx(inChat && "hidden lg:block")} />
       <main className="mx-auto min-h-0 w-full max-w-6xl flex-1 lg:px-8 lg:py-6">
         <ErrorBoundary resetKey={loc.pathname}>
           {assignee ? (

@@ -155,4 +155,25 @@ export function mapMetaTemplateStatus(raw: string, current: TemplateStatus): Tem
   }
 }
 
+/**
+ * Ordered quick-reply labels from Meta's `components`. [] = no buttons. null = could not be read, or
+ * Meta has buttons we do not support (URL, phone...): callers treat null as a difference. Pure.
+ */
+export function parseQuickReplies(components: unknown): string[] | null {
+  if (!Array.isArray(components)) return null;
+  const blocks = components.filter((c) => String((c as { type?: unknown })?.type ?? "").toUpperCase() === "BUTTONS");
+  const labels: string[] = [];
+  for (const b of blocks) {
+    const buttons = (b as { buttons?: unknown }).buttons;
+    if (!Array.isArray(buttons)) return null;
+    for (const x of buttons) {
+      const type = String((x as { type?: unknown })?.type ?? "").toUpperCase();
+      const text = (x as { text?: unknown })?.text;
+      if (type !== "QUICK_REPLY" || typeof text !== "string" || !text.trim()) return null;
+      labels.push(text.trim());
+    }
+  }
+  return labels;
+}
+
 export const RATE_LIMIT_CODES = new Set(["130429", "131056"]);

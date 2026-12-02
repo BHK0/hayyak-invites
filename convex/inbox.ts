@@ -20,6 +20,7 @@ import type { SendResult } from "./whatsapp/send";
 import { ConvexError } from "convex/values";
 import { isTestModeOn } from "./lib/sendGuard";
 import { inFlightLive } from "./settings";
+import { TEMPLATE_UNCONFIRMED } from "./lib/templateContent";
 
 const vScope = v.union(v.literal("all"), v.literal("none"), v.object({ assigneeId: v.id("assignees") }));
 const vFilter = v.union(
@@ -314,6 +315,7 @@ export const sendTemplate = action({
     const t = await ctx.runQuery(internal.templates.getInternal, { id: templateId });
     if (!t) throw userError("القالب غير موجود");
     if (t.status !== "APPROVED") throw userError("لا يمكن الإرسال إلا بقالب معتمد من واتساب");
+    if (t.buttonsPending) throw userError(TEMPLATE_UNCONFIRMED);
     const check = await ctx.runQuery(internal.inbox.templateSendCheck, { phone: c.phone, templateId });
     if (!check.ok && !confirmDuplicate) {
       throw new ConvexError({ message: DUPLICATE_TEMPLATE, code: "duplicate", reason: "reason" in check ? (check.reason ?? "sent") : "sent" });

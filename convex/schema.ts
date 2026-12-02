@@ -212,6 +212,17 @@ export default defineSchema({
     contentRevisionAt: v.optional(v.number()), // our clock when the revision last moved
     contentObservedAt: v.optional(v.number()), // latest observation applied (webhook provider time or refresh start)
     refetchScheduledAt: v.optional(v.number()),
+    /** +1 on every effective approval-status change (APPROVED -> PAUSED -> APPROVED counts twice). */
+    approvalRevision: v.optional(v.number()),
+    /** Where the latest applied status observation came from (same-second tie handling). */
+    statusEventSource: v.optional(v.union(v.literal("webhook"), v.literal("refresh"), v.literal("submit"))),
+    /** Meta's quick-reply labels differ from ours (or could not be read): every send waits for an admin. */
+    buttonsPending: v.optional(
+      v.union(
+        v.null(),
+        v.object({ labels: v.union(v.array(v.string()), v.null()), reason: v.union(v.literal("changed"), v.literal("unreadable")) }),
+      ),
+    ),
     /** Earlier bodies replaced by Meta's approved text. */
     bodyHistory: v.optional(v.array(v.object({ bodyText: v.string(), replacedAt: v.number(), source: v.string() }))),
     contentChangedAt: v.optional(v.number()),
@@ -239,6 +250,9 @@ export default defineSchema({
     /** The template content the preview covered (revision + hash). A change pauses the campaign. */
     templateRevision: v.optional(v.number()),
     templateContentHash: v.optional(v.string()),
+    templateApprovalRevision: v.optional(v.number()),
+    templateBodyHash: v.optional(v.string()),
+    templateButtonsHash: v.optional(v.string()),
     templateChangePending: v.optional(v.boolean()),
   }).index("by_createdAt", ["createdAt"]),
 
