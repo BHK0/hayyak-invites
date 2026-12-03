@@ -40,7 +40,6 @@ export function SettingsScreen() {
       <PageHeader title="الإعدادات" />
       <div className="space-y-8">
         <TestModeSection />
-        {isAdmin && <StartFreshSection />}
         {isAdmin && <AccountEventsSection />}
         <EmailsSection />
         {isAdmin && <AssigneesSection />}
@@ -344,83 +343,6 @@ function TestNumbers({ s, lastDigits }: { s: Settings; lastDigits?: string }) {
         }}
       />
     </div>
-  );
-}
-
-/* ---------- Start fresh ---------- */
-
-const DELETE_ALL_PHRASE = "حذف كل الرسائل";
-
-function StartFreshSection() {
-  const b = useBackend();
-  const preview = b.useDeleteAllPreview(true);
-  const { deleteAll } = b.useInboxActions();
-  const { run } = useRun();
-  const toast = useToast();
-  const [ask, setAsk] = useState(false);
-  const nothing = !!preview && preview.conversations === 0 && preview.testCampaigns === 0;
-
-  return (
-    <Section title="بداية جديدة" sub="احذف رسائل التجربة قبل الإرسال الحقيقي. قائمة الضيوف وردودهم الحقيقية لا تتغير.">
-      <Panel className="p-4">
-        {preview === undefined ? (
-          <Spinner />
-        ) : (
-          <>
-            <p className="text-[15px] leading-7 text-ink-2">
-              {nothing ? (
-                "لا شيء للحذف."
-              ) : (
-                <>
-                  سيُحذف: <span className="font-semibold text-ink tabular-nums">{preview.conversations}</span> محادثة (
-                  <span className="tabular-nums">{preview.messages}</span> رسالة) و
-                  <span className="font-semibold text-ink tabular-nums">{preview.testCampaigns}</span> حملة تجربة.
-                </>
-              )}
-            </p>
-            {preview.kept > 0 && (
-              <p className="mt-2 flex items-start gap-2 rounded-lg bg-info-soft px-3 py-2 text-[13px] leading-5 text-info">
-                <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
-                <span>
-                  تبقى <span className="tabular-nums">{preview.kept}</span> محادثة: فيها قالب أُرسل لضيف حقيقي أو رسالة قيد الإرسال، وحفظها يمنع
-                  الإرسال له مرتين.
-                </span>
-              </p>
-            )}
-            <Button
-              variant="danger"
-              className="mt-3 w-full sm:w-auto"
-              disabled={nothing}
-              icon={<Trash2 className="size-[18px]" />}
-              onClick={() => setAsk(true)}
-            >
-              حذف كل الرسائل
-            </Button>
-          </>
-        )}
-      </Panel>
-      <ConfirmSheet
-        open={ask}
-        onClose={() => setAsk(false)}
-        title="حذف كل الرسائل؟"
-        danger
-        phrase={DELETE_ALL_PHRASE}
-        confirmLabel="حذف"
-        text={
-          <div className="space-y-2">
-            <p className="flex items-start gap-2 rounded-xl bg-no-soft px-3 py-2.5 font-medium text-no">
-              <OctagonAlert className="mt-1 size-5 shrink-0" aria-hidden />
-              تُحذف المحادثات ورسائلها وحملات التجربة نهائيًا، ولا يمكن استرجاعها.
-            </p>
-            <p>لا يُحذف شيء من واتساب نفسه: الرسائل تبقى في جوالات من استلمها.</p>
-          </div>
-        }
-        onConfirm={async (typed) => {
-          const r = await run("fresh", () => deleteAll(typed));
-          toast.ok(`حُذفت ${r.conversations} محادثة و${r.campaigns} حملة تجربة${r.kept ? `، وبقيت ${r.kept}` : ""}`);
-        }}
-      />
-    </Section>
   );
 }
 
