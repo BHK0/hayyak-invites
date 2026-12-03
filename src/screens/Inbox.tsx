@@ -30,7 +30,7 @@ import {
 } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import { Button, ConfirmSheet, EmptyState, ErrorNote, FadeRow, Sheet, Spinner } from "../components/ui";
-import { useRun, useToast } from "../components/toast";
+import { sendProblem, useRun, useToast } from "../components/toast";
 import { BodyWithName, BubbleButtons, BubbleTail, ChatBackdrop, MessageText, WaBubble } from "../components/WaBubble";
 import { MessageTimeline } from "../components/MessageTimeline";
 import { isVisual, MessageMedia, sizeText, WaAvatar } from "../components/MessageMedia";
@@ -461,7 +461,8 @@ function Bubble({
   first: boolean;
   /** the message a pressed button answers, shown as WhatsApp shows a reply */
   quoted?: Message;
-  onInspect: () => void;
+  /** absent while the message is still leaving this screen: there is no history to show yet */
+  onInspect?: () => void;
   onRetryMedia?: () => void;
 }) {
   const out = m.direction === "out";
@@ -473,7 +474,7 @@ function Bubble({
   const blocked = m.status === "blocked";
   const bad = out && (m.status === "failed" || blocked || m.status === "uncertain");
   const name = out && first ? senderName(m) : undefined;
-  const inspect = out
+  const inspect = out && onInspect
     ? {
         role: "button" as const,
         tabIndex: 0,
@@ -486,6 +487,7 @@ function Bubble({
         },
       }
     : {};
+  const canInspect = out && !!onInspect;
 
   const meta = (where: "float" | "row" | "overlay") => (
     <span
@@ -494,9 +496,9 @@ function Bubble({
         "inline-flex h-[15px] items-center gap-[3px] text-[11px] leading-[15px] font-normal whitespace-nowrap select-none",
         where === "float" && "float-left mt-[7px] mr-3 -mb-[3px]",
         where === "overlay" ? "absolute bottom-1 left-1.5 text-white" : "text-wa-2",
-        out && rich && "cursor-pointer",
+        canInspect && rich && "cursor-pointer",
       )}
-      {...(out && rich ? inspect : {})}
+      {...(rich ? inspect : {})}
     >
       <span>{formatTime(m.createdAt)}</span>
       {out && isOutState(m.status) && (
@@ -541,9 +543,9 @@ function Bubble({
           visual ? "w-[330px] p-[3px]" : rich ? "p-1.5" : "px-[9px] pt-1.5 pb-2",
           m.status === "failed" && "ring-1 ring-[#ea0038]/45",
           m.status === "uncertain" && "ring-1 ring-st-uncertain/70",
-          out && !rich && "cursor-pointer",
+          canInspect && !rich && "cursor-pointer",
         )}
-        {...(out && !rich ? inspect : {})}
+        {...(!rich ? inspect : {})}
       >
         {first && !blocked && <BubbleTail side={out ? "out" : "in"} />}
         {name && (
@@ -595,15 +597,36 @@ function Bubble({
   );
 }
 
-type Row = { kind: "unread"; key: string; count: number } | { kind: "msg"; key: string; m: Message; first: boolean; quoted?: Message };
+type Row = { kind: "unread"; key: string; count: number } | { kind: "msg"; key: string; m: Message; first: boolean; quoted?: Message; leaving?: boolean };
+
+/** A message the user has just sent, shown at once (with a clock) while it travels to the server. */
+type Outgoing = {
+  key: string;
+  body: string;
+  file?: { name: string; size: number; type: "image" | "video" | "audio" | "document"; url: string };
+  at: number;
+  /** the server's messages that were already there, so its copy of this one can be told apart */
+  known: Set<string>;
+};
+const sameOutgoing = (m: Message, o: Outgoing) =>
+  m.direction === "out" && !o.known.has(m._id) && (o.file ? !!m.media : m.kind === "text" && m.body === o.body);
+/** Which outgoing messages the server has not shown yet; each server message answers for one of them at most. */
+function stillLeaving(list: Message[], outgoing: Outgoing[]): Outgoing[] {
+  const taken = new Set<string>();
+  return outgoing.filter((o) => {
+    const hit = list.find((m) => !taken.has(m._id) && sameOutgoing(m, o));
+    if (hit) taken.add(hit._id);
+    return !hit;
+  });
+}
 type Day = { key: string; label: string; rows: Row[] };
 
 function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
   const b = useBackend();
-  const { isInbox } = useSession();
+  const { isInbox, email } = useSession();
   const messages = b.useMessages(c._id);
   const { markRead, sendText, sendMedia, retryMedia } = b.useInboxActions();
-  const { run, busy, report } = useRun();
+  const { run } = useRun();
   const toast = useToast();
   const nav = useNavigate();
   const [text, setText] = useState("");
@@ -654,10 +677,47 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
     if (c.unreadCount > 0) markRead(c._id).catch(() => {});
   }, [c._id, c.unreadCount, markRead]);
 
+  /*
+   * Sending, the WhatsApp way: the box clears and the bubble is there at once with a clock; the ticks
+   * follow as the server reports them. Sends go out one after the other, in the order they were typed.
+   */
+  const [outgoing, setOutgoing] = useState<Outgoing[]>([]);
+  const latest = useRef<Message[]>([]);
+  latest.current = messages ?? [];
+  const line = useRef<Promise<void>>(Promise.resolve());
+  const seq = useRef(0);
+  const urls = useRef(new Set<string>());
+  useEffect(() => {
+    const all = urls.current;
+    return () => all.forEach((u) => URL.revokeObjectURL(u));
+  }, []);
+  const leaving = useMemo(() => stillLeaving(messages ?? [], outgoing), [messages, outgoing]);
+  // the name the server shows over this account's messages, so the bubble does not change when its copy arrives
+  const myName = useMemo(() => [...(messages ?? [])].reverse().find((m) => m.direction === "out" && m.sentByEmail === email)?.sentByName, [messages, email]);
+  const shown = useMemo<Message[]>(
+    () => [
+      ...(messages ?? []),
+      ...leaving.map(
+        (o): Message => ({
+          _id: o.key,
+          direction: "out",
+          kind: o.file ? "media" : "text",
+          body: o.body,
+          media: o.file ? { type: o.file.type, state: "done", url: o.file.url, filename: o.file.name, size: o.file.size, caption: o.body || undefined } : undefined,
+          status: "queued",
+          sentByName: myName,
+          createdAt: o.at,
+        }),
+      ),
+    ],
+    [messages, leaving, myName],
+  );
+  const leavingKeys = useMemo(() => new Set(leaving.map((o) => o.key)), [leaving]);
+
   const today = startOfDay(now);
   const days = useMemo(() => {
     const out: Day[] = [];
-    const list = messages ?? [];
+    const list = shown;
     let prev: Message | undefined;
     list.forEach((m, i) => {
       const day = startOfDay(m.createdAt);
@@ -671,11 +731,11 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
       if (m.direction === "in" && m.kind === "button") {
         for (let j = i - 1; j >= 0 && !quoted; j--) if (list[j].direction === "out" && list[j].buttons?.includes(m.body)) quoted = list[j];
       }
-      rows.push({ kind: "msg", key: m._id, m, first, quoted });
+      rows.push({ kind: "msg", key: m._id, m, first, quoted, leaving: leavingKeys.has(m._id) });
       prev = m;
     });
     return out;
-  }, [messages, unreadShown, today]);
+  }, [shown, leavingKeys, unreadShown, today]);
 
   /* Scrolling: open at the unread mark (or the end), then stay at the end while new content arrives unless the reader has scrolled up. */
   const scroller = useRef<HTMLDivElement>(null);
@@ -689,8 +749,8 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
   };
   const loaded = messages !== undefined;
-  const lastId = messages?.[messages.length - 1]?._id;
-  const lastOut = messages?.[messages.length - 1]?.direction === "out";
+  const lastId = shown[shown.length - 1]?._id;
+  const lastOut = shown[shown.length - 1]?.direction === "out";
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || !loaded) return;
@@ -726,31 +786,46 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
     el.style.overflowY = el.scrollHeight > 132 ? "auto" : "hidden";
   }, [text, open]);
 
-  const send = async () => {
+  const send = () => {
     const t = text.trim();
-    if (file) {
+    const f = file;
+    const kind = f ? classifyUpload(f.type, f.size) : null;
+    if (f ? !kind?.ok : !t) return;
+    const o: Outgoing = { key: `leaving-${++seq.current}`, body: t, at: Date.now(), known: new Set(latest.current.map((m) => m._id)) };
+    if (f && kind?.ok) {
+      const url = URL.createObjectURL(f);
+      urls.current.add(url);
+      o.file = { name: f.name, size: f.size, type: kind.type, url };
+    }
+    const drop = () => setOutgoing((xs) => xs.filter((x) => x.key !== o.key));
+    setOutgoing((xs) => [...xs, o]);
+    setText("");
+    setFile(null);
+    setUnreadShown(false);
+    stick.current = true;
+    line.current = line.current.then(async () => {
       try {
-        const r = await run("send", () => sendMedia(c._id, file, t || undefined));
-        setFile(null);
-        setText("");
-        setUnreadShown(false);
-        report(r, "أُرسل الملف");
-      } catch {
-        /* toast shown */
+        const r = await (f ? sendMedia(c._id, f, t || undefined) : sendText(c._id, t));
+        // the message is stored either way: a failed or blocked one says so on its own bubble, and here
+        const problem = sendProblem(r);
+        if (problem) toast.error(new ConvexError(problem));
+        // the server's copy normally arrives first and replaces this one; if it is slow, do not wait for ever
+        if (latest.current.some((m) => m.direction === "out" && !o.known.has(m._id))) drop();
+        else window.setTimeout(drop, 4000);
+      } catch (e) {
+        // refused before anything was stored: nothing was sent, so hand the words back to be sent again
+        const stored = latest.current.some((m) => sameOutgoing(m, o));
+        drop();
+        toast.error(e);
+        if (!stored) {
+          setText((cur) => cur || t);
+          if (f) setFile((cur) => cur ?? f);
+        }
       }
-      return;
-    }
-    if (!t) return;
-    try {
-      const r = await run("send", () => sendText(c._id, t));
-      // the message is stored either way (blocked/failed show in the chat), so never resend by accident
-      setText("");
-      setUnreadShown(false);
-      report(r, "أُرسل الرد");
-    } catch {
-      /* toast shown */
-    }
+    });
   };
+  // tapping send must not close the phone keyboard: the reply box keeps the focus it had
+  const typing = useRef(false);
 
   // under the name, where WhatsApp says "online" or "last seen": whether a free reply is possible now
   const windowText = testBlocked
@@ -879,7 +954,7 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
                           m={it.m}
                           first={it.first}
                           quoted={it.quoted}
-                          onInspect={() => setInspect(it.m)}
+                          onInspect={it.leaving ? undefined : () => setInspect(it.m)}
                           onRetryMedia={() => void run("retryMedia", () => retryMedia(it.m._id)).catch(() => {})}
                         />
                       </div>
@@ -959,7 +1034,7 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && window.matchMedia("(min-width: 1024px)").matches) {
                     e.preventDefault();
-                    void send();
+                    send();
                   }
                 }}
                 placeholder={
@@ -979,7 +1054,7 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
               />
               <button
                 type="button"
-                disabled={testBlocked || busy === "send"}
+                disabled={testBlocked}
                 onClick={() => picker.current?.click()}
                 className={iconButton}
                 aria-label="إرفاق ملف"
@@ -990,8 +1065,15 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
             </div>
             <button
               type="button"
-              onClick={send}
-              disabled={testBlocked || (!text.trim() && !file) || busy === "send"}
+              onPointerDown={() => {
+                typing.current = document.activeElement === input.current;
+              }}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                send();
+                if (typing.current) input.current?.focus();
+              }}
+              disabled={testBlocked || (!text.trim() && !file)}
               className={cx(
                 "inline-flex size-[46px] shrink-0 items-center justify-center rounded-full text-white",
                 shadow,
@@ -999,7 +1081,7 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
               )}
               aria-label="إرسال"
             >
-              {busy === "send" ? <Spinner className="size-5 text-white" /> : <SendHorizontal className="size-[22px] -scale-x-100 fill-current" strokeWidth={1.2} />}
+              <SendHorizontal className="size-[22px] -scale-x-100 fill-current" strokeWidth={1.2} />
             </button>
           </div>
         ) : testBlocked ? (
@@ -1167,7 +1249,7 @@ function SendTemplateSheet({ open, onClose, c }: { open: boolean; onClose: () =>
   const b = useBackend();
   const templates = b.useTemplates();
   const { sendTemplate } = b.useInboxActions();
-  const { busy, report } = useRun();
+  const { busy } = useRun();
   const { isAdmin } = useSession();
   const toast = useToast();
   const [sending, setSending] = useState(false);
@@ -1182,7 +1264,9 @@ function SendTemplateSheet({ open, onClose, c }: { open: boolean; onClose: () =>
     setSending(true);
     try {
       const r = await sendTemplate(c._id, tpl._id, confirmDuplicate);
-      report(r, "أُرسل القالب");
+      // the new bubble in the chat is the confirmation; only a problem needs words
+      const problem = sendProblem(r);
+      if (problem) toast.error(new ConvexError(problem));
       setDuplicate(null);
       onClose();
     } catch (e) {

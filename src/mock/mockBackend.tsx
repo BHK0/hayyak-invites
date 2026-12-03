@@ -593,16 +593,23 @@ export function createMockBackend(params: URLSearchParams): Backend {
         await wait();
       },
       sendText: async (id, text) => {
-        await wait(300);
+        await wait(Number(params.get("slow") ?? 0) * 1000 + 250);
+        if (text.includes("ارفض")) fail("تعذّر الإرسال؛ حاول مرة أخرى");
         const c = db.conversations.find((x) => x._id === id)!;
         if (!windowOpen(c.lastInboundAt, Date.now())) fail("انتهت نافذة الـ 24 ساعة. أرسل قالبًا معتمدًا بدلًا من ذلك.");
         const blocked = db.settings.testMode && c.phone !== db.guests[0].phone;
+        const mid = `m${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const move = (status: "sent" | "delivered" | "read") => {
+          const m = db.messages[id].find((x) => x._id === mid);
+          if (m) m.status = status;
+          bump();
+        };
         db.messages[id].push({
-          _id: `m${Date.now()}`,
+          _id: mid,
           direction: "out",
           kind: "text",
           body: text,
-          status: blocked ? "blocked" : "sent",
+          status: blocked ? "blocked" : "queued",
           errorArabic: blocked ? "محجوبة: وضع التجربة مفعّل، والرسائل لا تُرسل إلا إلى رقم التجربة." : undefined,
           sentByName: "عبدالرحمن",
           createdAt: Date.now(),
@@ -611,9 +618,12 @@ export function createMockBackend(params: URLSearchParams): Backend {
         c.lastMessageAt = Date.now();
         c.lastPreview = text;
         bump();
-        return blocked
-          ? { status: "blocked" as const, errorArabic: "وضع التجربة مفعّل والرقم ليس رقم التجربة" }
-          : { status: "sent" as const };
+        if (blocked) return { status: "blocked" as const, errorArabic: "وضع التجربة مفعّل والرقم ليس رقم التجربة" };
+        await wait(600);
+        move("sent");
+        setTimeout(() => move("delivered"), 900);
+        setTimeout(() => move("read"), 2200);
+        return { status: "sent" as const };
       },
       sendTemplate: async (id, templateId, confirmDuplicate) => {
         await wait(400);
