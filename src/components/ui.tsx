@@ -374,11 +374,17 @@ export function Sheet({
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
+  // The latest onClose without making it a dependency: callers pass a new function on every render,
+  // and re-running this effect would move focus to the panel and close the phone keyboard mid-typing.
+  const closeRef = useRef(onClose);
+  useEffect(() => {
+    closeRef.current = onClose;
+  });
   useEffect(() => {
     if (!open) return;
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && closeRef.current();
     window.addEventListener("keydown", onKey);
     // always open at the top
     panel.current?.focus({ preventScroll: true });
@@ -387,7 +393,7 @@ export function Sheet({
       document.body.style.overflow = prev;
       window.removeEventListener("keydown", onKey);
     };
-  }, [open, onClose]);
+  }, [open]);
   useEffect(() => {
     if (body.current) body.current.scrollTo({ top: 0, behavior: "smooth" });
   }, [scrollKey]);

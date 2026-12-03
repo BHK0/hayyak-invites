@@ -453,6 +453,7 @@ const backend: Backend = {
     const setRole = useMutation(api.settings.setRole);
     const updateAssignee = useMutation(api.settings.updateAssignee);
     const addTestRecipient = useMutation(api.settings.addTestRecipient);
+    const updateTestRecipient = useMutation(api.settings.updateTestRecipient);
     const removeTestRecipient = useMutation(api.settings.removeTestRecipient);
     return useMemo(
       () => ({
@@ -463,10 +464,11 @@ const backend: Backend = {
         removeEmail: (email) => removeEmail({ email }),
         setRole: (email, role) => setRole({ email, role }),
         addTestRecipient: (phone, name) => addTestRecipient({ phone, name }),
+        updateTestRecipient: (phone, change) => updateTestRecipient({ phone, ...change }),
         removeTestRecipient: (phone) => removeTestRecipient({ phone }),
         updateAssignee: (assigneeId, change) => updateAssignee({ assigneeId: assigneeId as Id<"assignees">, ...change }),
       }),
-      [setTestMode, setAutoReply, addEmail, removeEmail, setRole, updateAssignee, addTestRecipient, removeTestRecipient],
+      [setTestMode, setAutoReply, addEmail, removeEmail, setRole, updateAssignee, addTestRecipient, updateTestRecipient, removeTestRecipient],
     );
   },
 

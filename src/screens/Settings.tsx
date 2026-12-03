@@ -181,6 +181,7 @@ function TestNumbers({ s, lastDigits }: { s: Settings; lastDigits?: string }) {
   const { run, busy } = useRun();
   const toast = useToast();
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<TestRecipient | null>(null);
   const [phone, setPhone] = useState("");
   const [name, setName] = useState("");
   const [touched, setTouched] = useState(false);
@@ -191,8 +192,15 @@ function TestNumbers({ s, lastDigits }: { s: Settings; lastDigits?: string }) {
   const digits = phone.replace(/[^0-9٠-٩]/g, "");
   const phoneOk = digits.length >= 9 && digits.length <= 14;
 
+  const startEdit = (r: TestRecipient) => {
+    setPhone(r.local);
+    setName(r.realGuest ? "" : (r.guestName ?? ""));
+    setTouched(false);
+    setEditing(r);
+  };
   const close = () => {
     setAdding(false);
+    setEditing(null);
     setPhone("");
     setName("");
     setTouched(false);
@@ -201,6 +209,19 @@ function TestNumbers({ s, lastDigits }: { s: Settings; lastDigits?: string }) {
     setTouched(true);
     if (!phoneOk) return;
     try {
+      if (editing) {
+        const samePhone = phone.trim() === editing.local;
+        const typedName = name.trim();
+        const sameName = editing.realGuest || !typedName || typedName === (editing.guestName ?? "");
+        if (!samePhone || !sameName) {
+          const r = await run("addTest", () =>
+            a.updateTestRecipient(editing.phone, { newPhone: samePhone ? undefined : phone.trim(), name: typedName || undefined }),
+          );
+          toast.ok(r.realGuest && !samePhone ? "حُفظ التعديل. هذا الرقم لضيف في القائمة، وردوده في التجربة لا تُحسب." : "حُفظ التعديل");
+        }
+        close();
+        return;
+      }
       const r = await run("addTest", () => a.addTestRecipient(phone.trim(), name.trim() || undefined));
       toast.ok(r.realGuest ? "أُضيف رقم التجربة. هذا الرقم لضيف في القائمة، وردوده في التجربة لا تُحسب." : "أُضيف رقم التجربة");
       close();
@@ -239,9 +260,14 @@ function TestNumbers({ s, lastDigits }: { s: Settings; lastDigits?: string }) {
               )}
             </span>
             {isAdmin && (
-              <IconButton label={`إزالة ${r.local}`} tone="danger" onClick={() => setRemove(r)}>
-                <Trash2 className="size-5" />
-              </IconButton>
+              <>
+                <IconButton label={`تعديل ${r.local}`} onClick={() => startEdit(r)}>
+                  <Pencil className="size-5" />
+                </IconButton>
+                <IconButton label={`إزالة ${r.local}`} tone="danger" onClick={() => setRemove(r)}>
+                  <Trash2 className="size-5" />
+                </IconButton>
+              </>
             )}
           </li>
         ))}
@@ -261,13 +287,13 @@ function TestNumbers({ s, lastDigits }: { s: Settings; lastDigits?: string }) {
         </div>
       )}
       <Sheet
-        open={adding}
+        open={adding || !!editing}
         onClose={close}
-        title="إضافة رقم تجربة"
+        title={editing ? "تعديل رقم التجربة" : "إضافة رقم تجربة"}
         footer={
           <div className="flex gap-2">
             <Button className="flex-1" busy={busy === "addTest"} onClick={save}>
-              إضافة
+              {editing ? "حفظ" : "إضافة"}
             </Button>
             <Button variant="secondary" onClick={close}>
               إلغاء
@@ -294,9 +320,16 @@ function TestNumbers({ s, lastDigits }: { s: Settings; lastDigits?: string }) {
               />
             )}
           </Field>
-          <Field label="الاسم في الرسالة (اختياري)">
-            {(id) => <input id={id} className="field" placeholder="مثال: أبو محمد" value={name} onChange={(ev) => setName(ev.target.value)} maxLength={80} />}
-          </Field>
+          {editing?.realGuest && phone.trim() === editing.local ? (
+            <p className="flex items-start gap-2 text-[14px] leading-6 text-ink-2">
+              <Info className="mt-1 size-4 shrink-0 text-muted" aria-hidden />
+              <span>هذا الرقم لضيف في القائمة ({editing.guestName}). عدّل اسمه من صفحة الضيوف.</span>
+            </p>
+          ) : (
+            <Field label="الاسم في الرسالة (اختياري)" hint={editing?.realGuest ? "يُستخدم إن لم يكن الرقم الجديد لضيف في القائمة." : undefined}>
+              {(id) => <input id={id} className="field" placeholder="مثال: أبو محمد" value={name} onChange={(ev) => setName(ev.target.value)} maxLength={80} />}
+            </Field>
+          )}
         </div>
       </Sheet>
       <ConfirmSheet

@@ -668,6 +668,24 @@ export function createMockBackend(params: URLSearchParams): Backend {
         bump();
         return { realGuest: false };
       },
+      updateTestRecipient: async (phone, change) => {
+        await wait();
+        requireAdmin();
+        const list = db.settings.extraTestRecipients ?? [];
+        const row = list.find((r) => r.phone === phone);
+        if (!row) return fail("هذا الرقم ليس من أرقام التجربة المضافة");
+        if (change.newPhone !== undefined) {
+          const d = change.newPhone.replace(/\D/g, "");
+          const local = d.startsWith("966") ? "0" + d.slice(3) : d;
+          if (!/^05\d{8}$/.test(local)) fail("اكتب رقم جوال سعودي صحيحًا، مثل 05XXXXXXXX");
+          if (list.some((r) => r !== row && r.local === local)) fail("هذا الرقم من أرقام التجربة بالفعل");
+          row.local = local;
+          row.phone = "966" + local.slice(1);
+        }
+        if (change.name && !row.realGuest) row.guestName = change.name;
+        bump();
+        return { realGuest: row.realGuest };
+      },
       removeTestRecipient: async (phone) => {
         await wait();
         requireAdmin();

@@ -24,6 +24,7 @@ const VERBS: Record<string, (who: string, d: string) => string> = {
   "campaign.closeUncertain": (w, d) => `${w} أغلق رسائل غير مؤكدة دون إعادة إرسال (${d})`,
   "campaign.acceptTemplateChange": (w, d) => `${w} قبل تغيير القالب للحملة ${d}`,
   "testRecipient.add": (w, d) => `${w} أضاف رقم تجربة ${d}`,
+  "testRecipient.update": (w, d) => `${w} عدّل رقم التجربة ${d}`,
   "testRecipient.remove": (w, d) => `${w} أزال رقم التجربة ${d}`,
   "conversation.delete": (w, d) => `${w} حذف محادثة (${d})`,
   "conversation.deleteAll": (w, d) => `${w} حذف كل الرسائل: ${d}`,

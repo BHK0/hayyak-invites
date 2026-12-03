@@ -94,6 +94,46 @@ describe("adding and removing test numbers", () => {
     expect((await admin.query(api.settings.get, {})).extraTestRecipients).toHaveLength(3);
   });
 
+  it("editing: the name and the number change in place; a taken number is refused; the old number stops receiving", async () => {
+    const t = newT();
+    await settingsRow(t, true);
+    await t.run(async (ctx) => ctx.db.insert("allowedEmails", { email: MEMBER, role: "member", addedBy: "x", addedAt: 1 }));
+    const { as: admin } = await signIn(t, ADMIN);
+    const { as: member } = await signIn(t, MEMBER);
+    const tpl = await approvedTemplate(t, "invitation");
+    await guest(t, 1); // a real guest at REAL
+    await admin.mutation(api.settings.addTestRecipient, { phone: EXTRA, name: "مساعد" });
+    await admin.mutation(api.settings.addTestRecipient, { phone: "0500000051" });
+    const byPhone = (phone: string) => t.run(async (ctx) => ctx.db.query("guests").withIndex("by_phone", (q) => q.eq("phone", phone)).unique());
+
+    await expect(member.mutation(api.settings.updateTestRecipient, { phone: EXTRA, name: "x" })).rejects.toThrow("للمشرف فقط");
+    await expect(admin.mutation(api.settings.updateTestRecipient, { phone: "0500000077", name: "x" })).rejects.toThrow("ليس من أرقام التجربة");
+    await expect(admin.mutation(api.settings.updateTestRecipient, { phone: EXTRA, newPhone: "123" })).rejects.toThrow("سعودي");
+    await expect(admin.mutation(api.settings.updateTestRecipient, { phone: EXTRA, newPhone: "0500000051" })).rejects.toThrow("بالفعل");
+    await expect(admin.mutation(api.settings.updateTestRecipient, { phone: EXTRA, newPhone: TEST_NUMBER })).rejects.toThrow("بالفعل");
+
+    // Name only.
+    await admin.mutation(api.settings.updateTestRecipient, { phone: EXTRA, name: "أبو سعد" });
+    expect(await byPhone(EXTRA)).toMatchObject({ isTest: true, name: "أبو سعد", greetingName: "أبو سعد" });
+
+    // Number only: same place in the list, the name follows, the old test guest is gone.
+    expect(await admin.mutation(api.settings.updateTestRecipient, { phone: EXTRA, newPhone: "0500000060" })).toEqual({ realGuest: false });
+    expect((await admin.query(api.settings.get, {})).extraTestRecipients.map((r) => r.local)).toEqual(["0500000060", "0500000051"]);
+    expect(await byPhone(EXTRA)).toBeNull();
+    expect(await byPhone("966500000060")).toMatchObject({ isTest: true, name: "أبو سعد" });
+    const calls = mockFetch([]);
+    const r = await t.action(internal.whatsapp.send.send, { to: EXTRA, content: { type: "template", templateId: tpl, greetingName: "x" }, sentByEmail: ADMIN, isTestSend: true });
+    expect(r.status).toBe("blocked");
+    expect(calls).toHaveLength(0);
+
+    // Moving onto a real guest's number: no test guest is made and the real guest's name is left alone.
+    const real = await byPhone(REAL);
+    expect(await admin.mutation(api.settings.updateTestRecipient, { phone: "0500000060", newPhone: REAL, name: "اسم آخر" })).toEqual({ realGuest: true });
+    expect(await byPhone("966500000060")).toBeNull();
+    expect((await byPhone(REAL))?.name).toBe(real?.name);
+    expect((await admin.query(api.settings.get, {})).extraTestRecipients).toHaveLength(2);
+  });
+
   it("a test campaign reaches every test number and nobody else; a removed number is refused at dispatch", async () => {
     const t = newT();
     await settingsRow(t, true);

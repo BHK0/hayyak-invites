@@ -132,6 +132,8 @@ export interface Backend {
     removeEmail(email: string): Promise<unknown>;
     setRole(email: string, role: Role): Promise<unknown>;
     addTestRecipient(phone: string, name?: string): Promise<{ realGuest: boolean }>;
+    /** change the number and/or the name used in its messages */
+    updateTestRecipient(phone: string, change: { newPhone?: string; name?: string }): Promise<{ realGuest: boolean }>;
     removeTestRecipient(phone: string): Promise<unknown>;
     /** rename and/or link in one save; an email linked to another owner is moved here */
     updateAssignee(assigneeId: string, change: { name?: string; email?: string | null }): Promise<unknown>;

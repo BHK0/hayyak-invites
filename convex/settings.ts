@@ -233,6 +233,64 @@ async function extraTestRows(ctx: QueryCtx, extras: unknown) {
 
 export const TEST_NUMBER_NOTE = "رقم تجربة — لا يظهر في الجدول ولا في العدّادات";
 
+/**
+ * A test campaign sends to GUEST rows: a number that is not a guest gets a test guest (never mirrored or counted).
+ * Returns the guest row that was already there, if any.
+ */
+async function ensureTestGuest(ctx: MutationCtx, phone: string, rawName: string | undefined, position: number) {
+  const existing = await ctx.db
+    .query("guests")
+    .withIndex("by_phone", (q) => q.eq("phone", phone))
+    .unique();
+  if (existing) return existing;
+  const now = Date.now();
+  const name = rawName?.trim().slice(0, 80) || `ضيف تجربة ${position}`;
+  const guestId = await ctx.db.insert("guests", {
+    name,
+    phone,
+    category: CATEGORIES[0],
+    greetingName: name,
+    notes: TEST_NUMBER_NOTE,
+    rsvp: "none",
+    order: 0,
+    isTest: true,
+    source: "manual",
+    createdAt: now,
+    updatedAt: now,
+  });
+  const conv = await ctx.db
+    .query("conversations")
+    .withIndex("by_phone", (q) => q.eq("phone", phone))
+    .unique();
+  if (conv && !conv.guestId) await ctx.db.patch(conv._id, { guestId });
+  return null;
+}
+
+/** A number stops being a test number: its test guest goes (unless old campaigns point at it); a real guest loses only the test answer. */
+async function dropTestGuest(ctx: MutationCtx, phone: string) {
+  const g = await ctx.db
+    .query("guests")
+    .withIndex("by_phone", (q) => q.eq("phone", phone))
+    .unique();
+  if (g?.isTest) {
+    const inCampaign = await ctx.db
+      .query("campaignRecipients")
+      .withIndex("by_guest", (q) => q.eq("guestId", g._id))
+      .first();
+    // Rows of old test campaigns point at the guest: keep the row then (it stays hidden from totals).
+    if (!inCampaign) {
+      const conv = await ctx.db
+        .query("conversations")
+        .withIndex("by_phone", (q) => q.eq("phone", phone))
+        .unique();
+      if (conv?.guestId === g._id) await ctx.db.patch(conv._id, { guestId: undefined });
+      await ctx.db.delete(g._id);
+    }
+  } else if (g && (g.testRsvp !== undefined || g.testRsvpAt !== undefined)) {
+    await ctx.db.patch(g._id, { testRsvp: undefined, testRsvpAt: undefined });
+  }
+}
+
 /** Admin: add a number that may receive messages while test mode is on (5 in total with the permanent one). */
 export const addTestRecipient = mutation({
   args: { phone: v.string(), name: v.optional(v.string()) },
@@ -248,33 +306,7 @@ export const addTestRecipient = mutation({
     if (phone === primary || extras.includes(phone)) throw userError("هذا الرقم من أرقام التجربة بالفعل");
     if (1 + extras.length >= MAX_TEST_RECIPIENTS) throw userError(`الحد الأقصى ${MAX_TEST_RECIPIENTS} أرقام تجربة`);
     await ctx.db.patch(s._id, { extraTestRecipients: [...extras, phone] });
-    // A test campaign sends to GUEST rows: a number that is not a guest gets a test guest (never mirrored or counted).
-    const existing = await ctx.db
-      .query("guests")
-      .withIndex("by_phone", (q) => q.eq("phone", phone))
-      .unique();
-    if (!existing) {
-      const now = Date.now();
-      const name = a.name?.trim().slice(0, 80) || `ضيف تجربة ${extras.length + 2}`;
-      const guestId = await ctx.db.insert("guests", {
-        name,
-        phone,
-        category: CATEGORIES[0],
-        greetingName: name,
-        notes: TEST_NUMBER_NOTE,
-        rsvp: "none",
-        order: 0,
-        isTest: true,
-        source: "manual",
-        createdAt: now,
-        updatedAt: now,
-      });
-      const conv = await ctx.db
-        .query("conversations")
-        .withIndex("by_phone", (q) => q.eq("phone", phone))
-        .unique();
-      if (conv && !conv.guestId) await ctx.db.patch(conv._id, { guestId });
-    }
+    const existing = await ensureTestGuest(ctx, phone, a.name, extras.length + 2);
     await audit(ctx, me.email, "testRecipient.add", `${maskPhone(phone)}${existing && !existing.isTest ? " (ضيف في القائمة)" : ""}`);
     return { realGuest: !!existing && !existing.isTest };
   },
@@ -290,30 +322,48 @@ export const removeTestRecipient = mutation({
     const stored = Array.isArray(s.extraTestRecipients) ? s.extraTestRecipients : [];
     if (!phone || !stored.includes(phone)) throw userError("هذا الرقم ليس من أرقام التجربة المضافة");
     await ctx.db.patch(s._id, { extraTestRecipients: stored.filter((p) => p !== phone) });
-    // In the same transaction: nothing queued for this number may dispatch afterwards (the gate refuses it anyway).
+    // Nothing queued for this number may dispatch afterwards: the gate refuses it.
+    await dropTestGuest(ctx, phone);
+    await audit(ctx, me.email, "testRecipient.remove", maskPhone(phone));
+    return null;
+  },
+});
+
+/** Admin: change an added test number and/or the name its messages use. The name of a real guest is edited in the guest list. */
+export const updateTestRecipient = mutation({
+  args: { phone: v.string(), newPhone: v.optional(v.string()), name: v.optional(v.string()) },
+  handler: async (ctx, a) => {
+    const me = await requireAdmin(ctx);
+    const primary = normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT);
+    if (!primary) throw userError("رقم التجربة الدائم غير مضبوط في الخادم");
+    const old = normalizeSaudiMobile(a.phone);
+    const s = await ensureSettings(ctx);
+    const extras = testRecipientSet(primary, s.extraTestRecipients).slice(1);
+    const at = old ? extras.indexOf(old) : -1;
+    if (!old || at < 0) throw userError("هذا الرقم ليس من أرقام التجربة المضافة");
+    const phone = a.newPhone === undefined ? old : normalizeSaudiMobile(a.newPhone);
+    if (!phone) throw userError("اكتب رقم جوال سعودي صحيحاً، مثل 05XXXXXXXX");
+    const name = a.name?.trim().slice(0, 80) || undefined;
+    if (phone !== old) {
+      if (phone === primary || extras.includes(phone)) throw userError("هذا الرقم من أرقام التجربة بالفعل");
+      const before = await ctx.db
+        .query("guests")
+        .withIndex("by_phone", (q) => q.eq("phone", old))
+        .unique();
+      await ctx.db.patch(s._id, { extraTestRecipients: extras.map((p, i) => (i === at ? phone : p)) });
+      await dropTestGuest(ctx, old);
+      // The name follows the number unless a new one was typed.
+      await ensureTestGuest(ctx, phone, name ?? (before?.isTest ? before.name : undefined), at + 2);
+    }
     const g = await ctx.db
       .query("guests")
       .withIndex("by_phone", (q) => q.eq("phone", phone))
       .unique();
-    if (g?.isTest) {
-      const inCampaign = await ctx.db
-        .query("campaignRecipients")
-        .withIndex("by_guest", (q) => q.eq("guestId", g._id))
-        .first();
-      // Rows of old test campaigns point at the guest: keep the row then (it stays hidden from totals).
-      if (!inCampaign) {
-        const conv = await ctx.db
-          .query("conversations")
-          .withIndex("by_phone", (q) => q.eq("phone", phone))
-          .unique();
-        if (conv?.guestId === g._id) await ctx.db.patch(conv._id, { guestId: undefined });
-        await ctx.db.delete(g._id);
-      }
-    } else if (g && (g.testRsvp !== undefined || g.testRsvpAt !== undefined)) {
-      await ctx.db.patch(g._id, { testRsvp: undefined, testRsvpAt: undefined });
+    if (g?.isTest && name && (g.name !== name || g.greetingName !== name)) {
+      await ctx.db.patch(g._id, { name, greetingName: name, updatedAt: Date.now() });
     }
-    await audit(ctx, me.email, "testRecipient.remove", maskPhone(phone));
-    return null;
+    await audit(ctx, me.email, "testRecipient.update", phone === old ? maskPhone(phone) : `${maskPhone(old)} ← ${maskPhone(phone)}`);
+    return { realGuest: !!g && !g.isTest };
   },
 });
 
