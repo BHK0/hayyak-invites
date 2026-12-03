@@ -7,6 +7,7 @@ import { applyWebhook } from "../whatsapp/webhook";
 import { ACCEPTED, ADMIN, approvedTemplate, guest, mockFetch, newT, settingsRow, setEnv, signIn, TEST_NUMBER, type T } from "./harness.helper";
 import { STALE_PREVIEW, TEST_MODE_BLOCKS_LIVE } from "../campaigns";
 import { DUPLICATE_TEMPLATE } from "../inbox";
+import { MAX_OTHER_EMAILS } from "../lib/access";
 import { reviewSnapshot } from "../lib/templateContent";
 
 beforeEach(() => {
@@ -404,10 +405,10 @@ describe("11. auto-reply cooldown", () => {
 });
 
 describe("12. effective cap and provider time", () => {
-  it("only ADMIN_EMAIL and the three oldest other rows have access", async () => {
+  it("only ADMIN_EMAIL and the oldest other rows up to the cap have access", async () => {
     const t = newT();
     await t.run(async (ctx) => {
-      for (const [i, e] of ["a", "b", "c", "d"].entries()) await ctx.db.insert("allowedEmails", { email: `${e}@example.invalid`, role: "member", addedBy: "x", addedAt: 10 + i });
+      for (const [i, e] of [...Array.from({ length: MAX_OTHER_EMAILS - 2 }, (_, k) => `p${k}`), "b", "c", "d"].entries()) await ctx.db.insert("allowedEmails", { email: `${e}@example.invalid`, role: "member", addedBy: "x", addedAt: 10 + i });
       await ctx.db.insert("allowedEmails", { email: ADMIN, role: "member", addedBy: "x", addedAt: 1 }); // does not count
     });
     const { as: d } = await signIn(t, "d@example.invalid");

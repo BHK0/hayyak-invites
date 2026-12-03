@@ -2,6 +2,7 @@
 // Behavioural tests: allowlist rules, session revocation, bootstrap, dev-tool guards, audit text.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "../_generated/api";
+import { MAX_ALLOWED_EMAILS } from "../lib/access";
 import { ADMIN, MEMBER, newT, settingsRow, setEnv, signIn, TEST_NUMBER } from "./harness.helper";
 
 beforeEach(() => {
@@ -32,11 +33,11 @@ describe("allowlist", () => {
     await expect(second.mutation(api.settings.removeEmail, { email: ADMIN })).rejects.toThrow("المشرف الدائم");
   });
 
-  it("the cap of 4 always counts ADMIN_EMAIL", async () => {
+  it("the cap always counts ADMIN_EMAIL", async () => {
     const t = newT();
     const { as: admin } = await signIn(t, ADMIN);
-    for (const e of ["a", "b", "c"]) await admin.mutation(api.settings.addEmail, { email: `${e}@example.invalid`, role: "member" });
-    await expect(admin.mutation(api.settings.addEmail, { email: "d@example.invalid", role: "member" })).rejects.toThrow("4");
+    for (const e of Array.from({ length: MAX_ALLOWED_EMAILS - 1 }, (_, i) => `p${i}`)) await admin.mutation(api.settings.addEmail, { email: `${e}@example.invalid`, role: "member" });
+    await expect(admin.mutation(api.settings.addEmail, { email: "d@example.invalid", role: "member" })).rejects.toThrow(String(MAX_ALLOWED_EMAILS));
   });
 
   it("removing an email revokes that person's sessions", async () => {

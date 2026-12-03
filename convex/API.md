@@ -427,7 +427,7 @@ Meta's text otherwise).
   Turning OFF needs `confirmPhrase === "إيقاف وضع التجربة"` exactly. Every change is audited.
 - `settings.setAutoReply` mutation `{ enabled, confirmText, declineText }` → `null` (admin)
 - `settings.allowedEmails` query `{}` → `Array<{ _id?, email, role, permanent: boolean, addedBy?, addedAt? }>`
-  (the permanent `ADMIN_EMAIL` first, `permanent: true`, no `_id`). Max 4 emails in total.
+  (the permanent `ADMIN_EMAIL` first, `permanent: true`, no `_id`). Max 12 emails in total (raised from 4 on 2026-12-03).
 - `settings.addEmail` mutation `{ email, role }` → `null` (admin)
 - `settings.removeEmail` mutation `{ email }` → `{ revokedSessions: number }` (admin; also signs that person out everywhere; refuses removing yourself or the permanent admin)
 - `settings.setRole` mutation `{ email, role }` → `null` (admin; the permanent admin cannot be demoted)

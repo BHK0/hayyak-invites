@@ -633,7 +633,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
       addEmail: async (email, role) => {
         await wait();
         requireAdmin();
-        if (db.allowed.length >= 4) fail("الحد الأقصى أربعة عناوين.");
+        if (db.allowed.length >= 12) fail("الحد الأقصى 12 عنوانًا.");
         if (db.allowed.some((a) => a.email === email)) fail("هذا البريد مضاف من قبل.");
         db.allowed.push({ _id: `e${Date.now()}`, email, role, permanent: false, active: true, addedAt: Date.now() });
         bump();

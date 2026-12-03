@@ -8,6 +8,9 @@ import type { AccountEvent, AllowedEmail, Assignee, AuditEntry, DryRunResult, Ro
 import { campaignsText, guestsText, messagesText } from "../lib/arabic";
 import type { Tone } from "../lib/labels";
 
+/** Same number as MAX_ALLOWED_EMAILS in convex/lib/access.ts (the server enforces it). */
+const MAX_EMAILS = 12;
+
 const OFF_PHRASE = "إيقاف وضع التجربة";
 
 function Section({ id, title, sub, children, aside }: { id?: string; title: string; sub?: ReactNode; children: ReactNode; aside?: ReactNode }) {
@@ -278,13 +281,13 @@ function EmailsSection() {
   const [editing, setEditing] = useState<AllowedEmail | "new" | null>(null);
   const ownerOf = (e: AllowedEmail) => e.assigneeName ?? owners?.find((o) => o.email === e.email)?.name;
   const [remove, setRemove] = useState<string | null>(null);
-  const full = (list?.length ?? 0) >= 4;
+  const full = (list?.length ?? 0) >= MAX_EMAILS;
 
   return (
     <Section
       title="من يدخل التطبيق"
-      sub="أربعة عناوين بحد أقصى."
-      aside={list && <span className="shrink-0 text-[13px] text-muted tabular-nums">{list.length}/4</span>}
+      sub={`${MAX_EMAILS} عنوانًا بحد أقصى.`}
+      aside={list && <span className="shrink-0 text-[13px] text-muted tabular-nums">{list.length}/{MAX_EMAILS}</span>}
     >
       <Panel>
         {list === undefined ? (
@@ -318,7 +321,7 @@ function EmailsSection() {
                     )}
                   </div>
                   {inactive && (
-                    <p className="mt-2 text-[13px] leading-5 text-warn">لا يدخل: تجاوز الحد الأقصى (أربعة عناوين). أزل عنوانًا آخر ليعمل.</p>
+                    <p className="mt-2 text-[13px] leading-5 text-warn">لا يدخل: تجاوز الحد الأقصى ({MAX_EMAILS} عنوانًا). أزل عنوانًا آخر ليعمل.</p>
                   )}
                   {!inactive && e.role === "inbox" && owners && !ownerOf(e) && (
                     <p className="mt-2 flex items-start gap-1.5 rounded-lg bg-warn-soft px-3 py-2 text-[13px] leading-5 text-warn">

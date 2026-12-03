@@ -23,7 +23,7 @@ export type AccessState =
 export type InboxScope = "all" | "none" | { assigneeId: Id<"assignees"> };
 
 /** ADMIN_EMAIL plus at most this many other rows (the oldest ones) have access. */
-export const MAX_ALLOWED_EMAILS = 4;
+export const MAX_ALLOWED_EMAILS = 12;
 export const MAX_OTHER_EMAILS = MAX_ALLOWED_EMAILS - 1;
 
 export function normalizeEmail(email: string): string {

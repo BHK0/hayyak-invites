@@ -88,7 +88,7 @@ export const run = internalMutation({
     // Settings, the four drafts and the test guest come from the production bootstrap.
     const boot = await bootstrapCore(ctx);
 
-    // Made-up dev accounts (allowlist holds at most 4 emails including ADMIN_EMAIL).
+    // Made-up dev accounts (allowlist holds at most MAX_ALLOWED_EMAILS emails including ADMIN_EMAIL).
     const allowed = await ctx.db.query("allowedEmails").collect();
     for (const [email, role] of [[DEV_ADMIN_EMAIL, "admin"], [DEV_MEMBER_EMAIL, "member"], [DEV_INBOX_EMAIL, "inbox"]] as const) {
       const count = (adminEmail() ? 1 : 0) + allowed.length;
