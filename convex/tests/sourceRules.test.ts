@@ -42,6 +42,12 @@ describe("only one sender", () => {
     expect(send).toMatch(/fetch\(`\$\{GRAPH\}\/\$\{phoneNumberId\}\/messages`/);
   });
 
+  it("whatsapp/media.ts only reads from Meta: no POST, no body, two GETs", () => {
+    const media = files.find((f) => f.rel === "whatsapp/media.ts")!.text;
+    expect(media.split("fetch(").length - 1).toBe(2);
+    expect(media).not.toMatch(/method\s*:|POST|body\s*:/);
+  });
+
   it("no other file builds a messages URL by string concatenation", () => {
     const offenders = files
       .filter((f) => f.rel !== SENDER && /["'`]messages["'`]/.test(f.text) && /\bfetch\(/.test(f.text))
@@ -97,6 +103,9 @@ describe("every public function checks access", () => {
     "inbox.ts:messageEvents",
     "inbox.ts:markRead",
     "inbox.ts:sendText",
+    "inbox.ts:generateUploadUrl",
+    "inbox.ts:sendMedia",
+    "inbox.ts:retryMedia",
   ].sort();
 
   function publicFunctions() {

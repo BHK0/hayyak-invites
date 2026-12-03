@@ -1,11 +1,13 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowRight, FileText, FlaskConical, Lock, MessagesSquare, Reply, Search, SendHorizontal, Trash2 } from "lucide-react";
+import { ArrowRight, FileText, FlaskConical, Lock, MessagesSquare, Paperclip, Reply, Search, SendHorizontal, Trash2, X } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import { Avatar, Badge, Button, Chip, ConfirmSheet, EmptyState, ErrorNote, FadeRow, IconButton, ListSkeleton, Sheet, Spinner } from "../components/ui";
 import { useRun, useToast } from "../components/toast";
 import { BodyWithName, ChatBackdrop, MessageText, WaBubble } from "../components/WaBubble";
 import { MessageTimeline } from "../components/MessageTimeline";
+import { MessageMedia, sizeText } from "../components/MessageMedia";
+import { classifyUpload } from "../../convex/lib/media";
 import { InboxOnlyHeader } from "../components/AppShell";
 import { StateIcon } from "../components/status";
 import { cx, formatStamp, formatTime, toLocalPhone, windowHoursLeft, windowOpen } from "../lib/format";
@@ -299,8 +301,10 @@ const dayFmt = new Intl.DateTimeFormat("ar-SA-u-nu-latn-ca-gregory", { weekday: 
 type OutState = "queued" | "dispatching" | "sent" | "delivered" | "read" | "failed" | "blocked" | "uncertain";
 const isOutState = (s: Message["status"]): s is OutState => s !== "received";
 
-function Bubble({ m, onInspect, latestOut }: { m: Message; onInspect: () => void; latestOut: boolean }) {
+function Bubble({ m, onInspect, latestOut, onRetryMedia }: { m: Message; onInspect: () => void; latestOut: boolean; onRetryMedia?: () => void }) {
   const out = m.direction === "out";
+  // a file, place or contact card has its own controls, so the bubble itself is not one big button
+  const rich = !!(m.media || m.location || m.contacts?.length);
   const blocked = m.status === "blocked";
   const bad = m.status === "failed" || blocked || m.status === "uncertain";
   const inner = (
@@ -317,8 +321,10 @@ function Bubble({ m, onInspect, latestOut }: { m: Message; onInspect: () => void
           ضغط زر
         </span>
       )}
-      {m.kind === "media" ? (
-        <span className="text-[15px] text-muted italic">مرفق (صورة أو ملف)</span>
+      {rich ? (
+        <MessageMedia m={m} onRetry={onRetryMedia} />
+      ) : m.kind === "media" ? (
+        <span className="text-[15px] text-muted italic">{m.body || "مرفق (صورة أو ملف)"}</span>
       ) : m.body ? (
         <span dir="auto" className={cx("block text-[15px] leading-7 [overflow-wrap:anywhere]", blocked ? "text-ink-2" : "text-[#111b21]")}>
           <MessageText body={m.body} />
@@ -326,7 +332,10 @@ function Bubble({ m, onInspect, latestOut }: { m: Message; onInspect: () => void
       ) : (
         <span className="text-[15px] text-muted">رسالة غير مدعومة</span>
       )}
-      <span className="mt-0.5 flex flex-wrap items-center justify-end gap-x-1.5 text-[12px] text-[#3e4c53]">
+      <span
+        className={cx("mt-0.5 flex flex-wrap items-center justify-end gap-x-1.5 text-[12px] text-[#3e4c53]", out && rich && "cursor-pointer")}
+        {...(out && rich ? { role: "button", tabIndex: 0, onClick: onInspect, "aria-label": "عرض حالة الرسالة" } : {})}
+      >
         {out && senderName(m) && <span className="truncate">{senderName(m)}</span>}
         <span>{formatTime(m.createdAt)}</span>
         {out && isOutState(m.status) && (
@@ -361,7 +370,7 @@ function Bubble({ m, onInspect, latestOut }: { m: Message; onInspect: () => void
   const mutedButtons = m.status === "failed" || blocked;
   return (
     <div className={cx("flex flex-col", out ? "items-end" : "items-start")}>
-      {out ? (
+      {out && !rich ? (
         <button type="button" onClick={onInspect} className={bubbleClass} aria-label="عرض حالة الرسالة">
           {inner}
         </button>
@@ -412,10 +421,20 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
   const b = useBackend();
   const { isInbox } = useSession();
   const messages = b.useMessages(c._id);
-  const { markRead, sendText } = b.useInboxActions();
+  const { markRead, sendText, sendMedia, retryMedia } = b.useInboxActions();
   const { run, busy, report } = useRun();
+  const toast = useToast();
   const nav = useNavigate();
   const [text, setText] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const fileKind = file ? classifyUpload(file.type, file.size) : null;
+  const pickFile = (f: File | undefined) => {
+    if (!f) return;
+    const k = classifyUpload(f.type, f.size);
+    if (!k.ok) return toast.error(k.reason);
+    setFile(f);
+  };
   const [tplOpen, setTplOpen] = useState(false);
   const [inspect, setInspect] = useState<Message | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -453,6 +472,17 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
 
   const send = async () => {
     const t = text.trim();
+    if (file) {
+      try {
+        const r = await run("send", () => sendMedia(c._id, file, t || undefined));
+        setFile(null);
+        setText("");
+        report(r, "أُرسل الملف");
+      } catch {
+        /* toast shown */
+      }
+      return;
+    }
     if (!t) return;
     try {
       const r = await run("send", () => sendText(c._id, t));
@@ -535,7 +565,13 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
               <Fragment key={`${g.day}-${gi}`}>
                 <p className="mx-auto my-3 w-fit rounded-lg bg-surface/90 px-3 py-0.5 text-[12px] text-ink-2 shadow-sm">{g.day}</p>
                 {g.items.map((m) => (
-                  <Bubble key={m._id} m={m} latestOut={m._id === latestOutId} onInspect={() => setInspect(m)} />
+                  <Bubble
+                    key={m._id}
+                    m={m}
+                    latestOut={m._id === latestOutId}
+                    onInspect={() => setInspect(m)}
+                    onRetryMedia={() => void run("retryMedia", () => retryMedia(m._id)).catch(() => {})}
+                  />
                 ))}
               </Fragment>
             ))}
@@ -553,8 +589,45 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
             وضع التجربة مفعّل: الإرسال إلى هذا الرقم متوقف.
           </p>
         )}
+        {open && file && (
+          <div className="mb-2 flex items-center gap-2 rounded-xl border border-line bg-paper px-3 py-2">
+            <Paperclip className="size-4 shrink-0 text-muted" aria-hidden />
+            <span className="min-w-0 flex-1">
+              <span dir="auto" className="block truncate text-[14px] font-medium">
+                {file.name}
+              </span>
+              <span className="block text-[12px] text-muted">
+                {fileKind?.ok ? { image: "يُرسل صورة", video: "يُرسل فيديو", audio: "يُرسل مقطعًا صوتيًا", document: "يُرسل ملفًا" }[fileKind.type] : ""}
+                {" · "}
+                {sizeText(file.size)}
+              </span>
+            </span>
+            <IconButton label="إزالة الملف" onClick={() => setFile(null)}>
+              <X className="size-5" />
+            </IconButton>
+          </div>
+        )}
         {open ? (
           <div className="flex items-end gap-2">
+            <input
+              ref={picker}
+              type="file"
+              className="hidden"
+              onChange={(e) => {
+                pickFile(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              disabled={testBlocked || busy === "send"}
+              onClick={() => picker.current?.click()}
+              className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-sunk disabled:opacity-35"
+              aria-label="إرفاق ملف"
+              title="إرفاق صورة أو فيديو أو ملف"
+            >
+              <Paperclip className="size-5" />
+            </button>
             {canTemplate && (
               <button
                 type="button"
@@ -578,14 +651,14 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
                   void send();
                 }
               }}
-              placeholder={testBlocked ? "الرد متوقف في وضع التجربة" : "اكتب ردًا"}
+              placeholder={testBlocked ? "الرد متوقف في وضع التجربة" : file ? (fileKind?.ok && fileKind.type === "audio" ? "المقطع الصوتي يُرسل بلا نص" : "أضف وصفًا (اختياري)") : "اكتب ردًا"}
               aria-label="نص الرد"
               className="field max-h-36 min-h-11 flex-1 resize-none py-2.5 leading-6 [field-sizing:content]"
             />
             <button
               type="button"
               onClick={send}
-              disabled={testBlocked || !text.trim() || busy === "send"}
+              disabled={testBlocked || (!text.trim() && !file) || busy === "send"}
               className={cx(
                 "inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-pine text-white",
                 testBlocked ? "disabled:bg-line-strong" : "disabled:bg-pine/40",

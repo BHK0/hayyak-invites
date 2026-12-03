@@ -137,18 +137,23 @@ async function handleInbound(ctx: MutationCtx, m: InboundMessage, opts: ApplyOpt
     });
   }
 
-  await ctx.db.insert("messages", {
+  const messageId = await ctx.db.insert("messages", {
     conversationId: conv._id,
     phone: m.phone,
     direction: "in",
     kind: m.kind,
     body: m.body,
     buttonPayload: m.buttonPayload,
+    media: m.media ? { ...m.media, state: m.media.waMediaId ? "pending" : "failed" } : undefined,
+    location: m.location,
+    contacts: m.contacts,
     waMessageId: m.waMessageId,
     status: "received",
     createdAt: m.at,
     statusAt: m.at,
   });
+  // Meta keeps the file only for a while: copy it into our storage now (reading from Meta, nothing is sent).
+  if (m.media?.waMediaId && !opts.noSend) await ctx.scheduler.runAfter(0, internal.whatsapp.media.fetchInbound, { messageId });
 
   if ((m.kind === "button" || m.kind === "interactive") && guest) {
     await handleRsvpPress(ctx, guest, m, opts);

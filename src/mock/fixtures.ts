@@ -254,6 +254,21 @@ function buildMessages(convs: Conversation[], templates: Template[], guests: Gue
         createdAt: c.lastInboundAt,
       });
     }
+    if (c._id === "c02" && c.lastInboundAt) {
+      // one of every kind a guest can send, as the chat shows them
+      const at = c.lastInboundAt;
+      const svg = "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320"><rect width="480" height="320" fill="#1f5a4c"/><circle cx="240" cy="160" r="70" fill="#d8b46a"/></svg>');
+      const inMsg = (n: number, body: string, extra: Partial<Message>): Message => ({ _id: `${c._id}-x${n}`, direction: "in", kind: "media", body, status: "received", createdAt: at + n, ...extra });
+      msgs.push(
+        inMsg(1, "[صورة] بطاقة الدعوة وصلتنا", { media: { type: "image", state: "done", url: svg, caption: "بطاقة الدعوة وصلتنا", size: 48_000 } }),
+        inMsg(2, "[رسالة صوتية]", { media: { type: "voice", state: "done", url: "data:audio/ogg;base64,", size: 21_000 } }),
+        inMsg(3, "[مستند]", { media: { type: "document", state: "done", url: svg, filename: "قائمة المرافقين.pdf", mime: "application/pdf", size: 1_240_000 } }),
+        inMsg(4, "[فيديو]", { media: { type: "video", state: "pending" } }),
+        inMsg(5, "[صورة]", { media: { type: "image", state: "failed", canRetry: true } }),
+        inMsg(6, "[موقع] قاعة الاحتفال", { kind: "other", location: { latitude: 24.7136, longitude: 46.6753, name: "قاعة الاحتفال", address: "طريق الملك فهد، الرياض" } }),
+        inMsg(7, "[جهة اتصال] مرافق تجريبي", { kind: "other", contacts: [{ name: "مرافق تجريبي", phones: ["+966 50 000 0099"] }] }),
+      );
+    }
     if (c._id === "c02") {
       msgs.push({
         _id: `${c._id}-m4`,

@@ -14,8 +14,14 @@ import { BodyWithName } from "../components/WaBubble";
 import { campaignTitle } from "./Campaign";
 import type { Audience, AudienceKind, Campaign, CampaignPreview, Dashboard, Template } from "../lib/types";
 
-export function audienceText(a: Audience): string {
-  return a.kind === "category" && a.category ? `فئة ${a.category}` : AUDIENCE_LABEL[a.kind];
+export function audienceText(a: Audience, campaigns?: Campaign[]): string {
+  if (a.kind === "category" && a.category) return `فئة ${a.category}`;
+  if (a.kind === "failed") {
+    if (!a.campaignId) return "فشل الإرسال إليهم في كل الحملات";
+    const c = campaigns?.find((x) => x._id === a.campaignId);
+    return c ? `فشل الإرسال إليهم في حملة «${campaignTitle(c)}» (${formatStamp(c.createdAt)})` : "فشل الإرسال إليهم في حملة محددة";
+  }
+  return AUDIENCE_LABEL[a.kind];
 }
 
 export function SendScreen() {
@@ -104,6 +110,7 @@ function audienceCount(d: Dashboard | undefined, a: Audience): number | undefine
     case "declined":
       return d.totals.declined;
     case "test":
+    case "failed":
       return undefined;
   }
 }
@@ -140,6 +147,10 @@ function Wizard() {
     setAudience((a) => (testMode ? (a.kind === "test" ? a : { kind: "test" }) : a.kind === "test" ? { kind: "notSent" } : a));
   }, [testMode]);
   const testNumbers = settings?.extraTestRecipients ?? [];
+  // real campaigns that have failed sends, newest first: the choices of the "failed" group
+  const campaigns = b.useCampaigns();
+  const withFailed = (campaigns ?? []).filter((x) => !x.testMode && x.counts.failed > 0);
+  const failedTotal = withFailed.reduce((n, x) => n + x.counts.failed, 0);
 
   const approved = templates?.filter((t) => t.status === "APPROVED");
   const tpl = approved?.find((t) => t._id === templateId);
@@ -214,7 +225,8 @@ function Wizard() {
               </div>
             )}
             {(Object.keys(AUDIENCE_LABEL) as AudienceKind[]).filter((k) => k !== "test" && !testMode).map((k) => {
-              const a: Audience = k === "category" ? { kind: k, category: audience.category ?? CATEGORIES[0] } : { kind: k };
+              const a: Audience =
+                k === "category" ? { kind: k, category: audience.category ?? CATEGORIES[0] } : k === "failed" ? { kind: k, campaignId: audience.campaignId } : { kind: k };
               const n = audienceCount(dash, a);
               const sel = audience.kind === k;
               return (
@@ -234,6 +246,28 @@ function Wizard() {
                       </span>
                     )}
                   </button>
+                  {k === "failed" && sel && (
+                    <div className="px-3.5 pb-3">
+                      <select
+                        aria-label="الحملة"
+                        className="field"
+                        value={audience.campaignId ?? ""}
+                        onChange={(e) => setAudience({ kind: "failed", campaignId: e.target.value || undefined })}
+                      >
+                        <option value="">في كل الحملات{failedTotal ? ` (${failedTotal})` : ""}</option>
+                        {withFailed.map((x) => (
+                          <option key={x._id} value={x._id}>
+                            {campaignTitle(x)} · {formatStamp(x.createdAt)} ({x.counts.failed})
+                          </option>
+                        ))}
+                      </select>
+                      <p className="hint">
+                        {withFailed.length === 0
+                          ? "لا توجد حملة فيها رسائل فشلت."
+                          : "في «كل الحملات» يُحسب آخر إرسال لكل ضيف: من فشل ثم وصلته رسالة لاحقًا لا يدخل. ومن وصله هذا القالب من قبل يُتخطّى كالعادة."}
+                      </p>
+                    </div>
+                  )}
                   {k === "category" && sel && (
                     <div className="px-3.5 pb-3">
                       <select
@@ -292,7 +326,7 @@ function Wizard() {
               </div>
               <div className="rounded-xl bg-paper p-4">
                 <p className="text-[15px] font-medium text-ink">{tpl ? templateTitle(tpl) : "القالب"}</p>
-                <p className="text-[14px] text-muted">المستلمون: {audienceText(audience)}</p>
+                <p className="text-[14px] text-muted">المستلمون: {audienceText(audience, campaigns)}</p>
                 <p className="mt-1 text-[26px] leading-10 font-bold">
                   {preview.testModeLimited ? (preview.count ? "أرقام التجربة" : "لا أحد") : guestsText(preview.count)}
                 </p>

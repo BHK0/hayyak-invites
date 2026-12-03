@@ -12,6 +12,7 @@ import { clearSigningOut, markSigningOut } from "../backend/authIntent";
 import { SIGNED_OUT_TEXT } from "../lib/errors";
 import { CATEGORIES } from "../lib/categories";
 import { renderBody, toLocalPhone, windowOpen } from "../lib/format";
+import { classifyUpload } from "../../convex/lib/media";
 import type { Audience, Conversation, CountSet, Guest, InboxFilter, Me, Recipient, Rsvp } from "../lib/types";
 import { buildFixtures, MOCK_NOW } from "./fixtures";
 
@@ -154,6 +155,14 @@ export function createMockBackend(params: URLSearchParams): Backend {
         return gs.filter((g) => g.rsvp === "declined");
       case "test":
         return [];
+      case "failed": {
+        const ids = new Set(
+          Object.entries(db.recipients)
+            .filter(([cid]) => !a.campaignId || cid === a.campaignId)
+            .flatMap(([, rows]) => rows.filter((r) => r.status === "failed").map((r) => r.guestId)),
+        );
+        return gs.filter((g) => ids.has(g._id));
+      }
     }
   };
   const recount = (id: string) => {
@@ -554,6 +563,29 @@ export function createMockBackend(params: URLSearchParams): Backend {
           c.unreadCount = 0;
           bump();
         }
+      },
+      sendMedia: async (id, file, caption) => {
+        await wait(500);
+        const c = db.conversations.find((x) => x._id === id)!;
+        if (!windowOpen(c.lastInboundAt, Date.now())) fail("انتهت نافذة الـ 24 ساعة. أرسل قالبًا معتمدًا بدلًا من ذلك.");
+        const kind = classifyUpload(file.type, file.size);
+        if (!kind.ok) return fail(kind.reason);
+        db.messages[id].push({
+          _id: `m${Date.now()}`,
+          direction: "out",
+          kind: "media",
+          body: caption ?? "",
+          media: { type: kind.type, mime: file.type, filename: file.name, caption, size: file.size, state: "done", url: URL.createObjectURL(file) },
+          status: "sent",
+          sentByName: "عبدالرحمن",
+          createdAt: Date.now(),
+        });
+        c.lastMessageAt = Date.now();
+        bump();
+        return { status: "sent" };
+      },
+      retryMedia: async () => {
+        await wait();
       },
       sendText: async (id, text) => {
         await wait(300);

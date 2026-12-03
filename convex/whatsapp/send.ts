@@ -40,12 +40,24 @@ import {
   templateStillReviewed,
 } from "../lib/templateContent";
 import { vRsvp } from "../schema";
+import { buildMediaSendPayload, MEDIA_TYPE_LABEL, type OutMediaType } from "../lib/media";
 
 const GRAPH = "https://graph.facebook.com/v25.0";
+const MEDIA_MISSING = "الملف المرفق لم يعد موجوداً؛ أرفقه وأرسله من جديد";
 
 const vContent = v.union(
   v.object({ type: v.literal("text"), text: v.string() }),
   v.object({ type: v.literal("template"), templateId: v.id("templates"), greetingName: v.string() }),
+  // A stored file (chat replies only). Like free text, it needs an open 24-hour window.
+  v.object({
+    type: v.literal("media"),
+    storageId: v.id("_storage"),
+    mediaType: v.union(v.literal("image"), v.literal("video"), v.literal("audio"), v.literal("document")),
+    mime: v.optional(v.string()),
+    size: v.optional(v.number()),
+    caption: v.optional(v.string()),
+    filename: v.optional(v.string()),
+  }),
 );
 
 const vSendArgs = {
@@ -217,7 +229,7 @@ export const prepare = internalMutation({
       const tplForAuth = args.content.type === "template" ? await ctx.db.get(args.content.templateId) : null;
       const no = await authoriseManual(ctx, {
         actorUserId: args.actorUserId,
-        kind: args.content.type,
+        kind: args.content.type === "template" ? "template" : "text",
         duplicateConfirmed: args.duplicateConfirmed,
         templatePurpose: tplForAuth?.purpose,
         conv: conversation,
@@ -245,6 +257,10 @@ export const prepare = internalMutation({
     if (args.content.type === "text") {
       body = args.content.text;
       if (!body.trim()) problem = { code: "empty", message: "الرسالة فارغة", status: "failed" };
+    } else if (args.content.type === "media") {
+      const caption = args.content.mediaType === "audio" ? "" : (args.content.caption?.trim() ?? "");
+      const label = MEDIA_TYPE_LABEL[args.content.mediaType];
+      body = caption ? `${label} ${caption}` : label;
     } else {
       templateDoc = await ctx.db.get(args.content.templateId);
       if (!templateDoc) {
@@ -261,7 +277,7 @@ export const prepare = internalMutation({
     }
 
     conversation ??= await ensureConversation(ctx, convPhone, { at: now, preview: preview(body) });
-    if (!problem && args.content.type === "text" && !windowOpen(conversation.lastInboundAt, now)) {
+    if (!problem && args.content.type !== "template" && !windowOpen(conversation.lastInboundAt, now)) {
       problem = { code: "window_closed", message: "نافذة الـ24 ساعة مغلقة؛ أرسل قالباً معتمداً بدلاً من النص", status: "failed" };
     }
     if (!problem && recipient && !guestNow) {
@@ -288,9 +304,21 @@ export const prepare = internalMutation({
       conversationId: conversation._id,
       phone: convPhone,
       direction: "out",
-      kind: args.content.type === "text" ? "text" : "template",
+      kind: args.content.type,
       body,
       buttons,
+      media:
+        args.content.type === "media"
+          ? {
+              type: args.content.mediaType,
+              mime: args.content.mime,
+              size: args.content.size,
+              filename: args.content.filename,
+              caption: args.content.mediaType === "audio" ? undefined : args.content.caption?.trim() || undefined,
+              storageId: args.content.storageId,
+              state: "done" as const,
+            }
+          : undefined,
       status,
       errorCode,
       errorMessage,
@@ -394,7 +422,17 @@ export const beginDispatch = internalMutation({
       return await refuse("auto_reply_outdated", AUTO_REPLY_OUTDATED, "blocked");
     }
     // Free text only inside the 24-hour window, at this moment (manual replies and auto-replies).
-    if (msg.kind === "text" && !windowOpen(conv.lastInboundAt, now)) return await refuse("window_closed", WINDOW_CLOSED_NOW, "blocked");
+    if (msg.kind !== "template" && !windowOpen(conv.lastInboundAt, now)) return await refuse("window_closed", WINDOW_CLOSED_NOW, "blocked");
+    // A file is sent by a link to our stored copy: it must still be there.
+    let mediaLink: string | null = null;
+    if (msg.kind === "media") {
+      const type = msg.media?.type;
+      if (!msg.media?.storageId || (type !== "image" && type !== "video" && type !== "audio" && type !== "document")) {
+        return await refuse("media_missing", MEDIA_MISSING, "blocked");
+      }
+      mediaLink = await ctx.storage.getUrl(msg.media.storageId);
+      if (!mediaLink) return await refuse("media_missing", MEDIA_MISSING, "blocked");
+    }
 
     const tpl = msg.templateId ? await ctx.db.get(msg.templateId) : null;
     let guest: Doc<"guests"> | null = null;
@@ -465,7 +503,14 @@ export const beginDispatch = internalMutation({
     const payload =
       msg.kind === "template"
         ? buildTemplateSendPayload(tpl!, msg.phone, msg.greetingName ?? "")
-        : buildTextSendPayload(msg.phone, msg.body);
+        : msg.kind === "media"
+          ? buildMediaSendPayload(msg.phone, {
+              type: msg.media!.type as OutMediaType,
+              link: mediaLink!,
+              caption: msg.media!.caption,
+              filename: msg.media!.filename,
+            })
+          : buildTextSendPayload(msg.phone, msg.body);
     return { ok: true, payload };
   },
 });

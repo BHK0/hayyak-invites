@@ -112,6 +112,7 @@ export const AUDIENCE_LABEL: Record<AudienceKind, string> = {
   confirmed: "أكّدوا الحضور",
   declined: "اعتذروا",
   test: "أرقام التجربة",
+  failed: "فشل الإرسال إليهم",
 };
 
 export const TONE_CLASS: Record<Tone, string> = {

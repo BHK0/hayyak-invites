@@ -17,7 +17,7 @@ import type { Backend } from "./Backend";
 import { BackendContext } from "./context";
 import { errorText } from "../lib/errors";
 import { clearSigningOut, markSigningOut } from "./authIntent";
-import type { AccountEvent, Campaign, Me, MessageEvent, Recipient, SendOutcome, Template } from "../lib/types";
+import type { AccountEvent, Audience, Campaign, Me, MessageEvent, Recipient, SendOutcome, Template } from "../lib/types";
 
 const convex = new ConvexReactClient(import.meta.env.VITE_CONVEX_URL as string);
 
@@ -118,6 +118,8 @@ type ServerAccountEvent = FunctionReturnType<typeof api.settings.accountEvents>[
 function toAccountEvent(e: ServerAccountEvent): AccountEvent {
   return { _id: e._id, at: e.at, kind: e.field, title: e.summary, severity: e.severity };
 }
+
+const aud = (a: Audience) => ({ kind: a.kind, category: a.category, campaignId: a.kind === "failed" ? (a.campaignId as Id<"campaigns"> | undefined) : undefined });
 
 function toOutcome(r: FunctionReturnType<typeof api.inbox.sendText>): SendOutcome {
   return { status: r.status, errorCode: r.errorCode, errorMessage: r.errorMessage, rateLimited: r.rateLimited };
@@ -313,7 +315,7 @@ const backend: Backend = {
     return useMemo(
       () => ({
         preview: async (templateId, audience) => {
-          const p = await client.query(api.campaigns.preview, { templateId: tid(templateId), audience });
+          const p = await client.query(api.campaigns.preview, { templateId: tid(templateId), audience: aud(audience) });
           return {
             previewToken: p.previewToken,
             count: p.count,
@@ -326,7 +328,7 @@ const backend: Backend = {
           };
         },
         // previewToken ties the start to the preview the admin saw; a stale one is refused by the server
-        start: (templateId, audience, previewToken) => start({ templateId: tid(templateId), audience, previewToken: previewToken ?? "" }),
+        start: (templateId, audience, previewToken) => start({ templateId: tid(templateId), audience: aud(audience), previewToken: previewToken ?? "" }),
         pause: (id) => pause({ campaignId: kid(id) }),
         resume: (id) => resume({ campaignId: kid(id) }),
         retryFailed: (id) => retryFailed({ campaignId: kid(id) }),
@@ -380,6 +382,9 @@ const backend: Backend = {
     const markRead = useMutation(api.inbox.markRead);
     const sendText = useAction(api.inbox.sendText);
     const sendTemplate = useAction(api.inbox.sendTemplate);
+    const generateUploadUrl = useMutation(api.inbox.generateUploadUrl);
+    const sendMedia = useAction(api.inbox.sendMedia);
+    const retryMedia = useMutation(api.inbox.retryMedia);
     const deleteConversation = useMutation(api.inbox.deleteConversation);
     const deleteAll = useMutation(api.inbox.deleteAll);
     return useMemo(
@@ -388,6 +393,14 @@ const backend: Backend = {
         sendText: async (id, text) => toOutcome(await sendText({ conversationId: cid(id), text })),
         sendTemplate: async (id, templateId, confirmDuplicate) =>
           toOutcome(await sendTemplate({ conversationId: cid(id), templateId: tid(templateId), confirmDuplicate })),
+        sendMedia: async (id, file, caption) => {
+          const url = await generateUploadUrl({});
+          const res = await fetch(url, { method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file });
+          if (!res.ok) throw new Error("تعذّر رفع الملف؛ تحقق من الاتصال وحاول مرة أخرى");
+          const { storageId } = (await res.json()) as { storageId: Id<"_storage"> };
+          return toOutcome(await sendMedia({ conversationId: cid(id), storageId, caption: caption || undefined, filename: file.name || undefined }));
+        },
+        retryMedia: (messageId) => retryMedia({ messageId: messageId as Id<"messages"> }),
         deleteConversation: (id) => deleteConversation({ conversationId: cid(id) }),
         // The server works in small batches: keep calling until it says it is done.
         deleteAll: async (confirmPhrase) => {
@@ -402,7 +415,7 @@ const backend: Backend = {
           return total;
         },
       }),
-      [markRead, sendText, sendTemplate, deleteConversation, deleteAll],
+      [markRead, sendText, sendTemplate, deleteConversation, deleteAll, generateUploadUrl, sendMedia, retryMedia],
     );
   },
   useDeleteAllPreview(enabled) {

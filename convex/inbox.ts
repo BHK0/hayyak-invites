@@ -4,7 +4,7 @@
 // owner (assigneeId) is the owner linked to its email; anything outside the scope behaves exactly like
 // an id that does not exist. With no owner linked it sees nothing.
 import { v } from "convex/values";
-import { action, internalQuery, mutation, query } from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -23,6 +23,7 @@ import { ConvexError } from "convex/values";
 import { isTestModeOn, testRecipientSet } from "./lib/sendGuard";
 import { inFlightLive } from "./settings";
 import { TEMPLATE_UNCONFIRMED } from "./lib/templateContent";
+import { classifyUpload, MAX_CAPTION } from "./lib/media";
 
 const vScope = v.union(v.literal("all"), v.literal("none"), v.object({ assigneeId: v.id("assignees") }));
 const vFilter = v.union(
@@ -191,11 +192,30 @@ export const messages = query({
       .order("desc")
       .take(n);
     const names = await namesFor(ctx, rows.map((m) => (m.direction === "out" ? m.sentByEmail : undefined)));
+    const urls = new Map<string, string | null>();
+    for (const m of rows) {
+      if (m.media?.storageId && m.media.state === "done") urls.set(m._id, await ctx.storage.getUrl(m.media.storageId));
+    }
     return rows.reverse().map((m) => ({
       _id: m._id,
       direction: m.direction,
       kind: m.kind,
       body: m.body,
+      media: m.media
+        ? {
+            type: m.media.type,
+            mime: m.media.mime,
+            filename: m.media.filename,
+            caption: m.media.caption,
+            size: m.media.size,
+            // a stored file whose link is gone counts as failed
+            state: m.media.state === "done" && !urls.get(m._id) ? ("failed" as const) : m.media.state,
+            url: urls.get(m._id) ?? undefined,
+            canRetry: m.direction === "in" && !!m.media.waMediaId && m.media.state === "failed",
+          }
+        : undefined,
+      location: m.location,
+      contacts: m.contacts,
       buttons: m.buttons,
       buttonPayload: m.buttonPayload,
       status: m.status,
@@ -301,6 +321,8 @@ async function removeConversation(ctx: MutationCtx, conv: Doc<"conversations">, 
       const r = await ctx.db.get(m.recipientId);
       if (r && r.messageId === m._id) await ctx.db.patch(r._id, { messageId: undefined });
     }
+    // The attached file goes with its message.
+    if (m.media?.storageId) await ctx.storage.delete(m.media.storageId).catch(() => {});
     await ctx.db.delete(m._id);
     n += 1 + events.length;
   }
@@ -466,6 +488,80 @@ export const sendText = action({
       actorUserId: me.userId,
       conversationId,
     });
+  },
+});
+
+/** Where the chat uploads a file before sending it (anyone who may reply). */
+export const generateUploadUrl = mutation({
+  args: {},
+  handler: async (ctx) => {
+    await requireInboxAccess(ctx);
+    return await ctx.storage.generateUploadUrl();
+  },
+});
+
+export const uploadInfo = internalQuery({
+  args: { storageId: v.id("_storage") },
+  handler: async (ctx, { storageId }) => {
+    const f = await ctx.db.system.get(storageId);
+    return f ? { size: f.size, contentType: f.contentType } : null;
+  },
+});
+
+export const dropUpload = internalMutation({
+  args: { storageId: v.id("_storage") },
+  handler: async (ctx, { storageId }) => {
+    await ctx.storage.delete(storageId).catch(() => {});
+  },
+});
+
+/** Reply with a file (picture, video, sound or document). Same rules as a text reply: open 24-hour window, same send lock. */
+export const sendMedia = action({
+  args: { conversationId: v.id("conversations"), storageId: v.id("_storage"), caption: v.optional(v.string()), filename: v.optional(v.string()) },
+  handler: async (ctx, { conversationId, storageId, caption, filename }): Promise<SendResult> => {
+    const me = await requireInboxAccess(ctx);
+    const info = await ctx.runQuery(internal.inbox.uploadInfo, { storageId });
+    if (!info) throw userError("تعذّر رفع الملف؛ حاول مرة أخرى");
+    const drop = async (message: string): Promise<never> => {
+      await ctx.runMutation(internal.inbox.dropUpload, { storageId });
+      throw userError(message);
+    };
+    const kind = classifyUpload(info.contentType, info.size);
+    if (!kind.ok) return await drop(kind.reason);
+    const text = caption?.trim() || undefined;
+    if (text && text.length > MAX_CAPTION) return await drop(`الوصف أطول من ${MAX_CAPTION} حرفاً`);
+    const c = await ctx.runQuery(internal.inbox.conversationForSend, { conversationId, scope: me.scope });
+    if (!c) return await drop(NOT_FOUND);
+    if (!c.windowOpen) return await drop("مرّت 24 ساعة على آخر رسالة من هذا الرقم؛ لا يمكن إرسال ملف، أرسل قالباً معتمداً");
+    const result: SendResult = await ctx.runAction(internal.whatsapp.send.send, {
+      to: c.phone,
+      content: {
+        type: "media",
+        storageId,
+        mediaType: kind.type,
+        mime: info.contentType?.split(";")[0].trim() || undefined,
+        size: info.size,
+        caption: text,
+        filename: filename?.trim().slice(0, 240) || undefined,
+      },
+      sentByEmail: me.email,
+      actorUserId: me.userId,
+      conversationId,
+    });
+    return result;
+  },
+});
+
+/** Try again to bring a guest's file from WhatsApp (after a failed copy). */
+export const retryMedia = mutation({
+  args: { messageId: v.id("messages") },
+  handler: async (ctx, { messageId }) => {
+    const me = await requireInboxAccess(ctx);
+    const m = await ctx.db.get(messageId);
+    if (!m || !(await conversationInScope(ctx, await ctx.db.get(m.conversationId), me.scope))) throw userError(NOT_FOUND);
+    const ok: boolean = await ctx.runMutation(internal.whatsapp.media.retry, { messageId });
+    if (!ok) throw userError("لا يمكن إعادة تحميل هذا المرفق");
+    return null;
   },
 });
 

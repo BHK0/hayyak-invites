@@ -17,7 +17,13 @@ export type InboundMessage = {
   body: string;
   buttonPayload?: string;
   contextWaMessageId?: string;
+  media?: InboundMedia;
+  location?: { latitude: number; longitude: number; name?: string; address?: string };
+  contacts?: { name: string; phones: string[] }[];
 };
+
+export type MediaType = "image" | "video" | "audio" | "voice" | "document" | "sticker";
+export type InboundMedia = { type: MediaType; waMediaId?: string; mime?: string; filename?: string; caption?: string };
 
 export type StatusEvent = {
   /** waMessageId|status|provider timestamp: a repeat of the same event has the same key. */
@@ -86,7 +92,7 @@ export function metaTime(v: unknown, fallback: number): number {
   return n < 1e12 ? Math.round(n * 1000) : Math.round(n);
 }
 
-const MEDIA_LABEL: Record<string, string> = {
+export const MEDIA_LABEL: Record<string, string> = {
   image: "[صورة]",
   video: "[فيديو]",
   audio: "[مقطع صوتي]",
@@ -139,14 +145,42 @@ function parseInbound(m: Any, contacts: Any[], now: number): InboundMessage | nu
     case "voice":
     case "document":
     case "sticker": {
-      const caption = str(m[type]?.caption);
-      const label = MEDIA_LABEL[type];
-      return { ...base, kind: "media", body: caption ? `${label} ${caption}` : label };
+      // A voice note arrives as type "audio" with voice=true.
+      const o = m[type] ?? {};
+      const mediaType: MediaType = type === "audio" && o.voice === true ? "voice" : (type as MediaType);
+      const caption = str(o.caption)?.trim() || undefined;
+      const label = MEDIA_LABEL[mediaType];
+      return {
+        ...base,
+        kind: "media",
+        body: caption ? `${label} ${caption}` : label,
+        media: { type: mediaType, waMediaId: str(o.id), mime: str(o.mime_type)?.split(";")[0].trim(), filename: str(o.filename), caption },
+      };
     }
-    case "location":
-      return { ...base, kind: "other", body: "[موقع]" };
-    case "contacts":
-      return { ...base, kind: "other", body: "[جهة اتصال]" };
+    case "location": {
+      const l = m.location ?? {};
+      const latitude = Number(l.latitude);
+      const longitude = Number(l.longitude);
+      const name = str(l.name)?.trim() || undefined;
+      const ok = Number.isFinite(latitude) && Number.isFinite(longitude);
+      return {
+        ...base,
+        kind: "other",
+        body: name ? `[موقع] ${name}` : "[موقع]",
+        location: ok ? { latitude, longitude, name, address: str(l.address)?.trim() || undefined } : undefined,
+      };
+    }
+    case "contacts": {
+      const cards = (Array.isArray(m.contacts) ? m.contacts : [])
+        .map((c: Any) => ({
+          name: str(c?.name?.formatted_name) ?? [str(c?.name?.first_name), str(c?.name?.last_name)].filter(Boolean).join(" "),
+          phones: (Array.isArray(c?.phones) ? c.phones : []).map((ph: Any) => str(ph?.phone) ?? str(ph?.wa_id) ?? "").filter(Boolean).slice(0, 5),
+        }))
+        .filter((c: { name: string; phones: string[] }) => c.name || c.phones.length)
+        .slice(0, 10);
+      const first = cards[0]?.name;
+      return { ...base, kind: "other", body: first ? `[جهة اتصال] ${first}` : "[جهة اتصال]", contacts: cards.length ? cards : undefined };
+    }
     case "reaction":
       return { ...base, kind: "other", body: `[تفاعل ${str(m.reaction?.emoji) ?? ""}]`.replace(" ]", "]") };
     default:

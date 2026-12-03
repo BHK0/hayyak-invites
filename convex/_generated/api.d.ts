@@ -30,6 +30,7 @@ import type * as lib_errors from "../lib/errors.js";
 import type * as lib_google from "../lib/google.js";
 import type * as lib_greeting from "../lib/greeting.js";
 import type * as lib_hash from "../lib/hash.js";
+import type * as lib_media from "../lib/media.js";
 import type * as lib_metaErrors from "../lib/metaErrors.js";
 import type * as lib_mirror from "../lib/mirror.js";
 import type * as lib_people from "../lib/people.js";
@@ -51,6 +52,7 @@ import type * as sheet from "../sheet.js";
 import type * as templates from "../templates.js";
 import type * as users from "../users.js";
 import type * as whatsapp_graph from "../whatsapp/graph.js";
+import type * as whatsapp_media from "../whatsapp/media.js";
 import type * as whatsapp_send from "../whatsapp/send.js";
 import type * as whatsapp_webhook from "../whatsapp/webhook.js";
 
@@ -83,6 +85,7 @@ declare const fullApi: ApiFromModules<{
   "lib/google": typeof lib_google;
   "lib/greeting": typeof lib_greeting;
   "lib/hash": typeof lib_hash;
+  "lib/media": typeof lib_media;
   "lib/metaErrors": typeof lib_metaErrors;
   "lib/mirror": typeof lib_mirror;
   "lib/people": typeof lib_people;
@@ -104,6 +107,7 @@ declare const fullApi: ApiFromModules<{
   templates: typeof templates;
   users: typeof users;
   "whatsapp/graph": typeof whatsapp_graph;
+  "whatsapp/media": typeof whatsapp_media;
   "whatsapp/send": typeof whatsapp_send;
   "whatsapp/webhook": typeof whatsapp_webhook;
 }>;

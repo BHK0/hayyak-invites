@@ -44,6 +44,42 @@ function greeting(g: Doc<"guests">) {
   return g.greetingName?.trim() || g.name;
 }
 
+export const FAILED_GROUP_NO_CAMPAIGN = "الحملة المختارة غير موجودة أو كانت حملة تجربة";
+
+/**
+ * Guests whose send failed: in one campaign, the guests whose row there is "failed"; with no campaign,
+ * the guests whose LATEST row across real campaigns is "failed" (someone reached later is not in it).
+ * The duplicate rule still decides who is really sent to.
+ */
+async function failedGuestIds(ctx: QueryCtx, campaignId: Id<"campaigns"> | undefined): Promise<Set<Id<"guests">>> {
+  const out = new Set<Id<"guests">>();
+  if (campaignId) {
+    const c = await ctx.db.get(campaignId);
+    if (!c || c.testMode) throw userError(FAILED_GROUP_NO_CAMPAIGN);
+    const rows = await ctx.db
+      .query("campaignRecipients")
+      .withIndex("by_campaign_status", (q) => q.eq("campaignId", campaignId).eq("status", "failed"))
+      .collect();
+    for (const r of rows) out.add(r.guestId);
+    return out;
+  }
+  const latest = new Map<Id<"guests">, { at: number; failed: boolean }>();
+  for (const c of await ctx.db.query("campaigns").collect()) {
+    if (c.testMode) continue;
+    const rows = await ctx.db
+      .query("campaignRecipients")
+      .withIndex("by_campaign_status", (q) => q.eq("campaignId", c._id))
+      .collect();
+    for (const r of rows) {
+      const at = r._creationTime;
+      const seen = latest.get(r.guestId);
+      if (!seen || at > seen.at) latest.set(r.guestId, { at, failed: r.status === "failed" });
+    }
+  }
+  for (const [id, v] of latest) if (v.failed) out.add(id);
+  return out;
+}
+
 async function selectRecipients(ctx: QueryCtx, template: Doc<"templates">, audience: Doc<"campaigns">["audience"]) {
   if (audience.kind === "category" && (!audience.category || !isCategory(audience.category))) {
     throw userError("اختر الفئة");
@@ -52,7 +88,8 @@ async function selectRecipients(ctx: QueryCtx, template: Doc<"templates">, audie
   const testMode = isTestModeOn(settings?.testMode);
   if (audience.kind === "test" && !testMode) throw userError(TEST_GROUP_ONLY_IN_TEST_MODE);
   const all = await ctx.db.query("guests").collect();
-  const audienceGuests = all.filter((g) => !g.isTest && matchesAudience(g, audience));
+  const failed = audience.kind === "failed" && !testMode ? await failedGuestIds(ctx, audience.campaignId) : null;
+  const audienceGuests = all.filter((g) => !g.isTest && (failed ? failed.has(g._id) : matchesAudience(g, audience)));
   let candidates: Doc<"guests">[];
   if (testMode) {
     const test = testRecipientSet(process.env.WHATSAPP_TEST_RECIPIENT, settings?.extraTestRecipients);

@@ -137,10 +137,12 @@ export interface TemplateInput {
   buttons: TemplateButton[];
 }
 
-export type AudienceKind = "all" | "category" | "notSent" | "noAnswer" | "confirmed" | "declined" | "test";
+export type AudienceKind = "all" | "category" | "notSent" | "noAnswer" | "confirmed" | "declined" | "test" | "failed";
 export interface Audience {
   kind: AudienceKind;
   category?: string;
+  /** kind "failed": only the guests whose send failed in this campaign (all campaigns when absent) */
+  campaignId?: string;
 }
 
 export type CampaignStatus = "queued" | "running" | "paused" | "done";
@@ -296,12 +298,27 @@ export type MessageStatus =
   | "received";
 export type MessageKind = "text" | "template" | "button" | "interactive" | "media" | "other";
 
+export interface MessageMedia {
+  type: "image" | "video" | "audio" | "voice" | "document" | "sticker";
+  mime?: string;
+  filename?: string;
+  caption?: string;
+  size?: number;
+  /** pending: still being copied from WhatsApp */
+  state: "pending" | "done" | "failed" | "too_large";
+  url?: string;
+  canRetry?: boolean;
+}
+
 export interface Message {
   _id: string;
   direction: "in" | "out";
   kind: MessageKind;
   body: string;
   buttons?: string[];
+  media?: MessageMedia;
+  location?: { latitude: number; longitude: number; name?: string; address?: string };
+  contacts?: { name: string; phones: string[] }[];
   status: MessageStatus;
   errorCode?: string | number;
   errorArabic?: string;

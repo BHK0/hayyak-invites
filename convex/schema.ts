@@ -30,8 +30,10 @@ export const vAudienceKind = v.union(
   v.literal("declined"),
   // the test numbers; only valid while test mode is on
   v.literal("test"),
+  // guests whose latest campaign send failed (in one campaign when campaignId is set, else in any)
+  v.literal("failed"),
 );
-export const vAudience = v.object({ kind: vAudienceKind, category: v.optional(v.string()) });
+export const vAudience = v.object({ kind: vAudienceKind, category: v.optional(v.string()), campaignId: v.optional(v.id("campaigns")) });
 export const vCampaignStatus = v.union(
   v.literal("queued"),
   v.literal("running"),
@@ -67,6 +69,36 @@ export const vMessageKind = v.union(
   v.literal("media"),
   v.literal("other"),
 );
+/** The id of a message row (whatsapp/media.ts takes it from here). */
+export const vMessageId = v.id("messages");
+export const vMediaType = v.union(
+  v.literal("image"),
+  v.literal("video"),
+  v.literal("audio"),
+  v.literal("voice"),
+  v.literal("document"),
+  v.literal("sticker"),
+);
+/** A file on a message. Inbound: WhatsApp's media id, copied into our storage by whatsapp/media.ts. Outbound: our stored upload. */
+export const vMedia = v.object({
+  type: vMediaType,
+  mime: v.optional(v.string()),
+  filename: v.optional(v.string()),
+  caption: v.optional(v.string()),
+  waMediaId: v.optional(v.string()),
+  storageId: v.optional(v.id("_storage")),
+  size: v.optional(v.number()),
+  /** pending: not copied yet; done: in storage; failed / too_large: not copied */
+  state: v.union(v.literal("pending"), v.literal("done"), v.literal("failed"), v.literal("too_large")),
+  attempts: v.optional(v.number()),
+});
+export const vLocation = v.object({
+  latitude: v.number(),
+  longitude: v.number(),
+  name: v.optional(v.string()),
+  address: v.optional(v.string()),
+});
+export const vContactCard = v.object({ name: v.string(), phones: v.array(v.string()) });
 export const vMessageStatus = v.union(
   v.literal("queued"),
   v.literal("dispatching"),
@@ -329,6 +361,9 @@ export default defineSchema({
     body: v.string(),
     buttons: v.optional(v.array(v.string())),
     buttonPayload: v.optional(v.string()),
+    media: v.optional(vMedia),
+    location: v.optional(vLocation),
+    contacts: v.optional(v.array(vContactCard)),
     waMessageId: v.optional(v.string()),
     status: vMessageStatus,
     errorCode: v.optional(v.string()),

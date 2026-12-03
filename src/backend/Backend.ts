@@ -110,6 +110,10 @@ export interface Backend {
     markRead(conversationId: string): Promise<unknown>;
     sendText(conversationId: string, text: string): Promise<SendOutcome>;
     sendTemplate(conversationId: string, templateId: string, confirmDuplicate?: boolean): Promise<SendOutcome>;
+    /** reply with a file (picture, video, sound, document); needs the open 24-hour window like text */
+    sendMedia(conversationId: string, file: File, caption?: string): Promise<SendOutcome>;
+    /** try again to bring a guest's file from WhatsApp */
+    retryMedia(messageId: string): Promise<unknown>;
     /** admin only: the conversation with its messages; refused when it holds a real template send */
     deleteConversation(conversationId: string): Promise<unknown>;
     /** admin only: every test conversation and test campaign (needs the typed phrase) */
