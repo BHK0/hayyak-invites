@@ -148,7 +148,8 @@ export function AppShell() {
         <main
           className={cx(
             "mx-auto w-full",
-            isInbox ? "min-h-0 max-w-6xl flex-1 lg:px-8 lg:py-6" : "max-w-5xl px-4 pb-28 lg:px-8 lg:pb-12",
+            // the chats page fills the screen edge to edge, as WhatsApp does
+            isInbox ? "min-h-0 flex-1" : "max-w-5xl px-4 pb-28 lg:px-8 lg:pb-12",
           )}
         >
           <ErrorBoundary resetKey={loc.pathname} gutter={isInbox}>
@@ -215,7 +216,7 @@ export function InboxOnlyHeader({ className }: { className?: string }) {
   const { signOut } = useBackend().useAuthActions();
   return (
     <header className={cx("border-b border-line bg-surface", className)}>
-      <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-2.5 lg:px-8">
+      <div className="flex items-center gap-3 px-4 py-2.5 lg:px-5">
         <Wordmark className="text-[30px]" />
         <div className="min-w-0 flex-1 border-s border-line ps-3">
           <p className="text-[13px] leading-5 text-muted">محادثات فقط</p>
@@ -245,7 +246,7 @@ export function InboxShell() {
         <InboxTestStrip />
       </QuietBoundary>
       <InboxOnlyHeader className={cx(inChat && "hidden lg:block")} />
-      <main className="mx-auto min-h-0 w-full max-w-6xl flex-1 lg:px-8 lg:py-6">
+      <main className="min-h-0 w-full flex-1">
         <ErrorBoundary resetKey={loc.pathname} gutter>
           {assignee ? (
             <Outlet />

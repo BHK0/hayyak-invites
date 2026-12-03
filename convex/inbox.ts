@@ -104,14 +104,26 @@ export const conversations = query({
     if (filter?.kind === "mine") out = me.assignee ? out.filter((c) => c.assigneeId === me.assignee!.id) : [];
     if (filter?.kind === "assignee") out = out.filter((c) => c.assigneeId === filter.assigneeId);
     const s = (search ?? "").trim();
-    if (!s) return out;
-    const digits = s.replace(/\D/g, "");
-    return out.filter(
-      (c) =>
-        (c.guestName ?? "").includes(s) ||
-        (c.profileName ?? "").includes(s) ||
-        c.lastPreview.includes(s) ||
-        (digits.length >= 3 && (c.phone.includes(digits) || ("0" + c.phone.slice(3)).includes(digits))),
+    if (s) {
+      const digits = s.replace(/\D/g, "");
+      out = out.filter(
+        (c) =>
+          (c.guestName ?? "").includes(s) ||
+          (c.profileName ?? "").includes(s) ||
+          c.lastPreview.includes(s) ||
+          (digits.length >= 3 && (c.phone.includes(digits) || ("0" + c.phone.slice(3)).includes(digits))),
+      );
+    }
+    // The list shows the latest message the way WhatsApp does: ticks before a message we sent.
+    return await Promise.all(
+      out.map(async (c) => {
+        const last = await ctx.db
+          .query("messages")
+          .withIndex("by_conversation", (q) => q.eq("conversationId", c._id))
+          .order("desc")
+          .first();
+        return { ...c, lastDirection: last?.direction, lastStatus: last?.status };
+      }),
     );
   },
 });

@@ -1,15 +1,41 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowRight, FileText, FlaskConical, Lock, MessagesSquare, Paperclip, Reply, Search, SendHorizontal, Trash2, X } from "lucide-react";
+import {
+  ArrowRight,
+  Ban,
+  Camera,
+  ChevronDown,
+  CircleAlert,
+  CircleHelp,
+  Clock,
+  FileText,
+  FlaskConical,
+  Headphones,
+  Info,
+  Lock,
+  MapPin,
+  MessagesSquare,
+  Mic,
+  MoreVertical,
+  Paperclip,
+  Search,
+  SendHorizontal,
+  Sticker,
+  Tag,
+  Trash2,
+  User,
+  Video,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
-import { Avatar, Badge, Button, Chip, ConfirmSheet, EmptyState, ErrorNote, FadeRow, IconButton, ListSkeleton, Sheet, Spinner } from "../components/ui";
+import { Button, ConfirmSheet, EmptyState, ErrorNote, FadeRow, Sheet, Spinner } from "../components/ui";
 import { useRun, useToast } from "../components/toast";
-import { BodyWithName, ChatBackdrop, MessageText, WaBubble } from "../components/WaBubble";
+import { BodyWithName, BubbleButtons, BubbleTail, ChatBackdrop, MessageText, WaBubble } from "../components/WaBubble";
 import { MessageTimeline } from "../components/MessageTimeline";
-import { MessageMedia, sizeText } from "../components/MessageMedia";
+import { isVisual, MessageMedia, sizeText, WaAvatar } from "../components/MessageMedia";
 import { classifyUpload } from "../../convex/lib/media";
 import { InboxOnlyHeader } from "../components/AppShell";
-import { StateIcon } from "../components/status";
 import { cx, formatStamp, formatTime, toLocalPhone, windowHoursLeft, windowOpen } from "../lib/format";
 import { hoursText } from "../lib/arabic";
 import { ConvexError } from "convex/values";
@@ -21,6 +47,24 @@ import type { Conversation, InboxFilter, Message } from "../lib/types";
 const titleOf = (c: Conversation) => c.guestName ?? c.profileName ?? toLocalPhone(c.phone);
 const filterKey = (f: InboxFilter) => (f.kind === "category" ? `c:${f.category}` : f.kind === "assignee" ? `a:${f.assigneeId}` : f.kind);
 const sameFilter = (a: InboxFilter, b: InboxFilter) => filterKey(a) === filterKey(b);
+
+/** A filter pill as in WhatsApp's chat list: grey, and pale green when chosen. */
+function WaChip({ active, onClick, count, children }: { active: boolean; onClick: () => void; count?: number; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      className={cx(
+        "inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[14.5px] whitespace-nowrap transition-colors",
+        active ? "bg-wa-chip font-medium text-wa-chip-ink" : "bg-wa-field text-[#54656f] hover:bg-[#e7eaed]",
+      )}
+    >
+      {children}
+      {count !== undefined && <span className="num">{count}</span>}
+    </button>
+  );
+}
 
 export function InboxScreen() {
   const { id } = useParams();
@@ -40,119 +84,120 @@ export function InboxScreen() {
   const filtered = !!search.trim() || filter.kind !== "all";
 
   return (
-    <div className="h-full lg:grid lg:grid-cols-[360px_minmax(0,1fr)] lg:gap-4">
-      <div
-        className={cx(
-          "h-full min-h-0 overflow-y-auto px-4 pb-6 lg:rounded-card lg:border lg:border-line lg:bg-surface lg:px-0 lg:pb-0",
-          id && "hidden lg:block",
-        )}
-      >
-        <div className="lg:px-4">
-          <header className="pt-5 pb-3 lg:pt-4">
-            <h1 className="text-[24px] leading-9 font-bold lg:text-[20px]">المحادثات</h1>
-          </header>
-          <div className="relative">
-            <Search className="pointer-events-none absolute start-3.5 top-1/2 size-5 -translate-y-1/2 text-muted" aria-hidden />
-            <input
-              type="search"
-              className="field ps-11"
-              placeholder="ابحث بالاسم أو الرقم"
-              aria-label="بحث في المحادثات"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-          <div className="mt-2.5 mb-3" role="toolbar" aria-label="تصفية المحادثات">
-            <FadeRow>
-              <Chip active={filter.kind === "all"} onClick={() => setFilter({ kind: "all" })}>
-                الكل
-              </Chip>
-              <Chip active={filter.kind === "unread"} onClick={() => setFilter({ kind: "unread" })} count={filters?.unread}>
-                غير مقروءة
-              </Chip>
-              {filters?.mine !== undefined && (
-                <Chip active={filter.kind === "mine"} onClick={() => setFilter({ kind: "mine" })} count={filters.mine}>
-                  ضيوفي
-                </Chip>
-              )}
-              {filters?.categories.map((x) => {
-                const f: InboxFilter = { kind: "category", category: x.category };
-                return (
-                  <Chip key={x.category} active={sameFilter(filter, f)} onClick={() => setFilter(f)} count={x.count}>
-                    {x.category}
-                  </Chip>
-                );
-              })}
-              {filters?.assignees?.map((x) => {
-                const f: InboxFilter = { kind: "assignee", assigneeId: x.assigneeId };
-                return (
-                  <Chip key={x.assigneeId} active={sameFilter(filter, f)} onClick={() => setFilter(f)} count={x.count}>
-                    {x.name}
-                  </Chip>
-                );
-              })}
-            </FadeRow>
-          </div>
-        </div>
-        {conversations === undefined ? (
-          <ListSkeleton rows={6} />
-        ) : conversations.length === 0 ? (
-          <EmptyState
-            icon={<MessagesSquare className="size-6" />}
-            title={filtered ? "لا نتائج" : "لا توجد محادثات بعد"}
-            text={
-              filter.kind === "unread"
-                ? "قرأت كل الرسائل."
-                : filtered
-                  ? "لا محادثة تطابق البحث أو التصفية."
-                  : "تظهر هنا ردود الضيوف وأي رسالة تصل إلى رقم الحساب."
-            }
-          />
-        ) : (
-          <ul className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface lg:rounded-none lg:border-x-0 lg:border-b-0">
-            {conversations.map((c) => (
-              <li key={c._id}>
-                {isAdmin ? (
-                  <SwipeToDelete onDelete={() => setToDelete(c)}>
-                    <ConversationRow c={c} active={c._id === id} showOwner />
-                  </SwipeToDelete>
-                ) : (
-                  <ConversationRow c={c} active={c._id === id} showOwner={!isInbox} />
+    <div className="wa h-full bg-white lg:grid lg:grid-cols-[minmax(340px,400px)_minmax(0,1fr)] xl:grid-cols-[440px_minmax(0,1fr)]">
+      <div className={cx("flex h-full min-h-0 flex-col bg-white lg:border-e lg:border-wa-line", id && "hidden lg:flex")}>
+        <header className="flex min-h-14 shrink-0 items-center px-4 pt-2 lg:min-h-[60px] lg:pt-0">
+          <h1 className="text-[26px] leading-9 font-bold lg:text-[22px]">المحادثات</h1>
+        </header>
+        <div className="min-h-0 flex-1 overflow-y-auto pb-24 lg:pb-0">
+          <div className="px-4 pt-1 lg:px-3">
+            <div className="relative">
+              <Search className="pointer-events-none absolute start-3.5 top-1/2 size-[18px] -translate-y-1/2 text-wa-2" aria-hidden />
+              <input
+                type="search"
+                className="h-10 w-full rounded-full bg-wa-field ps-11 pe-4 text-[16px] text-wa-ink outline-none placeholder:text-wa-2 focus:bg-white focus:ring-2 focus:ring-wa lg:text-[15px]"
+                placeholder="ابحث بالاسم أو الرقم"
+                aria-label="بحث في المحادثات"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <div className="mt-2.5 mb-1.5" role="toolbar" aria-label="تصفية المحادثات">
+              <FadeRow>
+                <WaChip active={filter.kind === "all"} onClick={() => setFilter({ kind: "all" })}>
+                  الكل
+                </WaChip>
+                <WaChip active={filter.kind === "unread"} onClick={() => setFilter({ kind: "unread" })} count={filters?.unread || undefined}>
+                  غير مقروءة
+                </WaChip>
+                {filters?.mine !== undefined && (
+                  <WaChip active={filter.kind === "mine"} onClick={() => setFilter({ kind: "mine" })} count={filters.mine}>
+                    ضيوفي
+                  </WaChip>
                 )}
-              </li>
-            ))}
-          </ul>
-        )}
+                {filters?.categories.map((x) => {
+                  const f: InboxFilter = { kind: "category", category: x.category };
+                  return (
+                    <WaChip key={x.category} active={sameFilter(filter, f)} onClick={() => setFilter(f)} count={x.count}>
+                      {x.category}
+                    </WaChip>
+                  );
+                })}
+                {filters?.assignees?.map((x) => {
+                  const f: InboxFilter = { kind: "assignee", assigneeId: x.assigneeId };
+                  return (
+                    <WaChip key={x.assigneeId} active={sameFilter(filter, f)} onClick={() => setFilter(f)} count={x.count}>
+                      {x.name}
+                    </WaChip>
+                  );
+                })}
+              </FadeRow>
+            </div>
+          </div>
+          {conversations === undefined ? (
+            <RowsSkeleton />
+          ) : conversations.length === 0 ? (
+            <EmptyState
+              icon={<MessagesSquare className="size-6" />}
+              title={filtered ? "لا نتائج" : "لا توجد محادثات بعد"}
+              text={
+                filter.kind === "unread"
+                  ? "قرأت كل الرسائل."
+                  : filtered
+                    ? "لا محادثة تطابق البحث أو التصفية."
+                    : "تظهر هنا ردود الضيوف وأي رسالة تصل إلى رقم الحساب."
+              }
+            />
+          ) : (
+            <ul>
+              {conversations.map((c) => (
+                <li key={c._id}>
+                  {isAdmin ? (
+                    <SwipeToDelete onDelete={() => setToDelete(c)}>
+                      <ConversationRow c={c} active={c._id === id} showOwner />
+                    </SwipeToDelete>
+                  ) : (
+                    <ConversationRow c={c} active={c._id === id} showOwner={!isInbox} />
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </div>
 
       <div className={cx("h-full min-h-0", !id && "hidden lg:block")}>
         {id ? (
           everything === undefined ? (
-            <div className="flex h-full items-center justify-center">
-              <Spinner className="size-7" />
+            <div className="wa-wallpaper flex h-full items-center justify-center">
+              <Spinner className="size-7 text-wa-2" />
             </div>
           ) : current ? (
             <ChatView key={current._id} c={current} onDelete={isAdmin ? () => setToDelete(current) : undefined} />
           ) : (
-            <div className="flex h-full flex-col lg:items-center lg:justify-center lg:rounded-card lg:border lg:border-line lg:bg-surface">
+            <div className="flex h-full flex-col bg-[#f7f5f3] lg:items-center lg:justify-center">
               {/* on phones the chat route hides the inbox-only header; this screen keeps it */}
               {isInbox && <InboxOnlyHeader className="lg:hidden" />}
               <div className="flex flex-1 items-center justify-center">
-              <EmptyState
-                icon={<MessagesSquare className="size-6" />}
-                title="المحادثة غير موجودة"
-                action={
-                  <Link to="/inbox" className="font-medium text-pine">
-                    كل المحادثات
-                  </Link>
-                }
-              />
+                <EmptyState
+                  icon={<MessagesSquare className="size-6" />}
+                  title="المحادثة غير موجودة"
+                  action={
+                    <Link to="/inbox" className="font-medium text-wa-deep">
+                      كل المحادثات
+                    </Link>
+                  }
+                />
               </div>
             </div>
           )
         ) : (
-          <div className="flex h-full items-center justify-center rounded-card border border-dashed border-line-strong">
-            <p className="text-[15px] text-muted">اختر محادثة لعرضها</p>
+          <div className="flex h-full flex-col items-center justify-center bg-[#f7f5f3] px-8 text-center">
+            <span className="flex size-24 items-center justify-center rounded-full bg-white text-wa shadow-sm">
+              <MessagesSquare className="size-11" strokeWidth={1.4} aria-hidden />
+            </span>
+            <p className="mt-6 text-[28px] leading-10 font-light text-[#41525d]">محادثات الضيوف</p>
+            <p className="mt-2 max-w-md text-[15px] leading-6 text-wa-2">اختر محادثة من القائمة لقراءة رسائلها والرد عليها.</p>
           </div>
         )}
       </div>
@@ -178,6 +223,22 @@ export function InboxScreen() {
   );
 }
 
+function RowsSkeleton() {
+  return (
+    <div aria-busy="true" aria-label="جارٍ التحميل">
+      {Array.from({ length: 7 }, (_, i) => (
+        <div key={i} className="flex items-center gap-3 px-3 py-3">
+          <div className="skeleton size-12 !rounded-full" />
+          <div className="flex-1 space-y-2.5">
+            <div className="skeleton h-4" style={{ width: `${45 + ((i * 17) % 35)}%` }} />
+            <div className="skeleton h-3 w-2/3" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 const SWIPE_WIDTH = 84;
 
 /** WhatsApp-style: drag the row sideways to uncover a delete button behind it (touch screens; admins only). */
@@ -199,14 +260,14 @@ function SwipeToDelete({ children, onDelete }: { children: React.ReactNode; onDe
           setDx(0);
           onDelete();
         }}
-        className="absolute inset-y-0 left-0 flex flex-col items-center justify-center gap-0.5 bg-no text-[12px] font-semibold text-white"
+        className="absolute inset-y-0 left-0 flex flex-col items-center justify-center gap-0.5 bg-[#ea0038] text-[12px] font-semibold text-white"
         style={{ width: SWIPE_WIDTH }}
       >
         <Trash2 className="size-5" aria-hidden />
         حذف
       </button>
       <div
-        className={cx("relative bg-surface", !dragging && "transition-transform duration-200")}
+        className={cx("relative bg-white", !dragging && "transition-transform duration-200")}
         style={{ transform: `translateX(${dx}px)`, touchAction: "pan-y" }}
         onTouchStart={(e) => {
           const t = e.touches[0];
@@ -249,45 +310,108 @@ function SwipeToDelete({ children, onDelete }: { children: React.ReactNode; onDe
   );
 }
 
-/** A row like WhatsApp's chat list: name, last message, time, unread count. (The reply window lives in the chat.) */
+/* ---------------- Ticks ---------------- */
+
+type OutState = "queued" | "dispatching" | "sent" | "delivered" | "read" | "failed" | "blocked" | "uncertain";
+const isOutState = (s: Message["status"] | undefined): s is OutState => !!s && s !== "received";
+
+/** WhatsApp's marks: one grey tick sent, two grey delivered, two blue read; a clock while waiting. */
+function Ticks({ state, className, onDark }: { state: OutState; className?: string; onDark?: boolean }) {
+  const grey = onDark ? "text-white" : "text-wa-3";
+  if (state === "queued" || state === "dispatching") return <Clock className={cx("size-[13px] shrink-0", grey, className)} aria-label={STATE_LABEL[state]} />;
+  if (state === "failed") return <CircleAlert className={cx("size-[14px] shrink-0 text-[#ea0038]", className)} aria-label={STATE_LABEL.failed} />;
+  if (state === "blocked") return <Ban className={cx("size-[13px] shrink-0 text-[#56605b]", className)} aria-label={STATE_LABEL.blocked} />;
+  if (state === "uncertain") return <CircleHelp className={cx("size-[14px] shrink-0 text-warn", className)} aria-label={STATE_LABEL.uncertain} />;
+  return (
+    <svg
+      viewBox="0 0 16 11"
+      width="16"
+      height="11"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      role="img"
+      aria-label={STATE_LABEL[state]}
+      className={cx("shrink-0", state === "read" ? "text-wa-tick" : grey, className)}
+    >
+      {state === "sent" ? (
+        <path d="M3.4 5.6 6.8 9.3 13 1.7" />
+      ) : (
+        <>
+          <path d="M0.9 5.6 4.3 9.3 10.5 1.7" />
+          <path d="M7.6 8.2 8.7 9.3 14.9 1.7" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+/* ---------------- Chat list ---------------- */
+
+const PREVIEW_ICON: Record<string, LucideIcon> = {
+  "صورة": Camera,
+  "فيديو": Video,
+  "رسالة صوتية": Mic,
+  "مقطع صوتي": Headphones,
+  "مستند": FileText,
+  "ملصق": Sticker,
+  "موقع": MapPin,
+  "جهة اتصال": User,
+};
+
+/** The stored preview marks a file as "[صورة] caption": WhatsApp shows a small icon and the caption (or the kind). */
+function previewParts(text: string | undefined): { Icon?: LucideIcon; text: string } {
+  const m = /^\[([^\]]+)\]\s*(.*)$/.exec(text ?? "");
+  if (!m || !PREVIEW_ICON[m[1]]) return { text: text ?? "" };
+  return { Icon: PREVIEW_ICON[m[1]], text: m[2] || m[1] };
+}
+
+/** A row like WhatsApp's chat list: picture, name, time, the last message with its ticks, unread count. */
 function ConversationRow({ c, active, showOwner }: { c: Conversation; active: boolean; showOwner: boolean }) {
+  const unread = c.unreadCount > 0;
+  const { Icon, text } = previewParts(c.lastPreview);
   return (
     <Link
       to={`/inbox/${c._id}`}
       aria-current={active ? "page" : undefined}
-      className={cx("flex items-center gap-3 px-4 py-3", active ? "bg-pine-soft" : "hover:bg-paper")}
+      className={cx("flex items-stretch ps-3", active ? "lg:bg-wa-field" : "hover:bg-wa-hover")}
     >
-      <Avatar name={titleOf(c)} />
-      <span className="min-w-0 flex-1">
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span className={cx("min-w-0 truncate text-[15px]", c.unreadCount ? "font-bold" : "font-medium")}>{titleOf(c)}</span>
-          {!c.guestId && (
-            <Badge tone="wait" className="shrink-0 text-[11px] leading-5">
-              ليس ضيفًا
-            </Badge>
-          )}
-          {c.guestIsTest && (
-            <Badge tone="brass" className="shrink-0 text-[11px] leading-5">
-              تجربة
-            </Badge>
-          )}
-        </span>
-        <span className={cx("block truncate text-[14px]", c.unreadCount ? "text-ink" : "text-muted")}>{c.lastPreview ?? " "}</span>
-        {showOwner && c.assigneeName && <span className="block truncate text-[12px] text-muted">مسؤول: {c.assigneeName}</span>}
+      <span className="flex shrink-0 items-center pe-3">
+        <WaAvatar className="size-[50px]" />
       </span>
-      <span className="flex shrink-0 flex-col items-end gap-1">
-        <span className={cx("text-[12px]", c.unreadCount ? "font-semibold text-pine" : "text-muted")}>
-          {c.lastMessageAt ? formatStamp(c.lastMessageAt) : ""}
-        </span>
-        {c.unreadCount > 0 ? (
-          <span
-            className="min-w-5 rounded-full bg-pine px-1.5 text-center text-[12px] leading-5 font-semibold text-white tabular-nums"
-            aria-label={`${c.unreadCount} غير مقروءة`}
-          >
-            {c.unreadCount}
+      <span className="flex min-h-[74px] min-w-0 flex-1 flex-col justify-center border-b border-wa-line py-2.5 pe-4">
+        <span className="flex items-baseline gap-2">
+          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            <span className={cx("min-w-0 truncate text-[17px] leading-6 lg:text-[16px]", unread && "font-semibold")}>{titleOf(c)}</span>
+            {!c.guestId && <span className="shrink-0 rounded bg-wa-field px-1.5 text-[11px] leading-[18px] text-[#54656f]">ليس ضيفًا</span>}
+            {c.guestIsTest && <span className="shrink-0 rounded bg-brass-soft px-1.5 text-[11px] leading-[18px] text-[#6b4e12]">تجربة</span>}
           </span>
-        ) : (
-          <span className="h-5" aria-hidden />
+          <span className={cx("shrink-0 text-[12px] leading-4", unread ? "font-medium text-wa" : "text-wa-2")}>
+            {c.lastMessageAt ? formatStamp(c.lastMessageAt) : ""}
+          </span>
+        </span>
+        <span className="mt-0.5 flex items-center gap-2">
+          <span className={cx("flex min-w-0 flex-1 items-center gap-1 text-[14.5px] leading-5", unread ? "text-[#3b4a54]" : "text-wa-2")}>
+            {c.lastDirection === "out" && isOutState(c.lastStatus) && <Ticks state={c.lastStatus} />}
+            {Icon && <Icon className="size-4 shrink-0" aria-hidden />}
+            <span className="truncate">{text || " "}</span>
+          </span>
+          {unread && (
+            <span
+              className="min-w-5 shrink-0 rounded-full bg-wa px-1.5 text-center text-[12px] leading-5 font-semibold text-white tabular-nums"
+              aria-label={`${c.unreadCount} غير مقروءة`}
+            >
+              {c.unreadCount}
+            </span>
+          )}
+        </span>
+        {showOwner && c.assigneeName && (
+          <span className="mt-0.5 flex items-center gap-1 text-[12px] leading-4 text-wa-3">
+            <Tag className="size-3 shrink-0" aria-hidden />
+            <span className="truncate">{c.assigneeName}</span>
+          </span>
         )}
       </span>
     </Link>
@@ -296,118 +420,19 @@ function ConversationRow({ c, active, showOwner }: { c: Conversation; active: bo
 
 /* ---------------- Chat ---------------- */
 
-const dayFmt = new Intl.DateTimeFormat("ar-SA-u-nu-latn-ca-gregory", { weekday: "long", day: "numeric", month: "long" });
-
-type OutState = "queued" | "dispatching" | "sent" | "delivered" | "read" | "failed" | "blocked" | "uncertain";
-const isOutState = (s: Message["status"]): s is OutState => s !== "received";
-
-function Bubble({ m, onInspect, latestOut, onRetryMedia }: { m: Message; onInspect: () => void; latestOut: boolean; onRetryMedia?: () => void }) {
-  const out = m.direction === "out";
-  // a file, place or contact card has its own controls, so the bubble itself is not one big button
-  const rich = !!(m.media || m.location || m.contacts?.length);
-  const blocked = m.status === "blocked";
-  const bad = m.status === "failed" || blocked || m.status === "uncertain";
-  const inner = (
-    <>
-      {m.kind === "template" && (
-        <span className={cx("mb-1 flex items-center gap-1 text-[12px] font-medium", blocked ? "text-muted" : "text-pine")}>
-          <FileText className="size-3.5" aria-hidden />
-          قالب
-        </span>
-      )}
-      {m.kind === "button" && (
-        <span className="mb-0.5 flex items-center gap-1 text-[12px] font-medium text-[#027eb5]">
-          <Reply className="size-3.5" aria-hidden />
-          ضغط زر
-        </span>
-      )}
-      {rich ? (
-        <MessageMedia m={m} onRetry={onRetryMedia} />
-      ) : m.kind === "media" ? (
-        <span className="text-[15px] text-muted italic">{m.body || "مرفق (صورة أو ملف)"}</span>
-      ) : m.body ? (
-        <span dir="auto" className={cx("block text-[15px] leading-7 [overflow-wrap:anywhere]", blocked ? "text-ink-2" : "text-[#111b21]")}>
-          <MessageText body={m.body} />
-        </span>
-      ) : (
-        <span className="text-[15px] text-muted">رسالة غير مدعومة</span>
-      )}
-      <span
-        className={cx("mt-0.5 flex flex-wrap items-center justify-end gap-x-1.5 text-[12px] text-[#3e4c53]", out && rich && "cursor-pointer")}
-        {...(out && rich ? { role: "button", tabIndex: 0, onClick: onInspect, "aria-label": "عرض حالة الرسالة" } : {})}
-      >
-        {out && senderName(m) && <span className="truncate">{senderName(m)}</span>}
-        <span>{formatTime(m.createdAt)}</span>
-        {out && isOutState(m.status) && (
-          // every outgoing message says its state in words; ticks never carry the meaning alone
-          <span
-            className={cx(
-              "inline-flex items-center gap-0.5",
-              m.status === "failed" && "font-semibold text-no",
-              m.status === "uncertain" && "font-semibold text-warn",
-              blocked && "font-semibold text-ink-2",
-              m.status === "read" && "text-[#0f6aa8]",
-              latestOut && "font-semibold",
-            )}
-          >
-            <StateIcon state={m.status} className="size-4" />
-            {STATE_LABEL[m.status]}
-          </span>
-        )}
-      </span>
-    </>
-  );
-  const bubbleClass = cx(
-    "block max-w-[85%] rounded-2xl px-3 pt-1.5 pb-1 text-start sm:max-w-[70%]",
-    !out
-      ? "rounded-ss-sm bg-bubble-in shadow-[0_1px_0.5px_rgba(0,0,0,0.13)]"
-      : blocked
-        ? "rounded-se-sm border border-dashed border-[#9aa39e] bg-[#eef0ee]"
-        : "rounded-se-sm bg-bubble-out shadow-[0_1px_0.5px_rgba(0,0,0,0.13)]",
-    m.status === "failed" && "ring-1 ring-no/40",
-    m.status === "uncertain" && "ring-1 ring-st-uncertain/60",
-  );
-  const mutedButtons = m.status === "failed" || blocked;
-  return (
-    <div className={cx("flex flex-col", out ? "items-end" : "items-start")}>
-      {out && !rich ? (
-        <button type="button" onClick={onInspect} className={bubbleClass} aria-label="عرض حالة الرسالة">
-          {inner}
-        </button>
-      ) : (
-        <div className={bubbleClass}>{inner}</div>
-      )}
-      {m.buttons && m.buttons.length > 0 && (
-        // a record of the quick replies the guest saw, not buttons for the organiser
-        <div className={cx("mt-1 w-full max-w-[85%] sm:max-w-[70%]", mutedButtons && "opacity-50 grayscale")}>
-          <p className="mb-1 text-[11px] leading-4 text-[#5b6a72]">{mutedButtons ? "أزرار لم تظهر للضيف" : "أزرار ظهرت للضيف"}</p>
-          <ul className="flex flex-wrap justify-start gap-1.5">
-            {m.buttons.map((x, i) => (
-              <li
-                key={i}
-                className="inline-flex items-center gap-1 rounded-full border border-dashed border-[#9fb3bd] px-2.5 text-[13px] leading-6 text-[#3f6f8a] select-none"
-              >
-                <Reply className="size-3" aria-hidden />
-                {x}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {bad && out && (
-        <ErrorNote
-          className="mt-1 w-full max-w-[85%] sm:max-w-[70%]"
-          tone={m.status === "failed" ? "no" : m.status === "uncertain" ? "warn" : "wait"}
-          arabic={
-            m.errorArabic ??
-            arabicError(m.errorCode, m.errorMessage, blocked ? "blocked" : m.status === "uncertain" ? "uncertain" : "failed")
-          }
-          code={m.errorCode}
-          raw={m.errorMessage}
-        />
-      )}
-    </div>
-  );
+const weekdayFmt = new Intl.DateTimeFormat("ar-SA-u-nu-latn-ca-gregory", { weekday: "long" });
+const fullDateFmt = new Intl.DateTimeFormat("ar-SA-u-nu-latn-ca-gregory", { day: "numeric", month: "long", year: "numeric" });
+const startOfDay = (ts: number) => {
+  const d = new Date(ts);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+};
+/** The day chip, as WhatsApp words it: today, yesterday, the weekday for the past week, then the date. */
+function dayLabel(ts: number, now: number): string {
+  const days = Math.round((startOfDay(now) - startOfDay(ts)) / 86_400_000);
+  if (days <= 0) return "اليوم";
+  if (days === 1) return "أمس";
+  if (days < 7) return weekdayFmt.format(ts);
+  return fullDateFmt.format(ts);
 }
 
 /** Arabic display name of the sender; never an email. */
@@ -416,6 +441,162 @@ function senderName(m: Message): string | undefined {
   if (m.sentByEmail === "auto-reply") return "رد تلقائي";
   return undefined;
 }
+/** Each sender keeps one colour, as names do in a WhatsApp group. */
+const NAME_COLOURS = ["#0b7a5c", "#1f6fb2", "#a3408f", "#b05a12", "#6a4fb3", "#b23b55"];
+function nameColour(name: string): string {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
+  return NAME_COLOURS[h % NAME_COLOURS.length];
+}
+
+function Bubble({
+  m,
+  first,
+  quoted,
+  onInspect,
+  onRetryMedia,
+}: {
+  m: Message;
+  /** first of a run from the same sender: it carries the tail (and the sender's name) */
+  first: boolean;
+  /** the message a pressed button answers, shown as WhatsApp shows a reply */
+  quoted?: Message;
+  onInspect: () => void;
+  onRetryMedia?: () => void;
+}) {
+  const out = m.direction === "out";
+  const media = m.media;
+  // a file, place or contact card has its own controls, so the bubble itself is not one big button
+  const rich = !!(media || m.location || m.contacts?.length);
+  const visual = isVisual(media);
+  const sticker = media?.type === "sticker" && media.state === "done" && !!media.url;
+  const blocked = m.status === "blocked";
+  const bad = out && (m.status === "failed" || blocked || m.status === "uncertain");
+  const name = out && first ? senderName(m) : undefined;
+  const inspect = out
+    ? {
+        role: "button" as const,
+        tabIndex: 0,
+        onClick: onInspect,
+        title: "عرض حالة الرسالة",
+        onKeyDown: (e: React.KeyboardEvent) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          e.preventDefault();
+          onInspect();
+        },
+      }
+    : {};
+
+  const meta = (where: "float" | "row" | "overlay") => (
+    <span
+      dir="rtl"
+      className={cx(
+        "inline-flex h-[15px] items-center gap-[3px] text-[11px] leading-[15px] font-normal whitespace-nowrap select-none",
+        where === "float" && "float-left mt-[7px] mr-3 -mb-[3px]",
+        where === "overlay" ? "absolute bottom-1 left-1.5 text-white" : "text-wa-2",
+        out && rich && "cursor-pointer",
+      )}
+      {...(out && rich ? inspect : {})}
+    >
+      <span>{formatTime(m.createdAt)}</span>
+      {out && isOutState(m.status) && (
+        <>
+          <Ticks state={m.status} onDark={where === "overlay"} />
+          {/* a state WhatsApp has no tick for is also said in words */}
+          {bad && (
+            <span className={cx("font-semibold", m.status === "failed" ? "text-[#c4002c]" : m.status === "uncertain" ? "text-warn" : "text-ink-2")}>
+              {STATE_LABEL[m.status]}
+            </span>
+          )}
+        </>
+      )}
+    </span>
+  );
+
+  const width = "max-w-[82%] lg:max-w-[65%]";
+  const textSize = "text-[16px] leading-[22px] lg:text-[15px] lg:leading-[21px]";
+  const mutedButtons = m.status === "failed" || blocked;
+
+  if (sticker) {
+    return (
+      <div className={cx("flex flex-col", out ? "items-end" : "items-start")}>
+        <img src={media!.url} alt="ملصق" loading="lazy" className="size-36 object-contain" />
+        <span className="mt-0.5 rounded-full bg-white/90 px-2 py-0.5 shadow-sm">{meta("row")}</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className={cx("flex flex-col", out ? "items-end" : "items-start")}>
+      <div
+        className={cx(
+          "relative flow-root rounded-lg text-start",
+          width,
+          !out
+            ? "bg-bubble-in shadow-[0_1px_0.5px_rgba(11,20,26,0.13)]"
+            : blocked
+              ? "border border-dashed border-[#9aa39e] bg-[#eef0ee]"
+              : "bg-bubble-out shadow-[0_1px_0.5px_rgba(11,20,26,0.13)]",
+          first && !blocked && (out ? "rounded-tl-none" : "rounded-tr-none"),
+          visual ? "w-[330px] p-[3px]" : rich ? "p-1.5" : "px-[9px] pt-1.5 pb-2",
+          m.status === "failed" && "ring-1 ring-[#ea0038]/45",
+          m.status === "uncertain" && "ring-1 ring-st-uncertain/70",
+          out && !rich && "cursor-pointer",
+        )}
+        {...(out && !rich ? inspect : {})}
+      >
+        {first && !blocked && <BubbleTail side={out ? "out" : "in"} />}
+        {name && (
+          <span
+            className={cx("block text-[12.5px] leading-[18px] font-medium", rich && "px-1.5 pb-0.5")}
+            style={{ color: name === "رد تلقائي" ? "#667781" : nameColour(name) }}
+          >
+            {name}
+          </span>
+        )}
+        {quoted && (
+          <span className="mb-1 block overflow-hidden rounded-md border-r-4 border-[#06cf9c] bg-[#111b21]/[0.06] px-2.5 py-1.5">
+            <span className="block text-[12.5px] leading-[18px] font-medium text-[#049a74]">أنت</span>
+            <span className="line-clamp-2 block text-[13.5px] leading-[19px] text-wa-2">{quoted.body}</span>
+          </span>
+        )}
+        {rich ? (
+          <MessageMedia m={m} onRetry={onRetryMedia} meta={meta} />
+        ) : m.kind === "media" ? (
+          <span className={cx("block text-wa-2 italic", textSize)}>
+            {m.body || "مرفق (صورة أو ملف)"}
+            {meta("float")}
+          </span>
+        ) : m.body ? (
+          <span dir="auto" className={cx("block [overflow-wrap:anywhere]", textSize, blocked && "text-ink-2")}>
+            <MessageText body={m.body} after={meta("float")} />
+          </span>
+        ) : (
+          <span className={cx("block text-wa-2", textSize)}>
+            رسالة غير مدعومة
+            {meta("float")}
+          </span>
+        )}
+        {m.buttons && m.buttons.length > 0 && (
+          // a record of the quick replies the guest saw (WhatsApp shows them the same way to the sender)
+          <BubbleButtons buttons={m.buttons} muted={mutedButtons} />
+        )}
+      </div>
+      {bad && (
+        <ErrorNote
+          className={cx("mt-1 w-full", width)}
+          tone={m.status === "failed" ? "no" : m.status === "uncertain" ? "warn" : "wait"}
+          arabic={m.errorArabic ?? arabicError(m.errorCode, m.errorMessage, blocked ? "blocked" : m.status === "uncertain" ? "uncertain" : "failed")}
+          code={m.errorCode}
+          raw={m.errorMessage}
+        />
+      )}
+    </div>
+  );
+}
+
+type Row = { kind: "unread"; key: string; count: number } | { kind: "msg"; key: string; m: Message; first: boolean; quoted?: Message };
+type Day = { key: string; label: string; rows: Row[] };
 
 function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
   const b = useBackend();
@@ -428,7 +609,16 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
   const [text, setText] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   const fileKind = file ? classifyUpload(file.type, file.size) : null;
+  const isImage = !!fileKind?.ok && fileKind.type === "image";
+  const thumb = useMemo(() => (file && isImage ? URL.createObjectURL(file) : null), [file, isImage]);
+  useEffect(
+    () => () => {
+      if (thumb) URL.revokeObjectURL(thumb);
+    },
+    [thumb],
+  );
   const pickFile = (f: File | undefined) => {
     if (!f) return;
     const k = classifyUpload(f.type, f.size);
@@ -436,8 +626,9 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
     setFile(f);
   };
   const [tplOpen, setTplOpen] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [inspect, setInspect] = useState<Message | null>(null);
-  const scroller = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 60_000);
@@ -450,25 +641,90 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
   const filters = b.useInboxFilters();
   const testBlocked = !!filters?.testMode && !c.guestIsTest && !c.isTestNumber;
 
+  // how many were unread when the chat was opened: WhatsApp marks where they start
+  const unreadAtOpen = useRef(c.unreadCount);
+  const unreadFrom = useRef<string | null | undefined>(undefined);
+  const [unreadShown, setUnreadShown] = useState(true);
+  if (messages && unreadFrom.current === undefined) {
+    const ins = messages.filter((m) => m.direction === "in");
+    unreadFrom.current = unreadAtOpen.current > 0 ? (ins[Math.max(0, ins.length - unreadAtOpen.current)]?._id ?? null) : null;
+  }
+
   useEffect(() => {
     if (c.unreadCount > 0) markRead(c._id).catch(() => {});
   }, [c._id, c.unreadCount, markRead]);
 
+  const today = startOfDay(now);
+  const days = useMemo(() => {
+    const out: Day[] = [];
+    const list = messages ?? [];
+    let prev: Message | undefined;
+    list.forEach((m, i) => {
+      const day = startOfDay(m.createdAt);
+      const newDay = !prev || startOfDay(prev.createdAt) !== day;
+      if (newDay) out.push({ key: `d${day}`, label: dayLabel(m.createdAt, today), rows: [] });
+      const rows = out[out.length - 1].rows;
+      const unreadHere = unreadShown && unreadFrom.current === m._id;
+      if (unreadHere) rows.push({ kind: "unread", key: "unread", count: unreadAtOpen.current });
+      const first = newDay || unreadHere || !prev || prev.direction !== m.direction || (m.direction === "out" && senderName(prev) !== senderName(m));
+      let quoted: Message | undefined;
+      if (m.direction === "in" && m.kind === "button") {
+        for (let j = i - 1; j >= 0 && !quoted; j--) if (list[j].direction === "out" && list[j].buttons?.includes(m.body)) quoted = list[j];
+      }
+      rows.push({ kind: "msg", key: m._id, m, first, quoted });
+      prev = m;
+    });
+    return out;
+  }, [messages, unreadShown, today]);
+
+  /* Scrolling: open at the unread mark (or the end), then stay at the end while new content arrives unless the reader has scrolled up. */
+  const scroller = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const unreadMark = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const placed = useRef(false);
+  const [away, setAway] = useState(false);
+  const toEnd = (smooth?: boolean) => {
+    const el = scroller.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  };
+  const loaded = messages !== undefined;
+  const lastId = messages?.[messages.length - 1]?._id;
+  const lastOut = messages?.[messages.length - 1]?.direction === "out";
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages?.length]);
-
-  const latestOutId = useMemo(() => [...(messages ?? [])].reverse().find((m) => m.direction === "out")?._id, [messages]);
-  const grouped = useMemo(() => {
-    const out: Array<{ day: string; items: Message[] }> = [];
-    for (const m of messages ?? []) {
-      const day = dayFmt.format(m.createdAt);
-      if (out.length && out[out.length - 1].day === day) out[out.length - 1].items.push(m);
-      else out.push({ day, items: [m] });
+    if (!el || !loaded) return;
+    if (!placed.current) {
+      placed.current = true;
+      const mark = unreadMark.current;
+      if (mark && mark.offsetTop - 72 < el.scrollHeight - el.clientHeight) {
+        el.scrollTop = Math.max(0, mark.offsetTop - 72);
+        stick.current = false;
+        setAway(true);
+      } else toEnd();
+      return;
     }
-    return out;
-  }, [messages]);
+    if (stick.current || lastOut) toEnd();
+  }, [lastId, lastOut, loaded]);
+  useEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    // pictures that finish loading, or the keyboard opening, must not push the latest message out of view
+    const ro = new ResizeObserver(() => {
+      if (stick.current) toEnd();
+    });
+    if (content.current) ro.observe(content.current);
+    if (scroller.current) ro.observe(scroller.current);
+    return () => ro.disconnect();
+  }, [loaded]);
+
+  // the reply box grows with its text
+  useLayoutEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+    el.style.overflowY = el.scrollHeight > 132 ? "auto" : "hidden";
+  }, [text, open]);
 
   const send = async () => {
     const t = text.trim();
@@ -477,6 +733,7 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
         const r = await run("send", () => sendMedia(c._id, file, t || undefined));
         setFile(null);
         setText("");
+        setUnreadShown(false);
         report(r, "أُرسل الملف");
       } catch {
         /* toast shown */
@@ -488,127 +745,196 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
       const r = await run("send", () => sendText(c._id, t));
       // the message is stored either way (blocked/failed show in the chat), so never resend by accident
       setText("");
+      setUnreadShown(false);
       report(r, "أُرسل الرد");
     } catch {
       /* toast shown */
     }
   };
 
+  // under the name, where WhatsApp says "online" or "last seen": whether a free reply is possible now
+  const windowText = testBlocked
+    ? "الإرسال متوقف في وضع التجربة"
+    : open
+      ? `متاح للرد · باقٍ ${hoursText(windowHoursLeft(c.lastInboundAt!, now))}`
+      : canTemplate
+        ? "نافذة الرد مغلقة · قالب فقط"
+        : "نافذة الرد مغلقة";
+  const iconButton = "inline-flex size-[46px] shrink-0 items-center justify-center rounded-full text-[#54656f] hover:text-wa-ink disabled:opacity-35";
+  const shadow = "shadow-[0_1px_0.5px_rgba(11,20,26,0.13)]";
+
   return (
-    <div className="flex h-full flex-col bg-chat lg:overflow-hidden lg:rounded-card lg:border lg:border-line">
-      <header className="flex items-center gap-2 border-b border-line bg-surface px-2 py-2 lg:px-4">
+    <div className="wa-wallpaper flex h-full flex-col">
+      <header className="relative z-20 flex min-h-[58px] shrink-0 items-center gap-1 border-b border-wa-line bg-white ps-1 pe-1 lg:min-h-[60px] lg:ps-4">
         <button
           type="button"
           onClick={() => nav("/inbox")}
-          className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-sunk lg:hidden"
+          className="inline-flex h-11 w-9 shrink-0 items-center justify-center rounded-full text-wa-ink lg:hidden"
           aria-label="العودة إلى المحادثات"
         >
-          <ArrowRight className="size-5" />
+          <ArrowRight className="size-6" />
         </button>
-        <Avatar name={titleOf(c)} className="size-9 text-[14px]" />
-        <div className="min-w-0 flex-1">
-          {/* long names wrap to two lines so similar names can be told apart at a glance */}
-          <p className="line-clamp-2 text-[16px] leading-6 font-semibold [overflow-wrap:anywhere]" title={titleOf(c)}>
-            {titleOf(c)}
-          </p>
-          <p className="flex flex-wrap items-center gap-x-2 text-[12px] text-muted">
-            <span className="tabular-nums">{toLocalPhone(c.phone)}</span>
-            {c.guestIsTest && (
-              <Badge tone="brass" className="text-[11px] leading-5">
-                تجربة
-              </Badge>
-            )}
-            {c.guestCategory && <span>{c.guestCategory}</span>}
-            {!c.guestId && <span>ليس في قائمة الضيوف</span>}
-          </p>
-        </div>
-        <span
-          className={cx(
-            "max-w-[46%] shrink-0 rounded-lg px-2 py-0.5 text-center text-[12px] leading-5 font-medium",
-            open && !testBlocked ? "bg-ok-soft text-ok" : "bg-sunk text-muted",
-          )}
+        <button type="button" onClick={() => setInfoOpen(true)} className="flex min-w-0 flex-1 items-center gap-2.5 py-1.5 text-start" title="معلومات المحادثة">
+          <WaAvatar className="size-10" />
+          <span className="min-w-0 flex-1">
+            <span className="flex min-w-0 items-center gap-1.5">
+              {/* a long name wraps to a second line: the family name at its end is what tells guests apart */}
+              <span className="line-clamp-2 text-[16.5px] leading-[21px] font-medium [overflow-wrap:anywhere]">{titleOf(c)}</span>
+              {c.guestIsTest && <span className="shrink-0 rounded bg-brass-soft px-1.5 text-[11px] leading-[18px] text-[#6b4e12]">تجربة</span>}
+            </span>
+            <span className="block truncate text-[12.5px] leading-[18px] text-wa-2">
+              <span className={cx(open && !testBlocked && "text-wa-deep")}>{windowText}</span>
+              <span aria-hidden> · </span>
+              <span className="num">{toLocalPhone(c.phone)}</span>
+            </span>
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMenuOpen((v) => !v)}
+          className={iconButton}
+          aria-label="خيارات المحادثة"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
         >
-          {testBlocked ? (
-            <>
-              <span className="block">{open ? "النافذة مفتوحة" : "النافذة مغلقة"}</span>
-              <span className="block font-normal">الإرسال متوقف</span>
-            </>
-          ) : open ? (
-            <>
-              <span className="block">النافذة مفتوحة</span>
-              <span className="block font-normal">باقٍ {hoursText(windowHoursLeft(c.lastInboundAt!, now))}</span>
-            </>
-          ) : (
-            <>
-              <span className="block">النافذة مغلقة</span>
-              <span className="block font-normal">{canTemplate ? "قالب فقط" : "لا رد حر"}</span>
-            </>
-          )}
-        </span>
-        {onDelete && (
-          <IconButton label="حذف المحادثة" tone="danger" onClick={onDelete} className="-me-1">
-            <Trash2 className="size-5" />
-          </IconButton>
+          <MoreVertical className="size-[22px]" />
+        </button>
+        {menuOpen && (
+          <>
+            <button type="button" className="fixed inset-0 z-30 cursor-default" aria-label="إغلاق القائمة" onClick={() => setMenuOpen(false)} />
+            <div
+              role="menu"
+              className="anim-pop absolute end-2 top-[52px] z-40 min-w-52 origin-top-left rounded-xl bg-white py-2 shadow-[0_2px_5px_rgba(11,20,26,0.26),0_2px_10px_rgba(11,20,26,0.16)]"
+            >
+              <MenuItem
+                icon={<Info className="size-5" />}
+                onClick={() => {
+                  setMenuOpen(false);
+                  setInfoOpen(true);
+                }}
+              >
+                معلومات المحادثة
+              </MenuItem>
+              {canTemplate && (
+                <MenuItem
+                  icon={<FileText className="size-5" />}
+                  disabled={testBlocked}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setTplOpen(true);
+                  }}
+                >
+                  إرسال قالب
+                </MenuItem>
+              )}
+              {onDelete && (
+                <MenuItem
+                  icon={<Trash2 className="size-5" />}
+                  danger
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onDelete();
+                  }}
+                >
+                  حذف المحادثة
+                </MenuItem>
+              )}
+            </div>
+          </>
         )}
       </header>
 
-      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-3 py-3 lg:px-6">
-        {messages === undefined ? (
-          <div className="flex h-full items-center justify-center">
-            <Spinner className="size-6" />
-          </div>
-        ) : messages.length === 0 ? (
-          <p className="mt-10 text-center text-[14px] text-muted">لا رسائل في هذه المحادثة بعد.</p>
-        ) : (
-          <div className="space-y-1.5">
-            {grouped.map((g, gi) => (
-              <Fragment key={`${g.day}-${gi}`}>
-                <p className="mx-auto my-3 w-fit rounded-lg bg-surface/90 px-3 py-0.5 text-[12px] text-ink-2 shadow-sm">{g.day}</p>
-                {g.items.map((m) => (
-                  <Bubble
-                    key={m._id}
-                    m={m}
-                    latestOut={m._id === latestOutId}
-                    onInspect={() => setInspect(m)}
-                    onRetryMedia={() => void run("retryMedia", () => retryMedia(m._id)).catch(() => {})}
-                  />
-                ))}
-              </Fragment>
-            ))}
-          </div>
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scroller}
+          className="h-full overflow-y-auto"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+            stick.current = gap < 80;
+            setAway(gap > 220);
+          }}
+        >
+          {messages === undefined ? (
+            <div className="flex h-full items-center justify-center">
+              <Spinner className="size-6 text-wa-2" />
+            </div>
+          ) : messages.length === 0 ? (
+            <p className={cx("mx-auto mt-10 w-fit rounded-lg bg-white/95 px-3 py-1.5 text-center text-[13px] text-wa-2", shadow)}>لا رسائل في هذه المحادثة بعد.</p>
+          ) : (
+            <div ref={content} className="px-[18px] pt-1 pb-2 lg:px-[6%]">
+              {days.map((d) => (
+                <section key={d.key}>
+                  <p className={cx("sticky top-1.5 z-10 mx-auto my-3 w-fit rounded-lg bg-white/95 px-3 py-[5px] text-[12.5px] leading-[17px] text-[#54656f]", shadow)}>
+                    {d.label}
+                  </p>
+                  {d.rows.map((it) =>
+                    it.kind === "unread" ? (
+                      <div key={it.key} ref={unreadMark} className="-mx-[18px] my-3 bg-white/55 py-1.5 text-center lg:-mx-[6.82%]">
+                        <span className={cx("inline-block rounded-full bg-white px-4 py-1 text-[12.5px] leading-[17px] text-[#54656f]", shadow)}>{unreadText(it.count)}</span>
+                      </div>
+                    ) : (
+                      <div key={it.key} className={it.first ? "mt-3" : "mt-0.5"}>
+                        <Bubble
+                          m={it.m}
+                          first={it.first}
+                          quoted={it.quoted}
+                          onInspect={() => setInspect(it.m)}
+                          onRetryMedia={() => void run("retryMedia", () => retryMedia(it.m._id)).catch(() => {})}
+                        />
+                      </div>
+                    ),
+                  )}
+                </section>
+              ))}
+            </div>
+          )}
+        </div>
+        {away && (
+          <button
+            type="button"
+            onClick={() => toEnd(true)}
+            className="absolute bottom-3 left-3 flex size-10 items-center justify-center rounded-full bg-white text-[#54656f] shadow-[0_1px_1px_rgba(11,20,26,0.06),0_2px_5px_rgba(11,20,26,0.2)] lg:left-5"
+            aria-label="الانتقال إلى آخر رسالة"
+          >
+            <ChevronDown className="size-6" />
+          </button>
         )}
       </div>
 
-      <div className="pb-safe border-t border-line bg-surface px-3 py-2.5 lg:px-4">
+      <div className="pb-safe shrink-0">
         {testBlocked && open && (
-          <p
-            role="status"
-            className="mb-2 flex items-start gap-2 rounded-lg bg-brass-soft px-3 py-2 text-[13px] leading-5 font-medium text-[#5e430f]"
-          >
+          <p role="status" className="mx-2 mb-1.5 flex items-start gap-2 rounded-xl bg-brass-soft px-3 py-2 text-[13px] leading-5 font-medium text-[#5e430f] shadow-sm lg:mx-4">
             <FlaskConical className="mt-0.5 size-4 shrink-0 text-brass" aria-hidden />
             وضع التجربة مفعّل: الإرسال إلى هذا الرقم متوقف.
           </p>
         )}
         {open && file && (
-          <div className="mb-2 flex items-center gap-2 rounded-xl border border-line bg-paper px-3 py-2">
-            <Paperclip className="size-4 shrink-0 text-muted" aria-hidden />
+          <div className={cx("mx-1.5 mb-1.5 flex items-center gap-2.5 rounded-2xl bg-white py-2 ps-2.5 pe-1 lg:mx-4", shadow)}>
+            {thumb ? (
+              <img src={thumb} alt="" className="size-11 shrink-0 rounded-lg object-cover" />
+            ) : (
+              <span className="flex size-11 shrink-0 items-center justify-center rounded-lg bg-wa-field text-wa-2">
+                <FileText className="size-6" strokeWidth={1.5} aria-hidden />
+              </span>
+            )}
             <span className="min-w-0 flex-1">
-              <span dir="auto" className="block truncate text-[14px] font-medium">
+              <span dir="auto" className="block truncate text-[14.5px] leading-5 font-medium">
                 {file.name}
               </span>
-              <span className="block text-[12px] text-muted">
+              <span className="block text-[12px] leading-[18px] text-wa-2">
                 {fileKind?.ok ? { image: "يُرسل صورة", video: "يُرسل فيديو", audio: "يُرسل مقطعًا صوتيًا", document: "يُرسل ملفًا" }[fileKind.type] : ""}
                 {" · "}
                 {sizeText(file.size)}
               </span>
             </span>
-            <IconButton label="إزالة الملف" onClick={() => setFile(null)}>
+            <button type="button" onClick={() => setFile(null)} className={iconButton} aria-label="إزالة الملف">
               <X className="size-5" />
-            </IconButton>
+            </button>
           </div>
         )}
         {open ? (
-          <div className="flex items-end gap-2">
+          <div className="flex items-end gap-1.5 px-1.5 pb-1.5 lg:px-4 lg:pb-3">
             <input
               ref={picker}
               type="file"
@@ -618,62 +944,67 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
                 e.target.value = "";
               }}
             />
-            <button
-              type="button"
-              disabled={testBlocked || busy === "send"}
-              onClick={() => picker.current?.click()}
-              className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-sunk disabled:opacity-35"
-              aria-label="إرفاق ملف"
-              title="إرفاق صورة أو فيديو أو ملف"
-            >
-              <Paperclip className="size-5" />
-            </button>
-            {canTemplate && (
+            <div className={cx("flex min-h-[46px] min-w-0 flex-1 items-end rounded-[23px] bg-white", shadow)}>
+              {canTemplate && (
+                <button type="button" disabled={testBlocked} onClick={() => setTplOpen(true)} className={iconButton} aria-label="إرسال قالب" title="إرسال قالب">
+                  <FileText className="size-[22px]" strokeWidth={1.8} />
+                </button>
+              )}
+              <textarea
+                ref={input}
+                rows={1}
+                disabled={testBlocked}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && window.matchMedia("(min-width: 1024px)").matches) {
+                    e.preventDefault();
+                    void send();
+                  }
+                }}
+                placeholder={
+                  testBlocked
+                    ? "الرد متوقف في وضع التجربة"
+                    : file
+                      ? fileKind?.ok && fileKind.type === "audio"
+                        ? "المقطع الصوتي يُرسل بلا نص"
+                        : "أضف وصفًا (اختياري)"
+                      : "اكتب رسالة"
+                }
+                aria-label="نص الرد"
+                className={cx(
+                  "min-w-0 flex-1 resize-none bg-transparent py-[11px] text-[16px] leading-6 text-wa-ink outline-none placeholder:text-wa-3 disabled:cursor-not-allowed",
+                  !canTemplate && "ps-4",
+                )}
+              />
               <button
                 type="button"
-                disabled={testBlocked}
-                onClick={() => setTplOpen(true)}
-                className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-sunk disabled:opacity-35"
-                aria-label="إرسال قالب"
-                title="إرسال قالب"
+                disabled={testBlocked || busy === "send"}
+                onClick={() => picker.current?.click()}
+                className={iconButton}
+                aria-label="إرفاق ملف"
+                title="إرفاق صورة أو فيديو أو ملف"
               >
-                <FileText className="size-5" />
+                <Paperclip className="size-[22px]" strokeWidth={1.8} />
               </button>
-            )}
-            <textarea
-              rows={1}
-              disabled={testBlocked}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && window.matchMedia("(min-width: 1024px)").matches) {
-                  e.preventDefault();
-                  void send();
-                }
-              }}
-              placeholder={testBlocked ? "الرد متوقف في وضع التجربة" : file ? (fileKind?.ok && fileKind.type === "audio" ? "المقطع الصوتي يُرسل بلا نص" : "أضف وصفًا (اختياري)") : "اكتب ردًا"}
-              aria-label="نص الرد"
-              className="field max-h-36 min-h-11 flex-1 resize-none py-2.5 leading-6 [field-sizing:content]"
-            />
+            </div>
             <button
               type="button"
               onClick={send}
               disabled={testBlocked || (!text.trim() && !file) || busy === "send"}
               className={cx(
-                "inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-pine text-white",
-                testBlocked ? "disabled:bg-line-strong" : "disabled:bg-pine/40",
+                "inline-flex size-[46px] shrink-0 items-center justify-center rounded-full text-white",
+                shadow,
+                testBlocked ? "bg-[#a9b4ba]" : "bg-wa",
               )}
               aria-label="إرسال"
             >
-              {busy === "send" ? <Spinner className="size-5 text-white" /> : <SendHorizontal className="size-5 -scale-x-100" />}
+              {busy === "send" ? <Spinner className="size-5 text-white" /> : <SendHorizontal className="size-[22px] -scale-x-100 fill-current" strokeWidth={1.2} />}
             </button>
           </div>
         ) : testBlocked ? (
           // window closed AND test mode: one notice, no template offer beside a button that would not work
-          <p
-            role="status"
-            className="flex items-start gap-2 rounded-lg bg-brass-soft px-3 py-2.5 text-[14px] leading-6 text-[#5e430f]"
-          >
+          <p role="status" className="mx-2 mb-2 flex items-start gap-2 rounded-xl bg-brass-soft px-3 py-2.5 text-[14px] leading-6 text-[#5e430f] shadow-sm lg:mx-4">
             <FlaskConical className="mt-1 size-4 shrink-0 text-brass" aria-hidden />
             <span>
               <span className="block font-medium">وضع التجربة مفعّل: الإرسال إلى هذا الرقم متوقف.</span>
@@ -685,26 +1016,126 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
             </span>
           </p>
         ) : (
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <p className="flex flex-1 items-start gap-2 text-[14px] leading-6 text-ink-2">
-              <Lock className="mt-1 size-4 shrink-0 text-muted" aria-hidden />
+          // where WhatsApp says "you can't send messages here": why, and the one thing that works
+          <div className="border-t border-wa-line bg-white px-4 py-3 text-center">
+            <p className="mx-auto max-w-lg text-[13.5px] leading-[21px] text-wa-2">
+              <Lock className="me-1 mb-0.5 inline size-3.5" aria-hidden />
               {(c.lastInboundAt
                 ? "مرّ أكثر من 24 ساعة على آخر رسالة من هذا الرقم، فلا يسمح واتساب بالرد الحر."
-                : "لم يكتب هذا الرقم بعد، فلا يسمح واتساب بالرد الحر.") +
-                (canTemplate ? " يمكنك إرسال قالب معتمد." : " إرسال القوالب للمنظّم فقط.")}
+                : "لم يكتب هذا الرقم بعد، فلا يسمح واتساب بالرد الحر.") + (canTemplate ? " يمكنك إرسال قالب معتمد." : " إرسال القوالب للمنظّم فقط.")}
             </p>
             {canTemplate && (
-              <Button size="sm" icon={<FileText className="size-[18px]" />} onClick={() => setTplOpen(true)}>
+              <button
+                type="button"
+                onClick={() => setTplOpen(true)}
+                className="mt-2.5 inline-flex min-h-10 items-center gap-2 rounded-full bg-wa px-5 text-[15px] font-medium text-white hover:bg-[#189a57]"
+              >
+                <FileText className="size-[18px]" aria-hidden />
                 إرسال قالب
-              </Button>
+              </button>
             )}
           </div>
         )}
       </div>
 
       {canTemplate && <SendTemplateSheet open={tplOpen} onClose={() => setTplOpen(false)} c={c} />}
+      <ChatInfoSheet open={infoOpen} onClose={() => setInfoOpen(false)} c={c} windowText={windowText} onDelete={onDelete} />
       <MessageTimeline open={!!inspect} messageId={inspect?._id} onClose={() => setInspect(null)} />
     </div>
+  );
+}
+
+function unreadText(n: number): string {
+  if (n === 1) return "رسالة واحدة غير مقروءة";
+  if (n === 2) return "رسالتان غير مقروءتين";
+  return `${n} ${n <= 10 ? "رسائل" : "رسالة"} غير مقروءة`;
+}
+
+function MenuItem({
+  icon,
+  children,
+  onClick,
+  danger,
+  disabled,
+}: {
+  icon: ReactNode;
+  children: ReactNode;
+  onClick: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      disabled={disabled}
+      onClick={onClick}
+      className={cx(
+        "flex min-h-11 w-full items-center gap-3 px-4 text-start text-[15px] hover:bg-wa-hover disabled:opacity-40",
+        danger ? "text-[#c4002c]" : "text-wa-ink",
+      )}
+    >
+      <span className={danger ? "" : "text-[#54656f]"}>{icon}</span>
+      {children}
+    </button>
+  );
+}
+
+/** What WhatsApp shows when the name at the top is tapped: who this is, and what can be done with the chat. */
+function ChatInfoSheet({
+  open,
+  onClose,
+  c,
+  windowText,
+  onDelete,
+}: {
+  open: boolean;
+  onClose: () => void;
+  c: Conversation;
+  windowText: string;
+  onDelete?: () => void;
+}) {
+  const rows: Array<[string, ReactNode]> = [["حالة الرد", windowText]];
+  if (c.guestCategory) rows.push(["الفئة", c.guestCategory]);
+  if (c.assigneeName) rows.push(["المسؤول", c.assigneeName]);
+  if (c.profileName && c.profileName !== titleOf(c)) rows.push(["الاسم في واتساب", <span dir="auto">{c.profileName}</span>]);
+  return (
+    <Sheet open={open} onClose={onClose} title="معلومات المحادثة">
+      <div className="wa">
+        <div className="flex flex-col items-center pb-4 text-center">
+          <WaAvatar className="size-24" />
+          <p className="mt-3 text-[21px] leading-8 font-medium [overflow-wrap:anywhere]">{titleOf(c)}</p>
+          <p className="num text-[16px] leading-6 text-wa-2">{toLocalPhone(c.phone)}</p>
+          {(c.guestIsTest || !c.guestId) && (
+            <p className="mt-1.5 flex flex-wrap justify-center gap-1.5">
+              {c.guestIsTest && <span className="rounded bg-brass-soft px-2 text-[12px] leading-6 text-[#6b4e12]">تجربة</span>}
+              {!c.guestId && <span className="rounded bg-wa-field px-2 text-[12px] leading-6 text-[#54656f]">ليس في قائمة الضيوف</span>}
+            </p>
+          )}
+        </div>
+        <dl className="divide-y divide-wa-line border-y border-wa-line">
+          {rows.map(([k, v]) => (
+            <div key={k} className="flex items-baseline justify-between gap-4 py-3">
+              <dt className="shrink-0 text-[14px] text-wa-2">{k}</dt>
+              <dd className="min-w-0 text-end text-[15px] [overflow-wrap:anywhere]">{v}</dd>
+            </div>
+          ))}
+        </dl>
+        {onDelete && (
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onDelete();
+            }}
+            className="mt-2 flex min-h-12 w-full items-center gap-3 rounded-lg px-1 text-[15.5px] text-[#c4002c] hover:bg-[#fdecef]"
+          >
+            <Trash2 className="size-5" aria-hidden />
+            حذف المحادثة
+          </button>
+        )}
+      </div>
+    </Sheet>
   );
 }
 

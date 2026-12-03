@@ -49,10 +49,22 @@
   --color-st-blocked: #5f6864;
   --color-st-uncertain: #d4962a;
 
-  /* WhatsApp-like chat surfaces, softened to sit in the palette */
-  --color-chat: #ece6dc;
-  --color-bubble-out: #d9f2d0;
+  /* The chats page looks like WhatsApp itself: its greens, greys, wallpaper and bubbles */
+  --color-chat: #efeae2;
+  --color-bubble-out: #d9fdd3;
   --color-bubble-in: #ffffff;
+  --color-wa: #1daa61;
+  --color-wa-deep: #008069;
+  --color-wa-ink: #111b21;
+  --color-wa-2: #667781;
+  --color-wa-3: #8696a0;
+  --color-wa-line: #e9edef;
+  --color-wa-field: #f0f2f5;
+  --color-wa-hover: #f5f6f6;
+  --color-wa-chip: #d9fdd3;
+  --color-wa-chip-ink: #15603e;
+  --color-wa-tick: #53bdeb;
+  --color-wa-link: #027eb5;
 
   --radius-card: 1rem;
   --radius-sheet: 1.5rem;
@@ -197,4 +209,61 @@
 }
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* ---------- The chats page: WhatsApp's look ---------- */
+.wa {
+  /* the phone's own font, as WhatsApp uses */
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans Arabic", Arial, sans-serif;
+  color: var(--color-wa-ink);
+}
+.wa-wallpaper {
+  background-color: var(--color-chat);
+  background-image: url("/chat-doodle.svg");
+  background-size: 330px 330px;
+}
+/* the seek bar of a voice message; --p is how much has played (0 to 100) */
+.wa-range {
+  appearance: none;
+  height: 20px;
+  background: transparent;
+  cursor: pointer;
+}
+.wa-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--color-wa) calc(var(--p, 0) * 1%), rgba(17, 27, 33, 0.22) calc(var(--p, 0) * 1%));
+}
+.wa-range::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--color-wa) calc(var(--p, 0) * 1%), rgba(17, 27, 33, 0.22) calc(var(--p, 0) * 1%));
+}
+.wa-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: var(--color-wa);
+}
+.wa-range::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--color-wa);
+}
+@keyframes wa-pop {
+  from {
+    transform: scale(0.96);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+.anim-pop {
+  animation: wa-pop 120ms ease-out;
 }

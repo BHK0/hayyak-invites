@@ -507,7 +507,11 @@ export function createMockBackend(params: URLSearchParams): Backend {
           .filter((c) => matches(c, filter))
           .filter((c) => !q || (c.guestName ?? c.profileName ?? "").includes(q) || toLocalPhone(c.phone).includes(q) || c.phone.includes(q))
           .sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0))
-          .map((c) => (me.status === "signedIn" && me.role === "inbox" ? c : withOwner(c)));
+          .map((c) => (me.status === "signedIn" && me.role === "inbox" ? c : withOwner(c)))
+          .map((c) => {
+            const last = db.messages[c._id]?.at(-1);
+            return { ...c, lastPreview: last?.body ?? c.lastPreview, lastDirection: last?.direction, lastStatus: last?.status };
+          });
       }, [search, filter?.kind, filter?.kind === "category" ? filter.category : filter?.kind === "assignee" ? filter.assigneeId : ""]),
     useInboxFilters: () =>
       useDerived(() => {

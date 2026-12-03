@@ -1,6 +1,8 @@
-import { Contact, Download, FileText, MapPin, RefreshCw } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
+import { Download, FileText, MapPin, Mic, Pause, Play, RefreshCw } from "lucide-react";
 import { Spinner } from "./ui";
 import { MessageText } from "./WaBubble";
+import { cx } from "../lib/format";
 import type { Message } from "../lib/types";
 
 const TYPE_LABEL: Record<string, string> = {
@@ -18,15 +20,65 @@ export function sizeText(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} م.ب`;
 }
 
-/** The file, place or contact card of a message, as WhatsApp would show it. */
-export function MessageMedia({ m, onRetry }: { m: Message; onRetry?: () => void }) {
+/** WhatsApp's default picture: a grey circle with a white figure. */
+export function WaAvatar({ className }: { className?: string }) {
+  return (
+    <span className={cx("inline-block shrink-0 overflow-hidden rounded-full bg-[#dfe5e7]", className ?? "size-12")} aria-hidden>
+      <svg viewBox="0 0 48 48" className="size-full">
+        <circle cx="24" cy="18.5" r="8.5" fill="#fff" />
+        <path d="M6.5 45c1.2-9.5 8.4-14.5 17.5-14.5S40.3 35.5 41.5 45z" fill="#fff" />
+      </svg>
+    </span>
+  );
+}
+
+/** A picture or video WhatsApp shows edge to edge in the bubble. */
+export function isVisual(media: Message["media"]): boolean {
+  return !!media && media.state === "done" && !!media.url && (media.type === "image" || media.type === "video");
+}
+
+/**
+ * The file, place or contact card of a message, as WhatsApp shows it. `meta` draws the time (and ticks):
+ * tucked into the caption's last line, in a row under a card, or over the corner of a picture.
+ */
+export function MessageMedia({
+  m,
+  onRetry,
+  meta,
+}: {
+  m: Message;
+  onRetry?: () => void;
+  meta: (where: "float" | "row" | "overlay") => ReactNode;
+}) {
   const media = m.media;
+  const caption = media?.caption;
+  const visual = isVisual(media);
+  const overlay = visual && media!.type === "image" && !caption;
   return (
     <span className="block">
-      {media && <MediaBody media={media} onRetry={onRetry} />}
-      {media?.caption && (
-        <span dir="auto" className="mt-1 block text-[15px] leading-7 text-[#111b21] [overflow-wrap:anywhere]">
-          <MessageText body={media.caption} />
+      {media &&
+        (visual ? (
+          <span className="relative block overflow-hidden rounded-md">
+            {media.type === "image" ? (
+              <a href={media.url} target="_blank" rel="noreferrer" className="block" aria-label="فتح الصورة">
+                <img src={media.url} alt={caption ?? "صورة"} loading="lazy" className="block max-h-[340px] min-h-24 w-full bg-black/5 object-cover" />
+              </a>
+            ) : (
+              <video src={media.url} controls preload="metadata" playsInline className="block max-h-[340px] w-full bg-black" />
+            )}
+            {overlay && (
+              <>
+                <span className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-black/45 to-transparent" aria-hidden />
+                {meta("overlay")}
+              </>
+            )}
+          </span>
+        ) : (
+          <MediaCard media={media} onRetry={onRetry} />
+        ))}
+      {caption && (
+        <span dir="auto" className="block px-1.5 pt-1 pb-0.5 text-[16px] leading-[22px] [overflow-wrap:anywhere] lg:text-[15px] lg:leading-[21px]">
+          <MessageText body={caption} after={meta("float")} />
         </span>
       )}
       {m.location && (
@@ -34,51 +86,67 @@ export function MessageMedia({ m, onRetry }: { m: Message; onRetry?: () => void 
           href={`https://www.google.com/maps?q=${m.location.latitude},${m.location.longitude}`}
           target="_blank"
           rel="noreferrer"
-          className="flex min-h-11 items-center gap-2.5 rounded-xl bg-black/5 px-3 py-2 text-start"
+          className="block w-[260px] max-w-full overflow-hidden rounded-md bg-[#111b21]/[0.06] text-start"
         >
-          <MapPin className="size-5 shrink-0 text-pine" aria-hidden />
-          <span className="min-w-0">
-            <span className="block text-[15px] font-medium text-[#111b21]">{m.location.name ?? "موقع"}</span>
-            {m.location.address && <span className="block text-[13px] leading-5 text-[#3e4c53]">{m.location.address}</span>}
-            <span className="block text-[13px] font-medium text-[#027eb5]">فتح في الخرائط</span>
+          {/* no map tiles here: a drawn stand-in, like the thumbnail WhatsApp shows */}
+          <span
+            className="relative block h-[104px]"
+            style={{
+              background:
+                "linear-gradient(118deg, transparent 44%, #fff 44%, #fff 50%, transparent 50%), linear-gradient(24deg, transparent 62%, #fff 62%, #fff 66%, transparent 66%), linear-gradient(90deg, #cfe8c9 0, #cfe8c9 22%, transparent 22%), #e8e4dc",
+            }}
+            aria-hidden
+          >
+            <MapPin className="absolute top-1/2 left-1/2 size-9 -translate-x-1/2 -translate-y-[70%] fill-[#ea4335] text-white" strokeWidth={1.5} />
+          </span>
+          <span className="block px-2.5 py-2">
+            <span className="block text-[15px] leading-5 font-medium">{m.location.name ?? "موقع"}</span>
+            {m.location.address && <span className="mt-0.5 block text-[13px] leading-5 text-wa-2">{m.location.address}</span>}
+            <span className="mt-0.5 block text-[13px] leading-5 font-medium text-wa-link">فتح في الخرائط</span>
           </span>
         </a>
       )}
       {m.contacts?.map((c, i) => (
-        <span key={i} className="mt-1 flex items-start gap-2.5 rounded-xl bg-black/5 px-3 py-2 first:mt-0">
-          <Contact className="mt-0.5 size-5 shrink-0 text-pine" aria-hidden />
-          <span className="min-w-0">
-            <span className="block text-[15px] font-medium text-[#111b21]">{c.name || "جهة اتصال"}</span>
-            {c.phones.map((p) => (
-              <a key={p} href={`tel:${p.replace(/[^\d+]/g, "")}`} dir="ltr" className="num block text-end text-[14px] leading-6 text-[#027eb5]">
-                {p}
-              </a>
-            ))}
+        <span key={i} className="mt-1 block w-[260px] max-w-full first:mt-0">
+          <span className="flex items-center gap-2.5 px-1.5 py-1.5">
+            <WaAvatar className="size-10" />
+            <span className="min-w-0 flex-1 truncate text-[15.5px] font-medium">{c.name || "جهة اتصال"}</span>
           </span>
+          {c.phones.map((p) => (
+            <a
+              key={p}
+              href={`tel:${p.replace(/[^\d+]/g, "")}`}
+              className="flex min-h-10 items-center justify-center border-t border-[#111b21]/10 text-[15px] font-medium text-wa-link"
+            >
+              <span className="num">{p}</span>
+            </a>
+          ))}
         </span>
       ))}
+      {!caption && !overlay && <span className="flex justify-end px-1 pt-1">{meta("row")}</span>}
     </span>
   );
 }
 
-function MediaBody({ media, onRetry }: { media: NonNullable<Message["media"]>; onRetry?: () => void }) {
+/** A file that is not a picture on show: a voice note, a document, or one still loading or lost. */
+function MediaCard({ media, onRetry }: { media: NonNullable<Message["media"]>; onRetry?: () => void }) {
   const label = TYPE_LABEL[media.type] ?? "مرفق";
   if (media.state === "pending") {
     return (
-      <span className="flex min-h-11 items-center gap-2 rounded-xl bg-black/5 px-3 text-[14px] text-[#3e4c53]">
-        <Spinner className="size-4" />
+      <span className="flex min-h-[72px] w-[240px] max-w-full items-center justify-center gap-2 rounded-md bg-[#111b21]/[0.06] px-3 text-[14px] text-wa-2">
+        <Spinner className="size-4 text-wa-2" />
         جارٍ تحميل {label}…
       </span>
     );
   }
   if (media.state !== "done" || !media.url) {
     return (
-      <span className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-black/5 px-3 py-2 text-[14px] leading-6 text-[#3e4c53]">
+      <span className="flex min-h-[72px] w-[260px] max-w-full flex-col items-center justify-center gap-1 rounded-md bg-[#111b21]/[0.06] px-3 py-2.5 text-center text-[14px] leading-6 text-wa-2">
         <span>
           {label}: {media.state === "too_large" ? `أكبر من أن يُعرض هنا${media.size ? ` (${sizeText(media.size)})` : ""}. افتحه من واتساب.` : "تعذّر تحميله."}
         </span>
         {media.canRetry && onRetry && (
-          <button type="button" onClick={onRetry} className="inline-flex min-h-9 items-center gap-1 font-medium text-pine">
+          <button type="button" onClick={onRetry} className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-white px-3.5 font-medium text-wa-deep shadow-sm">
             <RefreshCw className="size-4" aria-hidden />
             إعادة المحاولة
           </button>
@@ -86,45 +154,112 @@ function MediaBody({ media, onRetry }: { media: NonNullable<Message["media"]>; o
       </span>
     );
   }
-  if (media.type === "image" || media.type === "sticker") {
-    return (
-      <a href={media.url} target="_blank" rel="noreferrer" className="block" aria-label={`فتح ال${label}`}>
-        <img
-          src={media.url}
-          alt={media.caption ?? label}
-          loading="lazy"
-          className={media.type === "sticker" ? "size-32 object-contain" : "max-h-80 w-auto max-w-full rounded-xl object-contain"}
-        />
-      </a>
-    );
-  }
-  if (media.type === "video") {
-    return <video src={media.url} controls preload="metadata" playsInline className="max-h-80 w-full max-w-full rounded-xl bg-black" />;
+  if (media.type === "sticker") {
+    return <img src={media.url} alt={label} loading="lazy" className="size-36 object-contain" />;
   }
   if (media.type === "audio" || media.type === "voice") {
-    return (
-      <span className="block">
-        <span className="mb-1 block text-[12px] font-medium text-[#3e4c53]">{label}</span>
-        <audio src={media.url} controls preload="metadata" className="h-10 w-60 max-w-full" />
-      </span>
-    );
+    return <AudioPlayer src={media.url} voice={media.type === "voice"} label={label} />;
   }
+  const ext = /\.([a-z0-9]{1,5})$/i.exec(media.filename ?? "")?.[1]?.toUpperCase();
   return (
     <a
       href={media.url}
       target="_blank"
       rel="noreferrer"
       download={media.filename}
-      className="flex min-h-12 items-center gap-2.5 rounded-xl bg-black/5 px-3 py-2 text-start"
+      className="flex w-[280px] max-w-full items-center gap-2.5 rounded-md bg-[#111b21]/[0.06] px-2.5 py-3 text-start"
     >
-      <FileText className="size-6 shrink-0 text-pine" aria-hidden />
+      <FileText className="size-8 shrink-0 text-[#79909b]" strokeWidth={1.4} aria-hidden />
       <span className="min-w-0 flex-1">
-        <span dir="auto" className="block truncate text-[15px] font-medium text-[#111b21]">
+        <span dir="auto" className="block truncate text-[15px] leading-5">
           {media.filename ?? label}
         </span>
-        <span className="block text-[12px] text-[#3e4c53]">{[label, sizeText(media.size)].filter(Boolean).join(" · ")}</span>
+        <span className="mt-0.5 block text-[12px] leading-4 text-wa-2">{[ext ?? label, sizeText(media.size)].filter(Boolean).join(" · ")}</span>
       </span>
-      <Download className="size-5 shrink-0 text-[#3e4c53]" aria-hidden />
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-full border border-[#111b21]/20 text-wa-2">
+        <Download className="size-[18px]" aria-hidden />
+      </span>
     </a>
+  );
+}
+
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+/** A voice note or sound file the WhatsApp way: play, a bar to seek on, the length. */
+function AudioPlayer({ src, voice, label }: { src: string; voice: boolean; label: string }) {
+  const el = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [at, setAt] = useState(0);
+  const [total, setTotal] = useState(0);
+  const [broken, setBroken] = useState(false);
+  const toggle = () => {
+    const a = el.current;
+    if (!a) return;
+    if (a.paused) void a.play().catch(() => setBroken(true));
+    else a.pause();
+  };
+  return (
+    <span className="flex w-[280px] max-w-full items-center gap-2 px-1 pt-1">
+      <audio
+        ref={el}
+        src={src}
+        preload="metadata"
+        className="hidden"
+        onLoadedMetadata={(e) => Number.isFinite(e.currentTarget.duration) && setTotal(e.currentTarget.duration)}
+        onDurationChange={(e) => Number.isFinite(e.currentTarget.duration) && setTotal(e.currentTarget.duration)}
+        onTimeUpdate={(e) => setAt(e.currentTarget.currentTime)}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => {
+          setPlaying(false);
+          setAt(0);
+        }}
+        onError={() => setBroken(true)}
+      />
+      {voice && (
+        <span className="relative shrink-0">
+          <WaAvatar className="size-11" />
+          <Mic className="absolute -bottom-0.5 -left-1 size-[18px] fill-wa text-wa" strokeWidth={1.6} aria-hidden />
+        </span>
+      )}
+      {broken ? (
+        <span className="min-w-0 flex-1 text-[13.5px] leading-5 text-wa-2">
+          {label}: لا يمكن تشغيله في هذا المتصفح.{" "}
+          <a href={src} target="_blank" rel="noreferrer" className="font-medium text-wa-link">
+            فتح الملف
+          </a>
+        </span>
+      ) : (
+        // playback reads left to right, as media controls do everywhere
+        <span dir="ltr" className="flex min-w-0 flex-1 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={toggle}
+            className="flex size-10 shrink-0 items-center justify-center rounded-full text-wa-2 hover:bg-black/5"
+            aria-label={playing ? `إيقاف ${label}` : `تشغيل ${label}`}
+          >
+            {playing ? <Pause className="size-6 fill-current" strokeWidth={0} /> : <Play className="size-6 fill-current" strokeWidth={0} />}
+          </button>
+          <span className="min-w-0 flex-1">
+            <input
+              type="range"
+              className="wa-range block w-full"
+              min={0}
+              max={total || 1}
+              step={0.01}
+              value={Math.min(at, total || 1)}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setAt(v);
+                if (el.current) el.current.currentTime = v;
+              }}
+              style={{ ["--p" as string]: total ? (at / total) * 100 : 0 }}
+              aria-label={`موضع التشغيل في ${label}`}
+            />
+            <span className="block text-[11px] leading-[14px] text-wa-2 tabular-nums">{clock(playing || at > 0 ? at : total)}</span>
+          </span>
+        </span>
+      )}
+    </span>
   );
 }

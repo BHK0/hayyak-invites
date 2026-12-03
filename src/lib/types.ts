@@ -258,6 +258,9 @@ export interface Conversation {
   lastInboundAt?: number;
   lastMessageAt?: number;
   lastPreview?: string;
+  /** the latest message: who sent it and (for ours) how far it got, for the ticks in the list */
+  lastDirection?: "in" | "out";
+  lastStatus?: MessageStatus;
   unreadCount: number;
   guestIsTest?: boolean;
   /** this number may receive messages while test mode is on */

@@ -53,6 +53,31 @@ async function world(t: T) {
 }
 
 describe("owners and the inbox role", () => {
+  it("each conversation in the list carries its latest message's direction and state (for the ticks)", async () => {
+    const t = newT();
+    const w = await world(t);
+    const now = Date.now();
+    await t.run(async (ctx) => {
+      await ctx.db.insert("messages", {
+        conversationId: w.ids.g1.c,
+        phone: "966500000001",
+        direction: "out",
+        kind: "text",
+        body: "أهلًا",
+        status: "delivered",
+        createdAt: now + 1000,
+      });
+    });
+    const rows = await w.admin.query(api.inbox.conversations, {});
+    const by = (id: Id<"conversations">) => rows.find((r) => r._id === id)!;
+    expect(by(w.ids.g1.c)).toMatchObject({ lastDirection: "out", lastStatus: "delivered" });
+    expect(by(w.ids.g2.c)).toMatchObject({ lastDirection: "in", lastStatus: "received" });
+    // the inbox-only account gets the same fields, and only for its own conversations
+    const mine = await w.inbox.query(api.inbox.conversations, {});
+    expect(mine.map((r) => r._id).sort()).toEqual([w.ids.g1.c, w.ids.g3.c].sort());
+    expect(mine.find((r) => r._id === w.ids.g1.c)).toMatchObject({ lastDirection: "out", lastStatus: "delivered" });
+  });
+
   it("bootstrap creates the four owners once, in order", async () => {
     const t = newT();
     await t.mutation(internal.bootstrap.run, {});
