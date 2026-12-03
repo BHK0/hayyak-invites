@@ -405,3 +405,75 @@ export const mirrorIfDirty = internalAction({
     return null;
   },
 });
+
+// ---------------- sheet -> app: invitations sent by hand ----------------
+
+export const MANUAL_SEND_NOTE = "أُرسلت الدعوة يدويًا";
+
+export const guestsForCompare = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const gs = await ctx.db.query("guests").withIndex("by_isTest", (q) => q.eq("isTest", false)).collect();
+    return gs.map((g) => ({ phone: g.phone, sent: g.invitationSentAt !== undefined, rsvp: g.rsvp, name: g.name, greetingName: g.greetingName ?? "", notes: g.notes ?? "", category: g.category }));
+  },
+});
+
+export const markSentManually = internalMutation({
+  args: { phones: v.array(v.string()) },
+  handler: async (ctx, { phones }) => {
+    const now = Date.now();
+    let marked = 0;
+    for (const phone of phones) {
+      const g = await ctx.db.query("guests").withIndex("by_phone", (q) => q.eq("phone", phone)).unique();
+      if (!g || g.isTest || g.invitationSentAt !== undefined) continue;
+      const notes = g.notes?.includes(MANUAL_SEND_NOTE) ? g.notes : g.notes?.trim() ? `${g.notes.trim()} · ${MANUAL_SEND_NOTE}` : MANUAL_SEND_NOTE;
+      await ctx.db.patch(g._id, { invitationSentAt: now, invitationSentManually: true, notes, updatedAt: now });
+      marked++;
+    }
+    if (marked) {
+      await markMirrorDirty(ctx);
+      await audit(ctx, "system", "guest.manualSend", `سُجّل إرسال الدعوة يدويًا لـ ${marked} ضيفاً (من الجدول)`);
+    }
+    return marked;
+  },
+});
+
+/**
+ * Compare the sheet with the app (counts only), and with apply=true take over the «تم الإرسال» ticks the
+ * sheet has and the app does not: those guests are marked as sent by hand, with a note. Nothing else is taken
+ * from the sheet, and a tick is never removed.
+ *   npx convex run sheet:adoptManualSends '{"apply":false}'
+ */
+export const adoptManualSends = internalAction({
+  args: { apply: v.boolean() },
+  handler: async (ctx, { apply }) => {
+    const rows = await readValues(sheetId(), a1(SHEET_TAB, `B${FIRST_DATA_ROW}:K`));
+    const parsed = parseImportRows(rows);
+    const db: { phone: string; sent: boolean; rsvp: string; name: string; greetingName: string; notes: string; category: string }[] = await ctx.runQuery(internal.sheet.guestsForCompare, {});
+    const byPhone = new Map(db.map((g) => [g.phone, g]));
+    const diff = { sheetRows: parsed.guests.length, appGuests: db.length, skippedRows: parsed.skipped.length, onlyInSheet: 0, onlyInApp: 0, sentInSheetOnly: 0, sentInAppOnly: 0, rsvp: 0, name: 0, greetingName: 0, notes: 0, category: 0 };
+    const toMark: string[] = [];
+    const seen = new Set<string>();
+    for (const s of parsed.guests) {
+      seen.add(s.phone);
+      const g = byPhone.get(s.phone);
+      if (!g) {
+        diff.onlyInSheet++;
+        continue;
+      }
+      if (s.invitationSent && !g.sent) {
+        diff.sentInSheetOnly++;
+        toMark.push(s.phone);
+      }
+      if (!s.invitationSent && g.sent) diff.sentInAppOnly++;
+      if (s.rsvp !== g.rsvp) diff.rsvp++;
+      if (s.name !== g.name) diff.name++;
+      if ((s.greetingName ?? "") !== g.greetingName) diff.greetingName++;
+      if ((s.notes ?? "") !== g.notes) diff.notes++;
+      if (s.category !== g.category) diff.category++;
+    }
+    for (const g of db) if (!seen.has(g.phone)) diff.onlyInApp++;
+    const marked: number = apply && toMark.length ? await ctx.runMutation(internal.sheet.markSentManually, { phones: toMark }) : 0;
+    return { ...diff, apply, marked };
+  },
+});

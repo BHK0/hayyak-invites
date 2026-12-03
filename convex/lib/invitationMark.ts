@@ -9,7 +9,7 @@ const COUNTS = new Set(["dispatching", "uncertain", "sent", "delivered", "read"]
 
 /** Returns true when the mark changed. A mark with no invitation message behind it (sheet import) is left alone. */
 export async function refreshInvitationMark(ctx: MutationCtx, guest: Doc<"guests">, now: number): Promise<boolean> {
-  if (guest.isTest) return false;
+  if (guest.isTest || guest.invitationSentManually) return false;
   const byPhone = await ctx.db
     .query("messages")
     .withIndex("by_phone", (q) => q.eq("phone", guest.phone))

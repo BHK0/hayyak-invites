@@ -190,6 +190,8 @@ export default defineSchema({
     rsvpAt: v.optional(v.number()),
     rsvpSource: v.optional(vRsvpSource),
     invitationSentAt: v.optional(v.number()),
+    /** The invitation was sent by hand outside the app (ticked in the sheet): the mark is kept whatever the app's own sends did. */
+    invitationSentManually: v.optional(v.boolean()),
     order: v.number(),
     isTest: v.boolean(),
     source: v.optional(vGuestSource),
