@@ -6,6 +6,7 @@ const VERBS: Record<string, (who: string, d: string) => string> = {
   "allowedEmails.add": (w, d) => `${w} أضاف ${d} إلى قائمة المسموح لهم`,
   "allowedEmails.remove": (w, d) => `${w} أزال ${d} من قائمة المسموح لهم وأنهى جلساته`,
   "allowedEmails.role": (w, d) => `${w} غيّر الدور: ${d}`,
+  "guest.titles": (_w, d) => d,
   "guest.create": (w, d) => `${w} أضاف الضيف ${d}`,
   "guest.update": (w, d) => `${w} عدّل بيانات الضيف ${d}`,
   "guest.rsvp": (w, d) => `${w} سجّل الرد يدوياً: ${d}`,

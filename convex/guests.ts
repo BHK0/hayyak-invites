@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { requireAdmin, requireStaff } from "./lib/access";
@@ -9,6 +9,7 @@ import { userError } from "./lib/errors";
 import { normalizeSaudiMobile } from "./lib/phone";
 import { sortForSheet } from "./lib/mirror";
 import { audit, markMirrorDirty, recountCampaign } from "./lib/store";
+import { withTitle } from "./lib/greeting";
 import { vRsvp } from "./schema";
 
 export type InvitationDelivery = "none" | "sending" | "sent" | "delivered" | "read" | "failed" | "uncertain";
@@ -296,5 +297,34 @@ export const remove = mutation({
     await audit(ctx, me.email, "guest.remove", g.name);
     if (!g.isTest) await markMirrorDirty(ctx);
     return null;
+  },
+});
+
+/**
+ * One-off, run from the CLI: every real guest whose name in the message has no title gets الأستاذ in front.
+ * Only the "name in the message" changes (sheet column J through the mirror); the name column is untouched.
+ */
+export const addDefaultTitles = internalMutation({
+  args: { dryRun: v.boolean() },
+  handler: async (ctx, { dryRun }) => {
+    let changed = 0;
+    let kept = 0;
+    const now = Date.now();
+    for (const g of await ctx.db.query("guests").collect()) {
+      if (g.isTest) continue;
+      const current = g.greetingName?.trim() || g.name;
+      const next = withTitle(current);
+      if (next === current) {
+        kept++;
+        continue;
+      }
+      changed++;
+      if (!dryRun) await ctx.db.patch(g._id, { greetingName: next, updatedAt: now });
+    }
+    if (!dryRun && changed) {
+      await markMirrorDirty(ctx);
+      await audit(ctx, "system", "guest.titles", `أُضيف «الأستاذ» إلى الاسم في الرسالة لـ ${changed} ضيفاً`);
+    }
+    return { changed, kept, dryRun };
   },
 });
