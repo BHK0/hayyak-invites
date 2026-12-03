@@ -5,7 +5,9 @@
 // outbound message records its templateId, the template's purpose, the phone, the guest when known
 // and whether it was a test. Any earlier NON-TEST attempt for this phone (or, for invitations, this
 // guest) and this template (for purpose "invitation": ANY invitation) counts:
-//   sent      accepted by Meta (sent/delivered/read, or failed after Meta accepted it)
+//   sent      accepted by Meta and not reported failed (sent/delivered/read)
+//   none      failed: Meta refused it, or accepted it and later reported it as not delivered
+//             (a later "delivered" for the same message turns it back into delivered, so it counts again)
 //   maybe     dispatching (handed to Meta) or uncertain — including uncertain rows closed as
 //             "do not resend" (closing never changes the attempt) — whatever later attempts did
 //   pending   a queued message, or a queued/claimed recipient row not yet handed to Meta
@@ -32,7 +34,8 @@ export function messageCountsAs(m: Pick<Doc<"messages">, "status" | "waMessageId
     case "read":
       return "sent";
     case "failed":
-      return m.waMessageId ? "sent" : "none";
+      // Meta's "failed" status means the message did not reach the phone: the guest can be sent to again.
+      return "none";
     case "dispatching":
     case "uncertain":
       return "maybe";
@@ -60,7 +63,6 @@ export function rowCountsAs(
     case "read":
       return "sent";
     case "failed":
-      if (r.waMessageId) return "sent";
       return r.noResend ? "maybe" : "none";
     case "uncertain":
       return "maybe";

@@ -2,6 +2,8 @@
 import { v } from "convex/values";
 import { internalMutation } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
+import { refreshInvitationMark } from "./lib/invitationMark";
+import { markMirrorDirty } from "./lib/store";
 
 /**
  * Clear `invitationSentAt` on guests whose ONLY accepted invitation messages were test sends
@@ -53,5 +55,29 @@ export const clearTestInvitations = internalMutation({
       cleared++;
     }
     return { dryRun: !!dryRun, cleared, keptReal, keptNoMessages };
+  },
+});
+
+/**
+ * Bring every guest's "invitation sent" mark in line with what WhatsApp finally reported
+ * (cleared when all real invitations to the guest failed). The sheet follows through the mirror.
+ *   npx convex run maintenance:refreshInvitationMarks '{"dryRun":true}'
+ */
+export const refreshInvitationMarks = internalMutation({
+  args: { dryRun: v.boolean() },
+  handler: async (ctx, { dryRun }) => {
+    const now = Date.now();
+    let cleared = 0;
+    let set = 0;
+    for (const g of await ctx.db.query("guests").collect()) {
+      const before = g.invitationSentAt;
+      if (!(await refreshInvitationMark(ctx, g, now))) continue;
+      if (before !== undefined) cleared++;
+      else set++;
+      // a dry run only counts: put the value back
+      if (dryRun) await ctx.db.patch(g._id, { invitationSentAt: before, updatedAt: g.updatedAt });
+    }
+    if (!dryRun && cleared + set > 0) await markMirrorDirty(ctx);
+    return { dryRun, cleared, set };
   },
 });

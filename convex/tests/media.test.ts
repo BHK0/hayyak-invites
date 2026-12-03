@@ -207,3 +207,76 @@ describe("the failed-to-send group", () => {
     await expect(admin.query(api.campaigns.preview, { templateId: tplB, audience: { kind: "failed", campaignId: cTest } })).rejects.toThrow(FAILED_GROUP_NO_CAMPAIGN);
   });
 });
+
+describe("an invitation WhatsApp reports as failed", () => {
+  const status = (id: string, st: string, at: number) => ({
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        id: OURS.wabaId,
+        changes: [
+          {
+            field: "messages",
+            value: {
+              metadata: { phone_number_id: OURS.phoneNumberId },
+              statuses: [{ id, status: st, timestamp: String(at), recipient_id: FROM, ...(st === "failed" ? { errors: [{ code: 131049, title: "x" }] } : {}) }],
+            },
+          },
+        ],
+      },
+    ],
+  });
+
+  it("clears the sent mark, puts the guest in the failed group, and lets the invitation be sent again", async () => {
+    const t = newT();
+    await settingsRow(t, false);
+    const { as: admin } = await signIn(t, ADMIN);
+    const tpl = await approvedTemplate(t, "invitation");
+    const g1 = await guest(t, 1);
+    await guest(t, 2);
+    const calls = mockFetch([ACCEPTED("wamid.A1"), ACCEPTED("wamid.A2"), ACCEPTED("wamid.A3")]);
+    const p = await admin.query(api.campaigns.preview, { templateId: tpl, audience: { kind: "all" } });
+    const c1 = await admin.mutation(api.campaigns.start, { templateId: tpl, audience: { kind: "all" }, previewToken: p.previewToken });
+    await t.action(internal.campaigns.work, { campaignId: c1 });
+    expect(calls).toHaveLength(2);
+    const marked = () => t.run(async (ctx) => (await ctx.db.query("guests").collect()).filter((g) => g.invitationSentAt !== undefined).length);
+    expect(await marked()).toBe(2);
+
+    const failedId = (calls.find((c) => (c.body as { to: string }).to === FROM) ? await t.run(async (ctx) => (await ctx.db.query("messages").withIndex("by_phone", (q) => q.eq("phone", FROM)).collect())[0].waMessageId) : "")!;
+    const now = Math.floor(Date.now() / 1000);
+    await t.run(async (ctx) => applyWebhook(ctx, status(failedId, "failed", now)));
+    expect(await marked()).toBe(1);
+    expect((await t.run(async (ctx) => ctx.db.get(g1)))?.invitationSentAt).toBeUndefined();
+
+    // The failed group of that campaign is exactly this guest, and the invitation may go again.
+    const again = await admin.query(api.campaigns.preview, { templateId: tpl, audience: { kind: "failed", campaignId: c1 } });
+    expect(again).toMatchObject({ count: 1, audienceCount: 1 });
+    // "Not sent yet" also holds only this guest; the delivered one is still skipped everywhere.
+    expect((await admin.query(api.campaigns.preview, { templateId: tpl, audience: { kind: "notSent" } })).count).toBe(1);
+    expect((await admin.query(api.campaigns.preview, { templateId: tpl, audience: { kind: "all" } })).count).toBe(1);
+
+    const c2 = await admin.mutation(api.campaigns.start, { templateId: tpl, audience: { kind: "failed", campaignId: c1 }, previewToken: again.previewToken });
+    await t.action(internal.campaigns.work, { campaignId: c2 });
+    expect(calls).toHaveLength(3);
+    expect((calls[2].body as { to: string }).to).toBe(FROM);
+    expect(await marked()).toBe(2);
+  });
+
+  it("a later delivered for the same message puts the mark back", async () => {
+    const t = newT();
+    await settingsRow(t, false);
+    const { as: admin } = await signIn(t, ADMIN);
+    const tpl = await approvedTemplate(t, "invitation");
+    const g1 = await guest(t, 1);
+    mockFetch([ACCEPTED("wamid.B1")]);
+    const p = await admin.query(api.campaigns.preview, { templateId: tpl, audience: { kind: "all" } });
+    const c1 = await admin.mutation(api.campaigns.start, { templateId: tpl, audience: { kind: "all" }, previewToken: p.previewToken });
+    await t.action(internal.campaigns.work, { campaignId: c1 });
+    const now = Math.floor(Date.now() / 1000);
+    await t.run(async (ctx) => applyWebhook(ctx, status("wamid.B1", "failed", now)));
+    expect((await t.run(async (ctx) => ctx.db.get(g1)))?.invitationSentAt).toBeUndefined();
+    await t.run(async (ctx) => applyWebhook(ctx, status("wamid.B1", "delivered", now + 5)));
+    expect((await t.run(async (ctx) => ctx.db.get(g1)))?.invitationSentAt).toBeDefined();
+    expect((await admin.query(api.campaigns.preview, { templateId: tpl, audience: { kind: "all" } })).count).toBe(0);
+  });
+});
