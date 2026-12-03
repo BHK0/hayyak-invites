@@ -110,6 +110,8 @@ export default defineSchema({
 
   settings: defineTable({
     testMode: v.boolean(),
+    /** Test numbers an admin added (stored form 9665XXXXXXXX). The permanent one stays in the environment. */
+    extraTestRecipients: v.optional(v.array(v.string())),
     autoReplyEnabled: v.boolean(),
     autoReplyConfirmText: v.string(),
     autoReplyDeclineText: v.string(),
@@ -162,6 +164,9 @@ export default defineSchema({
     /** Last automatic thank-you per answer value (cooldown 12 h). */
     autoReplyConfirmedAt: v.optional(v.number()),
     autoReplyDeclinedAt: v.optional(v.number()),
+    /** A REAL guest whose number is a test number: answers to test messages land here, never in `rsvp`. */
+    testRsvp: v.optional(vRsvp),
+    testRsvpAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -349,7 +354,7 @@ export default defineSchema({
     preparedContentHash: v.optional(v.string()),
     greetingName: v.optional(v.string()),
     /** Auto-replies: the guest answer that triggered it (re-checked at dispatch). */
-    autoReplyFor: v.optional(v.object({ guestId: v.id("guests"), rsvp: vRsvp, rsvpAt: v.optional(v.number()) })),
+    autoReplyFor: v.optional(v.object({ guestId: v.id("guests"), rsvp: vRsvp, rsvpAt: v.optional(v.number()), test: v.optional(v.boolean()) })),
     dispatchAt: v.optional(v.number()),
     createdAt: v.number(),
     statusAt: v.optional(v.number()),

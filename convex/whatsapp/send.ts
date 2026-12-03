@@ -19,7 +19,7 @@ import { internalAction, internalMutation } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
-import { checkRecipient, GUARD_REASONS, normalizeTestRecipient } from "../lib/sendGuard";
+import { checkRecipient, GUARD_REASONS, normalizeTestRecipient, testRecipientSet } from "../lib/sendGuard";
 import { digitsOnly, maskPhone } from "../lib/phone";
 import { buildTemplateSendPayload, buildTextSendPayload, renderBody, RATE_LIMIT_CODES } from "../lib/templates";
 import { ensureConversation, markMirrorDirty, preview, recountCampaign, windowOpen } from "../lib/store";
@@ -64,7 +64,7 @@ const vSendArgs = {
   actorUserId: v.optional(v.id("users")),
   conversationId: v.optional(v.id("conversations")),
   /** Auto-replies: the answer that triggered it (re-checked before writing and at dispatch). */
-  autoReplyFor: v.optional(v.object({ guestId: v.id("guests"), rsvp: vRsvp, rsvpAt: v.optional(v.number()) })),
+  autoReplyFor: v.optional(v.object({ guestId: v.id("guests"), rsvp: vRsvp, rsvpAt: v.optional(v.number()), test: v.optional(v.boolean()) })),
 };
 
 export const AUTO_REPLY_OUTDATED = "تغيّر رد الضيف أو رقمه أو أُوقف الرد التلقائي قبل الإرسال؛ لم تُرسل رسالة الشكر";
@@ -104,19 +104,19 @@ async function addEvent(
 }
 
 /** Read test mode from the database. Any error => treated as ON (the guard refuses). */
-async function readTestMode(ctx: MutationCtx): Promise<{ raw: unknown; error: boolean }> {
+async function readTestMode(ctx: MutationCtx): Promise<{ raw: unknown; error: boolean; extras: unknown }> {
   try {
     const s = await ctx.db.query("settings").first();
-    return { raw: s ? s.testMode : undefined, error: false }; // missing row => ON
+    return { raw: s ? s.testMode : undefined, error: false, extras: s?.extraTestRecipients }; // missing row => ON
   } catch {
-    return { raw: true, error: true };
+    return { raw: true, error: true, extras: undefined };
   }
 }
 
-function guardFor(testMode: { raw: unknown; error: boolean }, recipient: string) {
+function guardFor(testMode: { raw: unknown; error: boolean; extras: unknown }, recipient: string) {
   if (testMode.error) return { allowed: false as const, reason: GUARD_REASONS.settingsError };
   if (recipient.startsWith("bsuid:")) return { allowed: false as const, reason: GUARD_REASONS.badRecipient };
-  return checkRecipient({ testMode: testMode.raw, recipient, testRecipient: process.env.WHATSAPP_TEST_RECIPIENT });
+  return checkRecipient({ testMode: testMode.raw, recipient, testRecipient: process.env.WHATSAPP_TEST_RECIPIENT, extraTestRecipients: testMode.extras });
 }
 
 /** Is this recipient row still exactly this attempt's claim? */
@@ -151,11 +151,14 @@ async function authoriseManual(
 /** Auto-replies: the guest, its number and its answer are unchanged, and auto-reply is still on. */
 async function autoReplyStillValid(
   ctx: MutationCtx,
-  f: { guestId: Id<"guests">; rsvp: Doc<"guests">["rsvp"]; rsvpAt?: number },
+  f: { guestId: Id<"guests">; rsvp: Doc<"guests">["rsvp"]; rsvpAt?: number; test?: boolean },
   phone: string,
 ): Promise<boolean> {
   const g = await ctx.db.get(f.guestId);
-  if (!g || g.phone !== phone || g.rsvp !== f.rsvp || g.rsvpAt !== f.rsvpAt) return false;
+  if (!g || g.phone !== phone) return false;
+  // A test answer of a real guest lives in testRsvp (it never touches the real answer).
+  const [rsvp, rsvpAt] = f.test ? [g.testRsvp, g.testRsvpAt] : [g.rsvp, g.rsvpAt];
+  if (rsvp !== f.rsvp || rsvpAt !== f.rsvpAt) return false;
   const s = await ctx.db.query("settings").first();
   return !!s?.autoReplyEnabled;
 }
@@ -424,10 +427,10 @@ export const beginDispatch = internalMutation({
       return await refuse("template_changed", TEMPLATE_CHANGED_SINCE_PREPARE, "blocked");
     }
     // Test messages (test-mode campaign, single test send, or a send made under test mode) need test mode ON
-    // now and the CURRENT test number.
+    // now and a CURRENT test number.
     if (msg.isTest) {
       const tm = await readTestMode(ctx);
-      if (tm.error || tm.raw === false || msg.phone !== normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT)) {
+      if (tm.error || tm.raw === false || !testRecipientSet(process.env.WHATSAPP_TEST_RECIPIENT, tm.extras).includes(msg.phone)) {
         return await refuse("test_send_outside_test_mode", TEST_SEND_OUTSIDE_TEST_MODE, "blocked");
       }
     }

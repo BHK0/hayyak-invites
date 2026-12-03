@@ -423,6 +423,8 @@ export function buildFixtures() {
   const settings: Settings = {
     testMode: true,
     testRecipientMasked: "9665••••••01",
+    extraTestRecipients: [{ phone: "966500000077", local: "0500000077", guestName: "ضيف تجربة 2", realGuest: false }],
+    maxTestRecipients: 5,
     autoReplyEnabled: true,
     autoReplyConfirmText: "شكرًا لتأكيد حضورك، بانتظارك يوم الجمعة بإذن الله.",
     autoReplyDeclineText: "نقدّر ردّك، وإن شاء الله نلتقي في مناسبات قادمة.",

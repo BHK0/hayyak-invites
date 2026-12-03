@@ -292,7 +292,7 @@ export function DashboardScreen() {
                   tone="bg-brass-soft text-brass"
                   icon={<FlaskConical className="size-5" />}
                   title="وضع التجربة مفعّل"
-                  sub="الرسائل تذهب إلى رقم التجربة فقط"
+                  sub="الرسائل تذهب إلى أرقام التجربة فقط"
                 />
               ) : (
                 <StatusRow

@@ -258,6 +258,8 @@ export interface Conversation {
   lastPreview?: string;
   unreadCount: number;
   guestIsTest?: boolean;
+  /** this number may receive messages while test mode is on */
+  isTestNumber?: boolean;
   guestCategory?: string;
   /** the guest's owner (shown to staff only) */
   assigneeName?: string;
@@ -310,9 +312,28 @@ export interface Message {
   createdAt: number;
 }
 
+export interface TestRecipient {
+  phone: string;
+  /** 05XXXXXXXX */
+  local: string;
+  guestName?: string;
+  /** the number belongs to a guest in the real list */
+  realGuest: boolean;
+}
+
+export interface DeleteAllResult {
+  conversations: number;
+  campaigns: number;
+  /** conversations kept because they hold a real template send or a message on its way */
+  kept: number;
+}
+
 export interface Settings {
   testMode: boolean;
   testRecipientMasked?: string;
+  /** test numbers added in the app, besides the permanent one */
+  extraTestRecipients?: TestRecipient[];
+  maxTestRecipients?: number;
   autoReplyEnabled: boolean;
   autoReplyConfirmText: string;
   autoReplyDeclineText: string;

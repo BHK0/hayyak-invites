@@ -520,7 +520,32 @@ export function createMockBackend(params: URLSearchParams): Backend {
       }, []),
     useMessages: (id) => useDerived(() => (id ? [...(db.messages[id] ?? [])] : []), [id]),
     useMessageEvents: (id) => useDerived(() => (id ? [...(db.events[id] ?? [])] : undefined), [id]),
+    useDeleteAllPreview: (enabled) =>
+      useDerived(
+        () =>
+          enabled
+            ? { conversations: db.conversations.length, messages: Object.values(db.messages).reduce((n, l) => n + l.length, 0), kept: 0, testCampaigns: 0 }
+            : undefined,
+        [enabled],
+      ),
     useInboxActions: () => ({
+      deleteConversation: async (id) => {
+        await wait();
+        requireAdmin();
+        db.conversations = db.conversations.filter((x) => x._id !== id);
+        delete db.messages[id];
+        bump();
+      },
+      deleteAll: async (phrase) => {
+        await wait(400);
+        requireAdmin();
+        if (phrase !== "حذف كل الرسائل") fail("عبارة التأكيد غير مطابقة.");
+        const conversations = db.conversations.length;
+        db.conversations = [];
+        db.messages = {};
+        bump();
+        return { conversations, campaigns: 0, kept: 0 };
+      },
       markRead: async (id) => {
         const c = db.conversations.find((x) => x._id === id);
         if (c && c.unreadCount) {
@@ -628,6 +653,25 @@ export function createMockBackend(params: URLSearchParams): Backend {
           autoReplyConfirmText: v.confirmText,
           autoReplyDeclineText: v.declineText,
         });
+        bump();
+      },
+      addTestRecipient: async (phone, name) => {
+        await wait();
+        requireAdmin();
+        const d = phone.replace(/\D/g, "");
+        const local = d.startsWith("966") ? "0" + d.slice(3) : d;
+        if (!/^05\d{8}$/.test(local)) fail("اكتب رقم جوال سعودي صحيحًا، مثل 05XXXXXXXX");
+        const list = (db.settings.extraTestRecipients ??= []);
+        if (list.length >= 4) fail("الحد الأقصى 5 أرقام تجربة");
+        if (list.some((r) => r.local === local)) fail("هذا الرقم من أرقام التجربة بالفعل");
+        list.push({ phone: "966" + local.slice(1), local, guestName: name || `ضيف تجربة ${list.length + 2}`, realGuest: false });
+        bump();
+        return { realGuest: false };
+      },
+      removeTestRecipient: async (phone) => {
+        await wait();
+        requireAdmin();
+        db.settings.extraTestRecipients = (db.settings.extraTestRecipients ?? []).filter((r) => r.phone !== phone);
         bump();
       },
       addEmail: async (email, role) => {

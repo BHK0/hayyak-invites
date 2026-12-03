@@ -8,6 +8,8 @@ export type GuardInput = {
   recipient: string | null | undefined;
   /** WHATSAPP_TEST_RECIPIENT from the environment. */
   testRecipient: string | null | undefined;
+  /** settings.extraTestRecipients: numbers an admin added in the app. Anything malformed is ignored. */
+  extraTestRecipients?: unknown;
 };
 
 export type GuardResult = { allowed: true } | { allowed: false; reason: string };
@@ -15,7 +17,7 @@ export type GuardResult = { allowed: true } | { allowed: false; reason: string }
 export const GUARD_REASONS = {
   noTestRecipient: "رقم التجربة غير مضبوط في الخادم؛ تم إيقاف كل الإرسال",
   badRecipient: "رقم المستلم غير صالح",
-  testModeOnly: "وضع التجربة مفعّل: الإرسال مسموح إلى رقم التجربة فقط",
+  testModeOnly: "وضع التجربة مفعّل: الإرسال مسموح إلى أرقام التجربة فقط",
   settingsError: "تعذّرت قراءة إعداد وضع التجربة؛ تم إيقاف الإرسال",
 } as const;
 
@@ -26,6 +28,28 @@ export const GUARD_REASONS = {
 export function normalizeTestRecipient(raw: string | null | undefined): string | null {
   const d = digitsOnly(raw);
   return /^9665\d{8}$/.test(d) ? d : null;
+}
+
+/** The permanent test number plus the ones an admin adds: never more than this many in total. */
+export const MAX_TEST_RECIPIENTS = 5;
+
+/**
+ * Every number that may receive messages while test mode is on: the permanent one from the
+ * environment first, then at most MAX_TEST_RECIPIENTS - 1 valid, distinct added numbers.
+ * No valid permanent number => [] => every send is refused.
+ */
+export function testRecipientSet(primaryRaw: string | null | undefined, extras: unknown): string[] {
+  const primary = normalizeTestRecipient(primaryRaw);
+  if (!primary) return [];
+  const out = [primary];
+  if (Array.isArray(extras)) {
+    for (const raw of extras) {
+      if (out.length >= MAX_TEST_RECIPIENTS) break;
+      if (typeof raw !== "string" || !/^9665\d{8}$/.test(raw)) continue; // stored form only, no normalising
+      if (!out.includes(raw)) out.push(raw);
+    }
+  }
+  return out;
 }
 
 /** Test mode is ON unless the stored value is exactly the boolean `false`. */
@@ -41,7 +65,7 @@ export function checkRecipient(input: GuardInput): GuardResult {
     const to = digitsOnly(input.recipient);
     if (to.length < 8 || to.length > 15) return { allowed: false, reason: GUARD_REASONS.badRecipient };
     if (isTestModeOn(input.testMode)) {
-      if (to !== test) return { allowed: false, reason: GUARD_REASONS.testModeOnly };
+      if (!testRecipientSet(input.testRecipient, input.extraTestRecipients).includes(to)) return { allowed: false, reason: GUARD_REASONS.testModeOnly };
     }
     return { allowed: true };
   } catch {

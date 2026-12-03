@@ -380,15 +380,33 @@ const backend: Backend = {
     const markRead = useMutation(api.inbox.markRead);
     const sendText = useAction(api.inbox.sendText);
     const sendTemplate = useAction(api.inbox.sendTemplate);
+    const deleteConversation = useMutation(api.inbox.deleteConversation);
+    const deleteAll = useMutation(api.inbox.deleteAll);
     return useMemo(
       () => ({
         markRead: (id) => markRead({ conversationId: cid(id) }),
         sendText: async (id, text) => toOutcome(await sendText({ conversationId: cid(id), text })),
         sendTemplate: async (id, templateId, confirmDuplicate) =>
           toOutcome(await sendTemplate({ conversationId: cid(id), templateId: tid(templateId), confirmDuplicate })),
+        deleteConversation: (id) => deleteConversation({ conversationId: cid(id) }),
+        // The server works in small batches: keep calling until it says it is done.
+        deleteAll: async (confirmPhrase) => {
+          const total = { conversations: 0, campaigns: 0, kept: 0 };
+          for (let i = 0; i < 200; i++) {
+            const r = await deleteAll({ confirmPhrase });
+            total.conversations += r.conversations;
+            total.campaigns += r.campaigns;
+            total.kept = r.kept;
+            if (!r.more) break;
+          }
+          return total;
+        },
       }),
-      [markRead, sendText, sendTemplate],
+      [markRead, sendText, sendTemplate, deleteConversation, deleteAll],
     );
+  },
+  useDeleteAllPreview(enabled) {
+    return useAuthedQuery(api.inbox.deleteAllPreview, enabled ? {} : "skip");
   },
 
   useSettings() {
@@ -398,6 +416,8 @@ const backend: Backend = {
         s && {
           testMode: s.testMode,
           testRecipientMasked: s.testRecipientMasked,
+          extraTestRecipients: s.extraTestRecipients,
+          maxTestRecipients: s.maxTestRecipients,
           autoReplyEnabled: s.autoReplyEnabled,
           autoReplyConfirmText: s.autoReplyConfirmText,
           autoReplyDeclineText: s.autoReplyDeclineText,
@@ -432,6 +452,8 @@ const backend: Backend = {
     const removeEmail = useMutation(api.settings.removeEmail);
     const setRole = useMutation(api.settings.setRole);
     const updateAssignee = useMutation(api.settings.updateAssignee);
+    const addTestRecipient = useMutation(api.settings.addTestRecipient);
+    const removeTestRecipient = useMutation(api.settings.removeTestRecipient);
     return useMemo(
       () => ({
         // Turning test mode off is only possible here, by a signed-in admin, with the typed phrase.
@@ -440,9 +462,11 @@ const backend: Backend = {
         addEmail: (email, role) => addEmail({ email, role }),
         removeEmail: (email) => removeEmail({ email }),
         setRole: (email, role) => setRole({ email, role }),
+        addTestRecipient: (phone, name) => addTestRecipient({ phone, name }),
+        removeTestRecipient: (phone) => removeTestRecipient({ phone }),
         updateAssignee: (assigneeId, change) => updateAssignee({ assigneeId: assigneeId as Id<"assignees">, ...change }),
       }),
-      [setTestMode, setAutoReply, addEmail, removeEmail, setRole, updateAssignee],
+      [setTestMode, setAutoReply, addEmail, removeEmail, setRole, updateAssignee, addTestRecipient, removeTestRecipient],
     );
   },
 

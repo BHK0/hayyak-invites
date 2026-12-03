@@ -8,6 +8,7 @@ import type {
   CampaignPreview,
   Conversation,
   Dashboard,
+  DeleteAllResult,
   DryRunResult,
   Guest,
   GuestCounts,
@@ -109,7 +110,13 @@ export interface Backend {
     markRead(conversationId: string): Promise<unknown>;
     sendText(conversationId: string, text: string): Promise<SendOutcome>;
     sendTemplate(conversationId: string, templateId: string, confirmDuplicate?: boolean): Promise<SendOutcome>;
+    /** admin only: the conversation with its messages; refused when it holds a real template send */
+    deleteConversation(conversationId: string): Promise<unknown>;
+    /** admin only: every test conversation and test campaign (needs the typed phrase) */
+    deleteAll(confirmPhrase: string): Promise<DeleteAllResult>;
   };
+  /** admin only (pass false for others): what deleteAll would remove and keep */
+  useDeleteAllPreview(enabled: boolean): { conversations: number; messages: number; kept: number; testCampaigns: number } | undefined;
 
   useSettings(): Settings | undefined;
   useAllowedEmails(): AllowedEmail[] | undefined;
@@ -124,6 +131,8 @@ export interface Backend {
     addEmail(email: string, role: Role): Promise<unknown>;
     removeEmail(email: string): Promise<unknown>;
     setRole(email: string, role: Role): Promise<unknown>;
+    addTestRecipient(phone: string, name?: string): Promise<{ realGuest: boolean }>;
+    removeTestRecipient(phone: string): Promise<unknown>;
     /** rename and/or link in one save; an email linked to another owner is moved here */
     updateAssignee(assigneeId: string, change: { name?: string; email?: string | null }): Promise<unknown>;
   };

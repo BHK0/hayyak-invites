@@ -54,11 +54,11 @@ export function TestModeStrip({ on, settling = 0 }: { on: boolean; settling?: nu
           <p className="min-w-0">
             <span className="block">جارٍ تفعيل وضع التجربة…</span>
             <span className="block text-[13px] leading-5 font-normal">
-              الرسائل الجديدة تُرسل إلى رقم التجربة فقط. قد تكون رسائل سابقة في الطريق.
+              الرسائل الجديدة تُرسل إلى أرقام التجربة فقط. قد تكون رسائل سابقة في الطريق.
             </span>
           </p>
         ) : (
-          <p className="min-w-0">وضع التجربة مفعّل: لا تُرسل الرسائل إلا إلى رقم التجربة</p>
+          <p className="min-w-0">وضع التجربة مفعّل: لا تُرسل الرسائل إلا إلى أرقام التجربة</p>
         )}
       </div>
     </div>

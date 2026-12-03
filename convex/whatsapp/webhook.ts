@@ -9,6 +9,7 @@ import { parseWebhook, rsvpFromButton, type InboundMessage, type StatusEvent, ty
 import { nextStatus, normalizeWebhookStatus } from "../lib/status";
 import { mapMetaTemplateStatus } from "../lib/templates";
 import { audit, ensureSettings, markMirrorDirty, preview, recountCampaign } from "../lib/store";
+import { isTestModeOn, testRecipientSet } from "../lib/sendGuard";
 import { applyTemplateStatus, blockForVerification } from "../lib/templateContent";
 
 export const ingest = internalMutation({
@@ -157,25 +158,40 @@ async function handleInbound(ctx: MutationCtx, m: InboundMessage, opts: ApplyOpt
 async function handleRsvpPress(ctx: MutationCtx, guest: Doc<"guests">, m: InboundMessage, opts: ApplyOptions) {
   // Fallback match on label text: buttons of the template the guest replied to, else all templates.
   let known: { text: string; action: "confirm" | "decline" | "none" }[] = [];
+  let answeredTest = false;
   if (m.contextWaMessageId) {
     const original = await ctx.db
       .query("messages")
       .withIndex("by_waMessageId", (q) => q.eq("waMessageId", m.contextWaMessageId))
       .first();
     if (original?.templateId) known = (await ctx.db.get(original.templateId))?.buttons ?? [];
+    answeredTest = original?.isTest === true;
   }
   if (known.length === 0) known = (await ctx.db.query("templates").collect()).flatMap((t) => t.buttons);
   const rsvp = rsvpFromButton(m.buttonPayload, m.body, known);
   if (!rsvp) return;
 
+  const settings = await ensureSettings(ctx);
+  // A REAL guest answering a test message (the button belongs to a test send, or test mode is on and this
+  // is a test number): the answer is kept apart in testRsvp. The real answer, the sheet and every total
+  // stay untouched, so nothing done while testing counts after going live.
+  const testPress =
+    !guest.isTest &&
+    (answeredTest || (isTestModeOn(settings.testMode) && testRecipientSet(process.env.WHATSAPP_TEST_RECIPIENT, settings.extraTestRecipients).includes(guest.phone)));
+  const prevRsvp = testPress ? (guest.testRsvp ?? "none") : guest.rsvp;
+  const prevAt = testPress ? guest.testRsvpAt : guest.rsvpAt;
+
   // Latest answer wins (ignore a press older than the stored answer).
-  if (guest.rsvpAt !== undefined && guest.rsvpAt > m.at) return;
-  const changed = guest.rsvp !== rsvp;
-  await ctx.db.patch(guest._id, { rsvp, rsvpAt: m.at, rsvpSource: "button", updatedAt: Date.now() });
-  if (!guest.isTest && changed) await markMirrorDirty(ctx);
+  if (prevAt !== undefined && prevAt > m.at) return;
+  const changed = prevRsvp !== rsvp;
+  if (testPress) {
+    await ctx.db.patch(guest._id, { testRsvp: rsvp, testRsvpAt: m.at });
+  } else {
+    await ctx.db.patch(guest._id, { rsvp, rsvpAt: m.at, rsvpSource: "button", updatedAt: Date.now() });
+    if (!guest.isTest && changed) await markMirrorDirty(ctx);
+  }
 
   // Auto-reply only when the answer changed (a second press of the same button gets no second thank-you).
-  const settings = await ensureSettings(ctx);
   // At most one automatic thank-you per guest per answer value per 12 hours (flipping cannot spam).
   const now = Date.now();
   const lastAt = rsvp === "confirmed" ? guest.autoReplyConfirmedAt : guest.autoReplyDeclinedAt;
@@ -189,7 +205,7 @@ async function handleRsvpPress(ctx: MutationCtx, guest: Doc<"guests">, m: Inboun
         content: { type: "text", text },
         sentByEmail: "auto-reply",
         // The answer this thank-you is for: re-checked before writing and at dispatch.
-        autoReplyFor: { guestId: guest._id, rsvp, rsvpAt: m.at },
+        autoReplyFor: { guestId: guest._id, rsvp, rsvpAt: m.at, ...(testPress ? { test: true } : {}) },
       });
     }
   }

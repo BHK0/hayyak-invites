@@ -9,7 +9,7 @@ import { isCategory } from "./lib/categories";
 import { userError } from "./lib/errors";
 import { stableHash } from "./lib/hash";
 import { errorArabic } from "./lib/metaErrors";
-import { isTestModeOn, normalizeTestRecipient } from "./lib/sendGuard";
+import { isTestModeOn, testRecipientSet } from "./lib/sendGuard";
 import { sendEligibility } from "./lib/eligibility";
 import { audit, recountCampaign } from "./lib/store";
 import { renderBody } from "./lib/templates";
@@ -29,7 +29,7 @@ import {
 const PER_RUN = 10;
 /** Longer than an action may run (10 min): a claim this old cannot still be held by a worker. */
 export const STALE_CLAIM_MS = 15 * 60 * 1000;
-export const TEST_MODE_NOTE = "وضع التجربة: سيُرسل إلى رقم التجربة فقط";
+export const TEST_MODE_NOTE = "وضع التجربة: سيُرسل إلى أرقام التجربة فقط";
 export const RESEND_PHRASE = "إعادة الإرسال";
 export const STALE_PREVIEW = "تغيّرت البيانات منذ المعاينة؛ اعرض المعاينة من جديد ثم أرسل";
 export const TEST_MODE_BLOCKS_LIVE = "وضع التجربة مفعّل؛ أوقفه أولاً لاستئناف حملة حقيقية";
@@ -53,8 +53,8 @@ async function selectRecipients(ctx: QueryCtx, template: Doc<"templates">, audie
   const audienceGuests = all.filter((g) => !g.isTest && matchesAudience(g, audience));
   let candidates: Doc<"guests">[];
   if (testMode) {
-    const test = normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT);
-    candidates = test ? all.filter((g) => g.phone === test) : [];
+    const test = testRecipientSet(process.env.WHATSAPP_TEST_RECIPIENT, settings?.extraTestRecipients);
+    candidates = all.filter((g) => test.includes(g.phone));
   } else {
     candidates = audienceGuests;
   }
@@ -232,7 +232,7 @@ export const start = mutation({
     const sel = await selectRecipients(ctx, t, audience);
     if (sel.token !== previewToken) throw userError(STALE_PREVIEW);
     if (sel.eligible.length === 0) {
-      throw userError(sel.testMode ? "لا يوجد ضيف برقم التجربة؛ أضف ضيف التجربة أولاً" : "لا يوجد مستلمون لهذا الاختيار");
+      throw userError(sel.testMode ? "لا يوجد ضيف بأرقام التجربة؛ أضف رقم تجربة من الإعدادات أولاً" : "لا يوجد مستلمون لهذا الاختيار");
     }
     const now = Date.now();
     const campaignId = await ctx.db.insert("campaigns", {
@@ -286,13 +286,13 @@ async function refuseLiveInTestMode(ctx: QueryCtx, c: Doc<"campaigns">) {
   if (!c.testMode && testModeNow) throw userError(TEST_MODE_BLOCKS_LIVE);
   if (c.testMode) {
     // A test campaign only ever goes to the CURRENT test number, and only while test mode is on.
-    const test = normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT);
-    if (!testModeNow || !test) throw userError(TEST_CAMPAIGN_ONLY_IN_TEST_MODE);
+    const test = testRecipientSet(process.env.WHATSAPP_TEST_RECIPIENT, s?.extraTestRecipients);
+    if (!testModeNow || test.length === 0) throw userError(TEST_CAMPAIGN_ONLY_IN_TEST_MODE);
     const rows = await ctx.db
       .query("campaignRecipients")
       .withIndex("by_campaign_status", (q) => q.eq("campaignId", c._id))
       .collect();
-    if (rows.some((r) => r.phone !== test)) throw userError(TEST_CAMPAIGN_ONLY_IN_TEST_MODE);
+    if (rows.some((r) => !test.includes(r.phone))) throw userError(TEST_CAMPAIGN_ONLY_IN_TEST_MODE);
   }
 }
 
@@ -533,11 +533,14 @@ export const resolveUncertain = mutation({
 
 /** Admin: send a template to the test recipient only (never marks a guest). */
 export const testSend = action({
-  args: { templateId: v.id("templates"), sampleName: v.string() },
-  handler: async (ctx, { templateId, sampleName }): Promise<SendResult> => {
+  args: { templateId: v.id("templates"), sampleName: v.string(), to: v.optional(v.string()) },
+  handler: async (ctx, { templateId, sampleName, to: wanted }): Promise<SendResult> => {
     const me = await requireAdmin(ctx);
-    const to = normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT);
-    if (!to) throw userError("رقم التجربة غير مضبوط في الخادم");
+    const set: string[] = await ctx.runQuery(internal.campaigns.testNumbers, {});
+    if (set.length === 0) throw userError("رقم التجربة غير مضبوط في الخادم");
+    // Default: the permanent test number. Any other choice must be one of the current test numbers.
+    const to = wanted === undefined ? set[0] : set.find((p) => p === wanted);
+    if (!to) throw userError("هذا الرقم ليس من أرقام التجربة");
     const name = sampleName.trim() || "ضيف تجربة";
     return await ctx.runAction(internal.whatsapp.send.send, {
       to,
@@ -545,6 +548,14 @@ export const testSend = action({
       sentByEmail: me.email,
       isTestSend: true,
     });
+  },
+});
+
+export const testNumbers = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const s = await ctx.db.query("settings").first();
+    return testRecipientSet(process.env.WHATSAPP_TEST_RECIPIENT, s?.extraTestRecipients);
   },
 });
 

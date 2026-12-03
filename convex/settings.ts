@@ -8,8 +8,9 @@ import { listAssignees } from "./lib/assignees";
 import { auditSentence } from "./lib/auditText";
 import { namesFor } from "./lib/people";
 import { userError } from "./lib/errors";
-import { maskPhone } from "./lib/phone";
-import { isTestModeOn, normalizeTestRecipient } from "./lib/sendGuard";
+import { maskPhone, normalizeSaudiMobile, toLocalForm } from "./lib/phone";
+import { isTestModeOn, MAX_TEST_RECIPIENTS, normalizeTestRecipient, testRecipientSet } from "./lib/sendGuard";
+import { CATEGORIES } from "./lib/categories";
 import { audit, defaultSettings, ensureSettings, readSettings, recountCampaign } from "./lib/store";
 import { vRole } from "./schema";
 
@@ -30,13 +31,13 @@ export const SETTLE_CAP_MS = 10 * 60 * 1000;
 
 /** Non-test messages handed to WhatsApp (dispatching) within the action timeout. */
 export async function inFlightLive(ctx: QueryCtx): Promise<number> {
-  const test = normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT);
+  const test = testRecipientSet(process.env.WHATSAPP_TEST_RECIPIENT, (await ctx.db.query("settings").first())?.extraTestRecipients);
   const since = Date.now() - SETTLE_CAP_MS;
   const rows = await ctx.db
     .query("messages")
     .withIndex("by_status", (q) => q.eq("status", "dispatching"))
     .collect();
-  return rows.filter((m) => !m.isTest && m.phone !== test && (m.dispatchAt ?? m.createdAt) > since).length;
+  return rows.filter((m) => !m.isTest && !test.includes(m.phone) && (m.dispatchAt ?? m.createdAt) > since).length;
 }
 
 function parseRaw(raw: string | undefined): Record<string, any> { // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -102,6 +103,9 @@ export const get = query({
       testMode: isTestModeOn(s.testMode),
       testRecipientMasked: test ? maskPhone(test) : undefined,
       testRecipientConfigured: !!test,
+      /** Test numbers added in the app (local form), with the guest each one belongs to. */
+      extraTestRecipients: await extraTestRows(ctx, s.extraTestRecipients),
+      maxTestRecipients: MAX_TEST_RECIPIENTS,
       autoReplyEnabled: s.autoReplyEnabled,
       autoReplyConfirmText: s.autoReplyConfirmText,
       autoReplyDeclineText: s.autoReplyDeclineText,
@@ -142,14 +146,14 @@ async function stopLiveSends(ctx: MutationCtx) {
       pausedCampaigns++;
     }
   }
-  const test = normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT);
+  const test = testRecipientSet(process.env.WHATSAPP_TEST_RECIPIENT, (await ctx.db.query("settings").first())?.extraTestRecipients);
   let cancelledMessages = 0;
   const queued = await ctx.db
     .query("messages")
     .withIndex("by_status", (q) => q.eq("status", "queued"))
     .collect();
   for (const m of queued) {
-    if (m.direction !== "out" || (test && m.phone === test)) continue;
+    if (m.direction !== "out" || test.includes(m.phone)) continue;
     await ctx.db.patch(m._id, { status: "blocked", errorCode: "test_mode_on", errorMessage: TEST_MODE_ON_REASON, statusAt: now });
     await ctx.db.insert("messageEvents", {
       messageId: m._id,
@@ -210,6 +214,106 @@ export const setTestMode = mutation({
     }
     await audit(ctx, me.email, "testMode.off", "إيقاف وضع التجربة: الإرسال للضيوف الحقيقيين صار ممكناً");
     return { testMode: false };
+  },
+});
+
+/** The added test numbers that count right now, each with the guest row it sends to. */
+async function extraTestRows(ctx: QueryCtx, extras: unknown) {
+  const set = testRecipientSet(process.env.WHATSAPP_TEST_RECIPIENT, extras).slice(1);
+  const out: { phone: string; local: string; guestName?: string; realGuest: boolean }[] = [];
+  for (const phone of set) {
+    const g = await ctx.db
+      .query("guests")
+      .withIndex("by_phone", (q) => q.eq("phone", phone))
+      .unique();
+    out.push({ phone, local: toLocalForm(phone), guestName: g?.name, realGuest: !!g && !g.isTest });
+  }
+  return out;
+}
+
+export const TEST_NUMBER_NOTE = "رقم تجربة — لا يظهر في الجدول ولا في العدّادات";
+
+/** Admin: add a number that may receive messages while test mode is on (5 in total with the permanent one). */
+export const addTestRecipient = mutation({
+  args: { phone: v.string(), name: v.optional(v.string()) },
+  handler: async (ctx, a) => {
+    const me = await requireAdmin(ctx);
+    const primary = normalizeTestRecipient(process.env.WHATSAPP_TEST_RECIPIENT);
+    if (!primary) throw userError("رقم التجربة الدائم غير مضبوط في الخادم");
+    const phone = normalizeSaudiMobile(a.phone);
+    if (!phone) throw userError("اكتب رقم جوال سعودي صحيحاً، مثل 05XXXXXXXX");
+    const s = await ensureSettings(ctx);
+    // Keep only valid, distinct stored numbers (the same filter the send lock applies).
+    const extras = testRecipientSet(primary, s.extraTestRecipients).slice(1);
+    if (phone === primary || extras.includes(phone)) throw userError("هذا الرقم من أرقام التجربة بالفعل");
+    if (1 + extras.length >= MAX_TEST_RECIPIENTS) throw userError(`الحد الأقصى ${MAX_TEST_RECIPIENTS} أرقام تجربة`);
+    await ctx.db.patch(s._id, { extraTestRecipients: [...extras, phone] });
+    // A test campaign sends to GUEST rows: a number that is not a guest gets a test guest (never mirrored or counted).
+    const existing = await ctx.db
+      .query("guests")
+      .withIndex("by_phone", (q) => q.eq("phone", phone))
+      .unique();
+    if (!existing) {
+      const now = Date.now();
+      const name = a.name?.trim().slice(0, 80) || `ضيف تجربة ${extras.length + 2}`;
+      const guestId = await ctx.db.insert("guests", {
+        name,
+        phone,
+        category: CATEGORIES[0],
+        greetingName: name,
+        notes: TEST_NUMBER_NOTE,
+        rsvp: "none",
+        order: 0,
+        isTest: true,
+        source: "manual",
+        createdAt: now,
+        updatedAt: now,
+      });
+      const conv = await ctx.db
+        .query("conversations")
+        .withIndex("by_phone", (q) => q.eq("phone", phone))
+        .unique();
+      if (conv && !conv.guestId) await ctx.db.patch(conv._id, { guestId });
+    }
+    await audit(ctx, me.email, "testRecipient.add", `${maskPhone(phone)}${existing && !existing.isTest ? " (ضيف في القائمة)" : ""}`);
+    return { realGuest: !!existing && !existing.isTest };
+  },
+});
+
+/** Admin: remove an added test number. Its test guest row (if we made one) goes with it. */
+export const removeTestRecipient = mutation({
+  args: { phone: v.string() },
+  handler: async (ctx, a) => {
+    const me = await requireAdmin(ctx);
+    const phone = normalizeSaudiMobile(a.phone);
+    const s = await ensureSettings(ctx);
+    const stored = Array.isArray(s.extraTestRecipients) ? s.extraTestRecipients : [];
+    if (!phone || !stored.includes(phone)) throw userError("هذا الرقم ليس من أرقام التجربة المضافة");
+    await ctx.db.patch(s._id, { extraTestRecipients: stored.filter((p) => p !== phone) });
+    // In the same transaction: nothing queued for this number may dispatch afterwards (the gate refuses it anyway).
+    const g = await ctx.db
+      .query("guests")
+      .withIndex("by_phone", (q) => q.eq("phone", phone))
+      .unique();
+    if (g?.isTest) {
+      const inCampaign = await ctx.db
+        .query("campaignRecipients")
+        .withIndex("by_guest", (q) => q.eq("guestId", g._id))
+        .first();
+      // Rows of old test campaigns point at the guest: keep the row then (it stays hidden from totals).
+      if (!inCampaign) {
+        const conv = await ctx.db
+          .query("conversations")
+          .withIndex("by_phone", (q) => q.eq("phone", phone))
+          .unique();
+        if (conv?.guestId === g._id) await ctx.db.patch(conv._id, { guestId: undefined });
+        await ctx.db.delete(g._id);
+      }
+    } else if (g && (g.testRsvp !== undefined || g.testRsvpAt !== undefined)) {
+      await ctx.db.patch(g._id, { testRsvp: undefined, testRsvpAt: undefined });
+    }
+    await audit(ctx, me.email, "testRecipient.remove", maskPhone(phone));
+    return null;
   },
 });
 

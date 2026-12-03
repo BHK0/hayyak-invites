@@ -252,7 +252,7 @@ function Wizard() {
                 <p className="text-[15px] font-medium text-ink">{tpl ? templateTitle(tpl) : "القالب"}</p>
                 <p className="text-[14px] text-muted">المستلمون: {audienceText(audience)}</p>
                 <p className="mt-1 text-[26px] leading-10 font-bold">
-                  {preview.testModeLimited ? (preview.count ? "رقم التجربة" : "لا أحد") : guestsText(preview.count)}
+                  {preview.testModeLimited ? (preview.count ? "أرقام التجربة" : "لا أحد") : guestsText(preview.count)}
                 </p>
                 {preview.alreadySent > 0 && (
                   <p className="text-[14px] text-muted">تُخطّينا {guestsText(preview.alreadySent)} وصلتهم هذه الرسالة من قبل.</p>
@@ -267,7 +267,7 @@ function Wizard() {
                 <p className="flex items-start gap-2 rounded-xl border border-brass/40 bg-brass-soft px-3.5 py-3 text-[14px] leading-6 font-medium text-[#5e430f]">
                   <FlaskConical className="mt-0.5 size-[18px] shrink-0 text-brass" aria-hidden />
                   <span>
-                    وضع التجربة: سيُرسل إلى رقم التجربة فقط
+                    وضع التجربة: سيُرسل إلى أرقام التجربة فقط
                     {preview.audienceCount !== undefined && preview.audienceCount !== preview.count && (
                       <span className="block font-normal">في هذه المجموعة {guestsText(preview.audienceCount)} لن يصلهم شيء الآن.</span>
                     )}
@@ -346,10 +346,10 @@ function Wizard() {
             <>
               <p>
                 تُرسل {tpl ? `رسالة «${templateTitle(tpl)}»` : "الرسالة"} إلى{" "}
-                <strong className="text-ink">{preview.testModeLimited ? "رقم التجربة" : guestsText(preview.count)}</strong> على دفعات.
+                <strong className="text-ink">{preview.testModeLimited ? "أرقام التجربة" : guestsText(preview.count)}</strong> على دفعات.
                 يمكنك إيقافها مؤقتًا في أي وقت، لكن ما وصل إلى واتساب لا يُسترجع.
               </p>
-              {preview.testModeLimited && <p className="mt-2 font-medium text-[#5e430f]">وضع التجربة مفعّل: تذهب إلى رقم التجربة فقط.</p>}
+              {preview.testModeLimited && <p className="mt-2 font-medium text-[#5e430f]">وضع التجربة مفعّل: تذهب إلى أرقام التجربة فقط.</p>}
             </>
           }
           onConfirm={async () => {
@@ -377,7 +377,7 @@ function Wizard() {
 
 /** The final button's words, with correct Arabic number agreement. */
 function sendLabel(p: CampaignPreview): string {
-  return p.testModeLimited ? "إرسال إلى رقم التجربة" : `إرسال إلى ${guestsText(p.count)}`;
+  return p.testModeLimited ? "إرسال إلى أرقام التجربة" : `إرسال إلى ${guestsText(p.count)}`;
 }
 
 function Radio({ on }: { on: boolean }) {
@@ -531,7 +531,7 @@ function TestSendSheet({ open, onClose }: { open: boolean; onClose: () => void }
     >
       <div className="space-y-4">
         <p className="text-[14px] leading-6 text-ink-2">
-          تذهب الرسالة إلى رقم التجربة فقط
+          تذهب الرسالة إلى أرقام التجربة فقط
           {settings?.testRecipientMasked && (
             <>
               {" "}

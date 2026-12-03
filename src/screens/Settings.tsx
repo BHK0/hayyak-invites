@@ -4,7 +4,7 @@ import { useBackend, useSession } from "../backend/context";
 import { Avatar, Badge, Button, ConfirmSheet, EmailText, Field, IconButton, PageHeader, Panel, Sheet, Spinner, Switch } from "../components/ui";
 import { useRun, useToast } from "../components/toast";
 import { cx, formatAgo, formatDateTime } from "../lib/format";
-import type { AccountEvent, AllowedEmail, Assignee, AuditEntry, DryRunResult, Role } from "../lib/types";
+import type { AccountEvent, AllowedEmail, Assignee, AuditEntry, DryRunResult, Role, Settings, TestRecipient } from "../lib/types";
 import { campaignsText, guestsText, messagesText } from "../lib/arabic";
 import type { Tone } from "../lib/labels";
 
@@ -40,6 +40,7 @@ export function SettingsScreen() {
       <PageHeader title="الإعدادات" />
       <div className="space-y-8">
         <TestModeSection />
+        {isAdmin && <StartFreshSection />}
         {isAdmin && <AccountEventsSection />}
         <EmailsSection />
         {isAdmin && <AssigneesSection />}
@@ -99,8 +100,7 @@ function TestModeSection() {
               <p className="mt-0.5 text-[14px] leading-6 text-ink-2">
                 {s.testMode ? (
                   <>
-                    لا تُرسل أي رسالة إلا إلى رقم التجربة
-                    {lastDigits && <> (المنتهي بـ {lastDigits})</>}، وأي رسالة لغيره تُحجب وتظهر «محجوبة».
+                    لا تُرسل أي رسالة إلا إلى أرقام التجربة، وأي رسالة لغيرها تُحجب وتظهر «محجوبة». ما يُرسل في وضع التجربة لا يدخل في أعداد الدعوات ولا الردود.
                   </>
                 ) : (
                   "كل الرسائل تُرسل فعلًا إلى أرقام الضيوف."
@@ -125,6 +125,7 @@ function TestModeSection() {
             </span>
           </p>
         )}
+        {s && <TestNumbers s={s} lastDigits={lastDigits} />}
       </Panel>
       <ConfirmSheet
         open={askOff}
@@ -167,6 +168,223 @@ function TestModeSection() {
             ? ` ${messagesText(r.inFlight)} أُذن بإرسالها قبل التفعيل وقد تكون في الطريق.`
             : "";
           toast.ok(`فُعّل وضع التجربة${bits.length ? `. ${bits.join("، ")}.` : "."}${inFlight}`);
+        }}
+      />
+    </Section>
+  );
+}
+
+/** The numbers that may receive messages while test mode is on: the permanent one plus up to four added by an admin. */
+function TestNumbers({ s, lastDigits }: { s: Settings; lastDigits?: string }) {
+  const { isAdmin } = useSession();
+  const a = useBackend().useSettingsActions();
+  const { run, busy } = useRun();
+  const toast = useToast();
+  const [adding, setAdding] = useState(false);
+  const [phone, setPhone] = useState("");
+  const [name, setName] = useState("");
+  const [touched, setTouched] = useState(false);
+  const [remove, setRemove] = useState<TestRecipient | null>(null);
+  const extras = s.extraTestRecipients ?? [];
+  const max = s.maxTestRecipients ?? 5;
+  const count = 1 + extras.length;
+  const digits = phone.replace(/[^0-9٠-٩]/g, "");
+  const phoneOk = digits.length >= 9 && digits.length <= 14;
+
+  const close = () => {
+    setAdding(false);
+    setPhone("");
+    setName("");
+    setTouched(false);
+  };
+  const save = async () => {
+    setTouched(true);
+    if (!phoneOk) return;
+    try {
+      const r = await run("addTest", () => a.addTestRecipient(phone.trim(), name.trim() || undefined));
+      toast.ok(r.realGuest ? "أُضيف رقم التجربة. هذا الرقم لضيف في القائمة، وردوده في التجربة لا تُحسب." : "أُضيف رقم التجربة");
+      close();
+    } catch {
+      /* toast shown */
+    }
+  };
+
+  return (
+    <div className="mt-4 border-t border-line pt-3">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-[14px] font-semibold">أرقام التجربة</p>
+        <span className="text-[13px] text-muted tabular-nums">
+          {count}/{max}
+        </span>
+      </div>
+      <ul className="mt-1 divide-y divide-line">
+        <li className="flex min-h-11 items-center gap-3 py-2">
+          <span className="min-w-0 flex-1 text-[15px]">
+            الرقم الدائم
+            {lastDigits && <span className="text-muted"> (المنتهي بـ {lastDigits})</span>}
+          </span>
+          <Badge tone="brass">ثابت</Badge>
+        </li>
+        {extras.map((r) => (
+          <li key={r.phone} className="flex min-h-11 items-center gap-3 py-1">
+            <span className="min-w-0 flex-1">
+              <span className="block text-[15px] tabular-nums" dir="ltr" style={{ textAlign: "right" }}>
+                {r.local}
+              </span>
+              {r.guestName && (
+                <span className="block truncate text-[13px] text-muted">
+                  {r.guestName}
+                  {r.realGuest && " · ضيف في القائمة"}
+                </span>
+              )}
+            </span>
+            {isAdmin && (
+              <IconButton label={`إزالة ${r.local}`} tone="danger" onClick={() => setRemove(r)}>
+                <Trash2 className="size-5" />
+              </IconButton>
+            )}
+          </li>
+        ))}
+      </ul>
+      {isAdmin && (
+        <div className="mt-2">
+          <Button
+            variant="secondary"
+            className="w-full sm:w-auto"
+            disabled={count >= max}
+            icon={<Plus className="size-[18px]" />}
+            onClick={() => setAdding(true)}
+          >
+            إضافة رقم تجربة
+          </Button>
+          {count >= max && <p className="hint">وصلت إلى الحد الأقصى. أزل رقمًا لإضافة غيره.</p>}
+        </div>
+      )}
+      <Sheet
+        open={adding}
+        onClose={close}
+        title="إضافة رقم تجربة"
+        footer={
+          <div className="flex gap-2">
+            <Button className="flex-1" busy={busy === "addTest"} onClick={save}>
+              إضافة
+            </Button>
+            <Button variant="secondary" onClick={close}>
+              إلغاء
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-5">
+          <p className="text-[14px] leading-6 text-ink-2">
+            يستقبل هذا الرقم رسائل التجربة ما دام وضع التجربة مفعّلًا. تأكد أن صاحبه يعلم أنها تجربة.
+          </p>
+          <Field label="رقم الجوال" error={touched && !phoneOk ? "اكتب رقم جوال سعودي، مثل 05XXXXXXXX." : null}>
+            {(id) => (
+              <input
+                id={id}
+                type="tel"
+                inputMode="tel"
+                dir="ltr"
+                className="field text-left"
+                placeholder="05XXXXXXXX"
+                value={phone}
+                onChange={(ev) => setPhone(ev.target.value)}
+                autoComplete="off"
+              />
+            )}
+          </Field>
+          <Field label="الاسم في الرسالة (اختياري)">
+            {(id) => <input id={id} className="field" placeholder="مثال: أبو محمد" value={name} onChange={(ev) => setName(ev.target.value)} maxLength={80} />}
+          </Field>
+        </div>
+      </Sheet>
+      <ConfirmSheet
+        open={!!remove}
+        onClose={() => setRemove(null)}
+        title="إزالة رقم التجربة؟"
+        danger
+        confirmLabel="إزالة"
+        text={<>لن تصل رسائل التجربة إلى {remove?.local} بعد الآن.</>}
+        onConfirm={async () => {
+          if (remove) await run("removeTest", () => a.removeTestRecipient(remove.phone), "أُزيل رقم التجربة");
+        }}
+      />
+    </div>
+  );
+}
+
+/* ---------- Start fresh ---------- */
+
+const DELETE_ALL_PHRASE = "حذف كل الرسائل";
+
+function StartFreshSection() {
+  const b = useBackend();
+  const preview = b.useDeleteAllPreview(true);
+  const { deleteAll } = b.useInboxActions();
+  const { run } = useRun();
+  const toast = useToast();
+  const [ask, setAsk] = useState(false);
+  const nothing = !!preview && preview.conversations === 0 && preview.testCampaigns === 0;
+
+  return (
+    <Section title="بداية جديدة" sub="احذف رسائل التجربة قبل الإرسال الحقيقي. قائمة الضيوف وردودهم الحقيقية لا تتغير.">
+      <Panel className="p-4">
+        {preview === undefined ? (
+          <Spinner />
+        ) : (
+          <>
+            <p className="text-[15px] leading-7 text-ink-2">
+              {nothing ? (
+                "لا شيء للحذف."
+              ) : (
+                <>
+                  سيُحذف: <span className="font-semibold text-ink tabular-nums">{preview.conversations}</span> محادثة (
+                  <span className="tabular-nums">{preview.messages}</span> رسالة) و
+                  <span className="font-semibold text-ink tabular-nums">{preview.testCampaigns}</span> حملة تجربة.
+                </>
+              )}
+            </p>
+            {preview.kept > 0 && (
+              <p className="mt-2 flex items-start gap-2 rounded-lg bg-info-soft px-3 py-2 text-[13px] leading-5 text-info">
+                <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
+                <span>
+                  تبقى <span className="tabular-nums">{preview.kept}</span> محادثة: فيها قالب أُرسل لضيف حقيقي أو رسالة قيد الإرسال، وحفظها يمنع
+                  الإرسال له مرتين.
+                </span>
+              </p>
+            )}
+            <Button
+              variant="danger"
+              className="mt-3 w-full sm:w-auto"
+              disabled={nothing}
+              icon={<Trash2 className="size-[18px]" />}
+              onClick={() => setAsk(true)}
+            >
+              حذف كل الرسائل
+            </Button>
+          </>
+        )}
+      </Panel>
+      <ConfirmSheet
+        open={ask}
+        onClose={() => setAsk(false)}
+        title="حذف كل الرسائل؟"
+        danger
+        phrase={DELETE_ALL_PHRASE}
+        confirmLabel="حذف"
+        text={
+          <div className="space-y-2">
+            <p className="flex items-start gap-2 rounded-xl bg-no-soft px-3 py-2.5 font-medium text-no">
+              <OctagonAlert className="mt-1 size-5 shrink-0" aria-hidden />
+              تُحذف المحادثات ورسائلها وحملات التجربة نهائيًا، ولا يمكن استرجاعها.
+            </p>
+            <p>لا يُحذف شيء من واتساب نفسه: الرسائل تبقى في جوالات من استلمها.</p>
+          </div>
+        }
+        onConfirm={async (typed) => {
+          const r = await run("fresh", () => deleteAll(typed));
+          toast.ok(`حُذفت ${r.conversations} محادثة و${r.campaigns} حملة تجربة${r.kept ? `، وبقيت ${r.kept}` : ""}`);
         }}
       />
     </Section>

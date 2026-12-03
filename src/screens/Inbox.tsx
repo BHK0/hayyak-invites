@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowRight, FileText, FlaskConical, Lock, MessagesSquare, Reply, Search, SendHorizontal } from "lucide-react";
+import { ArrowRight, FileText, FlaskConical, Lock, MessagesSquare, Reply, Search, SendHorizontal, Trash2 } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
-import { Avatar, Badge, Button, Chip, ConfirmSheet, EmptyState, ErrorNote, FadeRow, ListSkeleton, Sheet, Spinner } from "../components/ui";
+import { Avatar, Badge, Button, Chip, ConfirmSheet, EmptyState, ErrorNote, FadeRow, IconButton, ListSkeleton, Sheet, Spinner } from "../components/ui";
 import { useRun, useToast } from "../components/toast";
 import { BodyWithName, ChatBackdrop, MessageText, WaBubble } from "../components/WaBubble";
 import { MessageTimeline } from "../components/MessageTimeline";
@@ -23,7 +23,11 @@ const sameFilter = (a: InboxFilter, b: InboxFilter) => filterKey(a) === filterKe
 export function InboxScreen() {
   const { id } = useParams();
   const b = useBackend();
-  const { isInbox } = useSession();
+  const { isInbox, isAdmin } = useSession();
+  const nav = useNavigate();
+  const { deleteConversation } = b.useInboxActions();
+  const { run } = useRun();
+  const [toDelete, setToDelete] = useState<Conversation | null>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<InboxFilter>({ kind: "all" });
   const conversations = b.useConversations(search.trim() || undefined, filter);
@@ -106,7 +110,13 @@ export function InboxScreen() {
           <ul className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface lg:rounded-none lg:border-x-0 lg:border-b-0">
             {conversations.map((c) => (
               <li key={c._id}>
-                <ConversationRow c={c} active={c._id === id} showOwner={!isInbox} />
+                {isAdmin ? (
+                  <SwipeToDelete onDelete={() => setToDelete(c)}>
+                    <ConversationRow c={c} active={c._id === id} showOwner />
+                  </SwipeToDelete>
+                ) : (
+                  <ConversationRow c={c} active={c._id === id} showOwner={!isInbox} />
+                )}
               </li>
             ))}
           </ul>
@@ -120,7 +130,7 @@ export function InboxScreen() {
               <Spinner className="size-7" />
             </div>
           ) : current ? (
-            <ChatView key={current._id} c={current} />
+            <ChatView key={current._id} c={current} onDelete={isAdmin ? () => setToDelete(current) : undefined} />
           ) : (
             <div className="flex h-full flex-col lg:items-center lg:justify-center lg:rounded-card lg:border lg:border-line lg:bg-surface">
               {/* on phones the chat route hides the inbox-only header; this screen keeps it */}
@@ -143,6 +153,95 @@ export function InboxScreen() {
             <p className="text-[15px] text-muted">اختر محادثة لعرضها</p>
           </div>
         )}
+      </div>
+      <ConfirmSheet
+        open={!!toDelete}
+        onClose={() => setToDelete(null)}
+        title="حذف المحادثة؟"
+        danger
+        confirmLabel="حذف"
+        text={
+          <>
+            تُحذف محادثة <span className="font-medium text-ink">{toDelete && titleOf(toDelete)}</span> ورسائلها من التطبيق نهائيًا. لا يُحذف شيء من
+            واتساب نفسه.
+          </>
+        }
+        onConfirm={async () => {
+          if (!toDelete) return;
+          await run("del", () => deleteConversation(toDelete._id), "حُذفت المحادثة");
+          if (toDelete._id === id) nav("/inbox", { replace: true });
+        }}
+      />
+    </div>
+  );
+}
+
+const SWIPE_WIDTH = 84;
+
+/** WhatsApp-style: drag the row sideways to uncover a delete button behind it (touch screens; admins only). */
+function SwipeToDelete({ children, onDelete }: { children: React.ReactNode; onDelete: () => void }) {
+  const [dx, setDx] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const start = useRef<{ x: number; y: number; base: number; axis: "x" | "y" | null } | null>(null);
+  const moved = useRef(false);
+  // the page is right-to-left: the button sits at the left edge and the row slides right to uncover it
+  const clamp = (v: number) => Math.max(0, Math.min(SWIPE_WIDTH, v));
+
+  return (
+    <div className="relative overflow-hidden">
+      <button
+        type="button"
+        tabIndex={dx > 0 ? 0 : -1}
+        aria-hidden={dx === 0}
+        onClick={() => {
+          setDx(0);
+          onDelete();
+        }}
+        className="absolute inset-y-0 left-0 flex flex-col items-center justify-center gap-0.5 bg-no text-[12px] font-semibold text-white"
+        style={{ width: SWIPE_WIDTH }}
+      >
+        <Trash2 className="size-5" aria-hidden />
+        حذف
+      </button>
+      <div
+        className={cx("relative bg-surface", !dragging && "transition-transform duration-200")}
+        style={{ transform: `translateX(${dx}px)`, touchAction: "pan-y" }}
+        onTouchStart={(e) => {
+          const t = e.touches[0];
+          start.current = { x: t.clientX, y: t.clientY, base: dx, axis: null };
+          moved.current = false;
+        }}
+        onTouchMove={(e) => {
+          const s = start.current;
+          if (!s) return;
+          const t = e.touches[0];
+          const mx = t.clientX - s.x;
+          const my = t.clientY - s.y;
+          if (!s.axis) {
+            if (Math.abs(mx) < 8 && Math.abs(my) < 8) return;
+            s.axis = Math.abs(mx) > Math.abs(my) ? "x" : "y";
+          }
+          if (s.axis !== "x") return;
+          moved.current = true;
+          setDragging(true);
+          setDx(clamp(s.base + mx));
+        }}
+        onTouchEnd={() => {
+          if (start.current?.axis === "x") setDx((v) => (v > SWIPE_WIDTH / 2 ? SWIPE_WIDTH : 0));
+          start.current = null;
+          setDragging(false);
+        }}
+        onClickCapture={(e) => {
+          // a swipe is not a tap, and a tap on an open row only closes it
+          if (moved.current || dx > 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            moved.current = false;
+            setDx(0);
+          }
+        }}
+      >
+        {children}
       </div>
     </div>
   );
@@ -309,7 +408,7 @@ function senderName(m: Message): string | undefined {
   return undefined;
 }
 
-function ChatView({ c }: { c: Conversation }) {
+function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
   const b = useBackend();
   const { isInbox } = useSession();
   const messages = b.useMessages(c._id);
@@ -330,7 +429,7 @@ function ChatView({ c }: { c: Conversation }) {
   const canTemplate = !isInbox;
   // in test mode nothing reaches a number other than the test number: say so where they would type
   const filters = b.useInboxFilters();
-  const testBlocked = !!filters?.testMode && !c.guestIsTest;
+  const testBlocked = !!filters?.testMode && !c.guestIsTest && !c.isTestNumber;
 
   useEffect(() => {
     if (c.unreadCount > 0) markRead(c._id).catch(() => {});
@@ -416,6 +515,11 @@ function ChatView({ c }: { c: Conversation }) {
             </>
           )}
         </span>
+        {onDelete && (
+          <IconButton label="حذف المحادثة" tone="danger" onClick={onDelete} className="-me-1">
+            <Trash2 className="size-5" />
+          </IconButton>
+        )}
       </header>
 
       <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-3 py-3 lg:px-6">

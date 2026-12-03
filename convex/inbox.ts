@@ -7,18 +7,20 @@ import { v } from "convex/values";
 import { action, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import type { QueryCtx } from "./_generated/server";
-import { conversationInScope, requireInboxAccess, requireStaff, type InboxScope } from "./lib/access";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
+import { conversationInScope, requireAdmin, requireInboxAccess, requireStaff, type InboxScope } from "./lib/access";
 import { assigneeNames, listAssignees } from "./lib/assignees";
 import { CATEGORIES } from "./lib/categories";
 import { userError } from "./lib/errors";
-import { windowOpen } from "./lib/store";
+import { audit, windowOpen } from "./lib/store";
+import { maskPhone } from "./lib/phone";
+import { messageCountsAs } from "./lib/eligibility";
 import { errorArabic } from "./lib/metaErrors";
 import { namesFor } from "./lib/people";
 import { sendEligibility } from "./lib/eligibility";
 import type { SendResult } from "./whatsapp/send";
 import { ConvexError } from "convex/values";
-import { isTestModeOn } from "./lib/sendGuard";
+import { isTestModeOn, testRecipientSet } from "./lib/sendGuard";
 import { inFlightLive } from "./settings";
 import { TEMPLATE_UNCONFIRMED } from "./lib/templateContent";
 
@@ -45,6 +47,8 @@ type Row = {
   assigneeId?: Id<"assignees">;
   assigneeName?: string;
   guestIsTest: boolean;
+  /** This number may receive messages while test mode is on. */
+  isTestNumber: boolean;
   guestRsvp?: Doc<"guests">["rsvp"];
   profileName?: string;
   lastInboundAt?: number;
@@ -59,6 +63,7 @@ async function visibleConversations(ctx: QueryCtx, scope: InboxScope): Promise<R
   const now = Date.now();
   if (scope === "none") return [];
   const names = await assigneeNames(ctx);
+  const testSet = testRecipientSet(process.env.WHATSAPP_TEST_RECIPIENT, (await ctx.db.query("settings").first())?.extraTestRecipients);
   const rows = await ctx.db.query("conversations").withIndex("by_lastMessageAt").order("desc").take(500);
   const out: Row[] = [];
   for (const c of rows) {
@@ -75,6 +80,7 @@ async function visibleConversations(ctx: QueryCtx, scope: InboxScope): Promise<R
       assigneeId: g?.assigneeId,
       assigneeName: g?.assigneeId ? names.get(g.assigneeId) : undefined,
       guestIsTest: g?.isTest ?? false,
+      isTestNumber: testSet.includes(c.phone),
       guestRsvp: g?.rsvp,
       profileName: c.profileName,
       lastInboundAt: c.lastInboundAt,
@@ -249,6 +255,163 @@ export const markRead = mutation({
     const s = await conversationInScope(ctx, await ctx.db.get(conversationId), me.scope);
     if (s && s.conv.unreadCount !== 0) await ctx.db.patch(conversationId, { unreadCount: 0 });
     return null;
+  },
+});
+
+// ---------------- deleting (admin only) ----------------
+
+export const KEEP_REAL_SEND = "في هذه المحادثة رسالة قالب أُرسلت لضيف حقيقي؛ تبقى محفوظة حتى لا يُرسل له القالب مرتين";
+export const KEEP_IN_FLIGHT = "في هذه المحادثة رسالة قيد الإرسال الآن؛ انتظر قليلاً ثم احذف";
+export const DELETE_ALL_PHRASE = "حذف كل الرسائل";
+
+/**
+ * May this conversation be deleted? Never while a message is on its way, and never when it holds a
+ * NON-TEST template attempt that counts for the duplicate rule (that record is what stops a second send).
+ */
+async function deletable(ctx: QueryCtx, conversationId: Id<"conversations">) {
+  const msgs = await ctx.db
+    .query("messages")
+    .withIndex("by_conversation", (q) => q.eq("conversationId", conversationId))
+    .collect();
+  const campaigns = new Map<Id<"campaigns">, boolean>();
+  for (const m of msgs) {
+    if (m.direction !== "out") continue;
+    if (m.status === "queued" || m.status === "dispatching") return { ok: false as const, reason: KEEP_IN_FLIGHT, msgs };
+    if (!m.templateId || m.isTest) continue;
+    if (m.campaignId) {
+      if (!campaigns.has(m.campaignId)) campaigns.set(m.campaignId, (await ctx.db.get(m.campaignId))?.testMode === true);
+      if (campaigns.get(m.campaignId)) continue; // older test rows without the flag
+    }
+    if (messageCountsAs(m) !== "none") return { ok: false as const, reason: KEEP_REAL_SEND, msgs };
+  }
+  return { ok: true as const, msgs };
+}
+
+/** Delete one conversation with its messages and their status history. Returns how many rows went. */
+async function removeConversation(ctx: MutationCtx, conv: Doc<"conversations">, msgs: Doc<"messages">[]) {
+  let n = 1;
+  for (const m of msgs) {
+    const events = await ctx.db
+      .query("messageEvents")
+      .withIndex("by_message", (q) => q.eq("messageId", m._id))
+      .collect();
+    for (const e of events) await ctx.db.delete(e._id);
+    // A campaign row keeps its own status and Meta id; only the pointer to the deleted message goes.
+    if (m.recipientId) {
+      const r = await ctx.db.get(m.recipientId);
+      if (r && r.messageId === m._id) await ctx.db.patch(r._id, { messageId: undefined });
+    }
+    await ctx.db.delete(m._id);
+    n += 1 + events.length;
+  }
+  await ctx.db.delete(conv._id);
+  return n;
+}
+
+/** Admin: delete one conversation (swipe in the list). */
+export const deleteConversation = mutation({
+  args: { conversationId: v.id("conversations") },
+  handler: async (ctx, { conversationId }) => {
+    const me = await requireAdmin(ctx);
+    const conv = await ctx.db.get(conversationId);
+    if (!conv) throw userError(NOT_FOUND);
+    const d = await deletable(ctx, conversationId);
+    if (!d.ok) throw userError(d.reason);
+    const rows = await removeConversation(ctx, conv, d.msgs);
+    await audit(ctx, me.email, "conversation.delete", `${maskPhone(conv.phone)}: ${d.msgs.length} رسالة`);
+    return { messages: d.msgs.length, rows };
+  },
+});
+
+/** What "start fresh" would remove and keep. Admin only. */
+export const deleteAllPreview = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireAdmin(ctx);
+    let conversations = 0;
+    let messages = 0;
+    let kept = 0;
+    for (const c of await ctx.db.query("conversations").collect()) {
+      const d = await deletable(ctx, c._id);
+      if (d.ok) {
+        conversations++;
+        messages += d.msgs.length;
+      } else kept++;
+    }
+    const testCampaigns = (await ctx.db.query("campaigns").collect()).filter((c) => c.testMode).length;
+    return { conversations, messages, kept, testCampaigns };
+  },
+});
+
+/**
+ * Admin: start fresh. Removes every conversation that may be deleted (see `deletable`), every TEST
+ * campaign with its rows, and every test answer. Real campaigns, real sends and the guest list stay.
+ * Works in small batches: call again while `more` is true.
+ */
+export const deleteAll = mutation({
+  args: { confirmPhrase: v.string() },
+  handler: async (ctx, { confirmPhrase }) => {
+    const me = await requireAdmin(ctx);
+    if (confirmPhrase !== DELETE_ALL_PHRASE) throw userError(`للتأكيد اكتب العبارة بالضبط: ${DELETE_ALL_PHRASE}`);
+    const BUDGET = 1500; // rows per call, far below the transaction limits
+    let rows = 0;
+    let conversations = 0;
+    let kept = 0;
+    let more = false;
+    for (const c of await ctx.db.query("conversations").collect()) {
+      if (rows >= BUDGET) {
+        more = true;
+        break;
+      }
+      const d = await deletable(ctx, c._id);
+      if (!d.ok) {
+        kept++;
+        continue;
+      }
+      rows += await removeConversation(ctx, c, d.msgs);
+      conversations++;
+    }
+    let campaigns = 0;
+    if (!more) {
+      for (const c of await ctx.db.query("campaigns").collect()) {
+        if (!c.testMode || c.status === "running" || c.status === "queued") continue;
+        const recipients = await ctx.db
+          .query("campaignRecipients")
+          .withIndex("by_campaign_status", (q) => q.eq("campaignId", c._id))
+          .collect();
+        if (recipients.some((r) => r.status === "sending")) continue;
+        if (rows + recipients.length + 1 > BUDGET && rows > 0) {
+          more = true;
+          break;
+        }
+        for (const r of recipients) await ctx.db.delete(r._id);
+        await ctx.db.delete(c._id);
+        rows += recipients.length + 1;
+        campaigns++;
+      }
+    }
+    if (!more) {
+      // Test answers and thank-you cooldowns: nothing done while testing carries over.
+      for (const g of await ctx.db.query("guests").collect()) {
+        const patch: Partial<Doc<"guests">> = {};
+        if (g.testRsvp !== undefined || g.testRsvpAt !== undefined) Object.assign(patch, { testRsvp: undefined, testRsvpAt: undefined });
+        if (g.isTest && (g.rsvp !== "none" || g.rsvpAt !== undefined)) Object.assign(patch, { rsvp: "none", rsvpAt: undefined, rsvpSource: undefined });
+        if (g.isTest || g.testRsvpAt !== undefined) {
+          if (g.autoReplyConfirmedAt !== undefined) patch.autoReplyConfirmedAt = undefined;
+          if (g.autoReplyDeclinedAt !== undefined) patch.autoReplyDeclinedAt = undefined;
+        }
+        if (Object.keys(patch).length) await ctx.db.patch(g._id, patch);
+      }
+      // Status events that never matched a message.
+      const orphans = await ctx.db
+        .query("messageEvents")
+        .withIndex("by_matched", (q) => q.eq("matched", false))
+        .take(BUDGET);
+      for (const e of orphans) await ctx.db.delete(e._id);
+      if (orphans.length === BUDGET) more = true;
+    }
+    await audit(ctx, me.email, "conversation.deleteAll", `${conversations} محادثة، ${campaigns} حملة تجربة${kept ? `؛ بقيت ${kept}` : ""}`);
+    return { conversations, campaigns, kept, more };
   },
 });
 
