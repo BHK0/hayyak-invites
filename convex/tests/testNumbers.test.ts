@@ -162,6 +162,46 @@ describe("adding and removing test numbers", () => {
   });
 });
 
+describe("the test numbers group", () => {
+  it("test mode: a real campaign to the group reaches the test numbers only and counts nothing", async () => {
+    const t = newT();
+    await settingsRow(t, true);
+    const { as: admin } = await signIn(t, ADMIN);
+    const tpl = await approvedTemplate(t, "invitation");
+    await guest(t, 1);
+    await guest(t, 42, { isTest: true });
+    await admin.mutation(api.settings.addTestRecipient, { phone: EXTRA });
+    const audience = { kind: "test" as const };
+    const p = await admin.query(api.campaigns.preview, { templateId: tpl, audience });
+    expect(p).toMatchObject({ count: 2, testModeLimited: true });
+    const calls = mockFetch([ACCEPTED("wamid.G1"), ACCEPTED("wamid.G2")]);
+    const id = await admin.mutation(api.campaigns.start, { templateId: tpl, audience, previewToken: p.previewToken });
+    await t.action(internal.campaigns.work, { campaignId: id });
+    expect(calls.map((c) => (c.body as { to: string }).to).sort()).toEqual([TEST_NUMBER, EXTRA].sort());
+    const state = await t.run(async (ctx) => ({
+      campaign: await ctx.db.get(id),
+      invited: (await ctx.db.query("guests").collect()).filter((g) => g.invitationSentAt !== undefined).length,
+    }));
+    expect(state.campaign).toMatchObject({ testMode: true, audience: { kind: "test" } });
+    expect(state.invited).toBe(0);
+  });
+
+  it("live mode: the group is refused, in the preview and at start", async () => {
+    const t = newT();
+    await settingsRow(t, false);
+    const { as: admin } = await signIn(t, ADMIN);
+    const tpl = await approvedTemplate(t, "invitation");
+    await guest(t, 1);
+    await guest(t, 42, { isTest: true });
+    const audience = { kind: "test" as const };
+    const calls = mockFetch([]);
+    await expect(admin.query(api.campaigns.preview, { templateId: tpl, audience })).rejects.toThrow("وضع التجربة فقط");
+    await expect(admin.mutation(api.campaigns.start, { templateId: tpl, audience, previewToken: "x" })).rejects.toThrow("وضع التجربة فقط");
+    expect(calls).toHaveLength(0);
+    expect(await t.run(async (ctx) => (await ctx.db.query("campaigns").collect()).length)).toBe(0);
+  });
+});
+
 describe("answers given while testing never count", () => {
   async function setup(t: T) {
     await settingsRow(t, true, { autoReplyEnabled: true, extraTestRecipients: [REAL] });

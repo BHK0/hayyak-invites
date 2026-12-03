@@ -28,6 +28,8 @@ export const vAudienceKind = v.union(
   v.literal("noAnswer"),
   v.literal("confirmed"),
   v.literal("declined"),
+  // the test numbers; only valid while test mode is on
+  v.literal("test"),
 );
 export const vAudience = v.object({ kind: vAudienceKind, category: v.optional(v.string()) });
 export const vCampaignStatus = v.union(

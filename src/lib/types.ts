@@ -137,7 +137,7 @@ export interface TemplateInput {
   buttons: TemplateButton[];
 }
 
-export type AudienceKind = "all" | "category" | "notSent" | "noAnswer" | "confirmed" | "declined";
+export type AudienceKind = "all" | "category" | "notSent" | "noAnswer" | "confirmed" | "declined" | "test";
 export interface Audience {
   kind: AudienceKind;
   category?: string;

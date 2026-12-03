@@ -152,6 +152,8 @@ export function createMockBackend(params: URLSearchParams): Backend {
         return gs.filter((g) => g.rsvp === "confirmed");
       case "declined":
         return gs.filter((g) => g.rsvp === "declined");
+      case "test":
+        return [];
     }
   };
   const recount = (id: string) => {

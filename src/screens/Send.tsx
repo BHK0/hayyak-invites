@@ -103,6 +103,8 @@ function audienceCount(d: Dashboard | undefined, a: Audience): number | undefine
       return d.totals.confirmed;
     case "declined":
       return d.totals.declined;
+    case "test":
+      return undefined;
   }
 }
 
@@ -130,6 +132,14 @@ function Wizard() {
       reviewTop.current?.focus({ preventScroll: true });
     }
   }, [staleNote, preview]);
+
+  // Test mode has one group, the test numbers; the guest groups come back when it is turned off.
+  const testMode = settings?.testMode;
+  useEffect(() => {
+    if (testMode === undefined) return;
+    setAudience((a) => (testMode ? (a.kind === "test" ? a : { kind: "test" }) : a.kind === "test" ? { kind: "notSent" } : a));
+  }, [testMode]);
+  const testNumbers = settings?.extraTestRecipients ?? [];
 
   const approved = templates?.filter((t) => t.status === "APPROVED");
   const tpl = approved?.find((t) => t._id === templateId);
@@ -181,7 +191,29 @@ function Wizard() {
       {step === 1 && (
         <div className="space-y-2">
           <div role="radiogroup" aria-label="المستلمون" className="space-y-2">
-            {(Object.keys(AUDIENCE_LABEL) as AudienceKind[]).map((k) => {
+            {testMode && (
+              <div className="rounded-xl border border-pine bg-pine-soft/50">
+                <div role="radio" aria-checked className="flex min-h-13 w-full items-center gap-3 px-3.5 py-2">
+                  <Radio on />
+                  <span className="flex-1 text-[15px] font-medium">{AUDIENCE_LABEL.test}</span>
+                  <span className="text-[13px] text-muted">
+                    <span className="num">{1 + testNumbers.length}</span> من 5
+                  </span>
+                </div>
+                <ul className="space-y-1 px-3.5 pb-3 text-[14px] text-ink-2">
+                  <li>
+                    الرقم الدائم{settings?.testRecipientMasked && <span className="num text-muted">{` (${settings.testRecipientMasked})`}</span>}
+                  </li>
+                  {testNumbers.map((r) => (
+                    <li key={r.phone}>
+                      <span className="num">{r.local}</span>
+                      {r.guestName && <span className="text-muted"> · {r.guestName}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {(Object.keys(AUDIENCE_LABEL) as AudienceKind[]).filter((k) => k !== "test" && !testMode).map((k) => {
               const a: Audience = k === "category" ? { kind: k, category: audience.category ?? CATEGORIES[0] } : { kind: k };
               const n = audienceCount(dash, a);
               const sel = audience.kind === k;
@@ -222,7 +254,17 @@ function Wizard() {
               );
             })}
           </div>
-          <p className="hint">من وصلته رسالة بنفس القالب من قبل يُتخطّى تلقائيًا، فلا تصله مرتين.</p>
+          {testMode ? (
+            <p className="hint">
+              وضع التجربة مفعّل: الحملة حقيقية بالقالب المعتمد، لكنها تصل إلى أرقام التجربة فقط ولا تدخل في الأعداد. مجموعات الضيوف تظهر بعد إيقاف وضع التجربة. تُدار الأرقام من{" "}
+              <Link to="/settings" className="font-medium text-pine">
+                الإعدادات
+              </Link>
+              .
+            </p>
+          ) : (
+            <p className="hint">من وصلته رسالة بنفس القالب من قبل يُتخطّى تلقائيًا، فلا تصله مرتين.</p>
+          )}
           <div className="flex justify-between gap-2 pt-2">
             <Button variant="secondary" onClick={() => setStep(0)}>
               السابق
@@ -268,7 +310,7 @@ function Wizard() {
                   <FlaskConical className="mt-0.5 size-[18px] shrink-0 text-brass" aria-hidden />
                   <span>
                     وضع التجربة: سيُرسل إلى أرقام التجربة فقط
-                    {preview.audienceCount !== undefined && preview.audienceCount !== preview.count && (
+                    {audience.kind !== "test" && preview.audienceCount !== undefined && preview.audienceCount !== preview.count && (
                       <span className="block font-normal">في هذه المجموعة {guestsText(preview.audienceCount)} لن يصلهم شيء الآن.</span>
                     )}
                   </span>

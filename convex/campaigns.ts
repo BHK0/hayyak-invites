@@ -36,6 +36,7 @@ export const TEST_MODE_BLOCKS_LIVE = "وضع التجربة مفعّل؛ أوق�
 export const TEMPLATE_CHANGE_PENDING = "تغيّر القالب بعد المراجعة؛ راجعه واقبل التغيير أولاً";
 export const TEMPLATE_CHANGED_AGAIN = "تغيّر القالب مرة أخرى؛ راجعه من جديد";
 export const TEMPLATE_VERIFYING = "القالب قيد التحقق من واتساب؛ أعد المحاولة بعد قليل";
+export const TEST_GROUP_ONLY_IN_TEST_MODE = "مجموعة أرقام التجربة متاحة في وضع التجربة فقط؛ اختر مجموعة من الضيوف";
 export const TEST_CAMPAIGN_ONLY_IN_TEST_MODE = "حملة التجربة تُستأنف فقط في وضع التجربة وإلى رقم التجربة الحالي؛ ابدأ إرسالاً جديداً";
 
 
@@ -49,6 +50,7 @@ async function selectRecipients(ctx: QueryCtx, template: Doc<"templates">, audie
   }
   const settings = await ctx.db.query("settings").first();
   const testMode = isTestModeOn(settings?.testMode);
+  if (audience.kind === "test" && !testMode) throw userError(TEST_GROUP_ONLY_IN_TEST_MODE);
   const all = await ctx.db.query("guests").collect();
   const audienceGuests = all.filter((g) => !g.isTest && matchesAudience(g, audience));
   let candidates: Doc<"guests">[];

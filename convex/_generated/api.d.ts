@@ -28,6 +28,7 @@ import type * as lib_drafts from "../lib/drafts.js";
 import type * as lib_eligibility from "../lib/eligibility.js";
 import type * as lib_errors from "../lib/errors.js";
 import type * as lib_google from "../lib/google.js";
+import type * as lib_greeting from "../lib/greeting.js";
 import type * as lib_hash from "../lib/hash.js";
 import type * as lib_metaErrors from "../lib/metaErrors.js";
 import type * as lib_mirror from "../lib/mirror.js";
@@ -80,6 +81,7 @@ declare const fullApi: ApiFromModules<{
   "lib/eligibility": typeof lib_eligibility;
   "lib/errors": typeof lib_errors;
   "lib/google": typeof lib_google;
+  "lib/greeting": typeof lib_greeting;
   "lib/hash": typeof lib_hash;
   "lib/metaErrors": typeof lib_metaErrors;
   "lib/mirror": typeof lib_mirror;
