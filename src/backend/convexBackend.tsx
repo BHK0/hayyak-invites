@@ -247,8 +247,10 @@ const backend: Backend = {
     const update = useMutation(api.guests.update);
     const setRsvp = useMutation(api.guests.setRsvp);
     const remove = useMutation(api.guests.remove);
+    const openConversation = useMutation(api.guests.openConversation);
     return useMemo(
       () => ({
+        openConversation: (id) => openConversation({ id: gid(id) }),
         // no owner chosen: send none, the server assigns one
         create: (g) => create({ ...g, assigneeId: (g.assigneeId || undefined) as Id<"assignees"> | undefined }),
         // empty strings clear greetingName / notes on the server; null clears the owner
@@ -263,7 +265,7 @@ const backend: Backend = {
         setRsvp: (id, rsvp) => setRsvp({ id: gid(id), rsvp }),
         remove: (id) => remove({ id: gid(id) }),
       }),
-      [create, update, setRsvp, remove],
+      [create, update, setRsvp, remove, openConversation],
     );
   },
 

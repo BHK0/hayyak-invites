@@ -8,7 +8,7 @@ import { listAssignees, ownerAssigner } from "./lib/assignees";
 import { userError } from "./lib/errors";
 import { normalizeSaudiMobile } from "./lib/phone";
 import { sortForSheet } from "./lib/mirror";
-import { audit, markMirrorDirty, recountCampaign } from "./lib/store";
+import { audit, ensureConversation, markMirrorDirty, recountCampaign } from "./lib/store";
 import { withTitle } from "./lib/greeting";
 import { vRsvp } from "./schema";
 
@@ -326,5 +326,44 @@ export const addDefaultTitles = internalMutation({
       await audit(ctx, "system", "guest.titles", `أُضيف «الأستاذ» إلى الاسم في الرسالة لـ ${changed} ضيفاً`);
     }
     return { changed, kept, dryRun };
+  },
+});
+
+/**
+ * Open the chat with a guest, creating an empty conversation when the number has none yet, so an
+ * organiser can send one approved template to this guest alone. Nothing is sent here.
+ */
+export const openConversation = mutation({
+  args: { id: v.id("guests") },
+  handler: async (ctx, { id }) => {
+    await requireStaff(ctx);
+    const g = await ctx.db.get(id);
+    if (!g) throw userError("الضيف غير موجود");
+    const conv = await ensureConversation(ctx, g.phone, { guestId: g._id, at: Date.now(), preview: "" });
+    if (!conv.guestId) await ctx.db.patch(conv._id, { guestId: g._id });
+    return conv._id;
+  },
+});
+
+/**
+ * The lead's one-off for a wrong number (same rules as guests.update when the phone changes).
+ *   npx convex run guests:changePhoneInternal '{"id":"...","phone":"05XXXXXXXX"}'
+ */
+export const changePhoneInternal = internalMutation({
+  args: { id: v.id("guests"), phone: v.string() },
+  handler: async (ctx, { id, phone: raw }) => {
+    const g = await ctx.db.get(id);
+    if (!g) throw userError("الضيف غير موجود");
+    const phone = normalizeSaudiMobile(raw);
+    if (!phone) throw userError("رقم غير صحيح");
+    if (phone === g.phone) return { changed: false };
+    await assertPhoneFree(ctx, phone, id);
+    await ctx.db.patch(id, { phone, updatedAt: Date.now() });
+    await unlinkConversation(ctx, g.phone, id);
+    await linkConversation(ctx, phone, id);
+    await blockQueuedRows(ctx, id);
+    await audit(ctx, "system", "guest.update", `${g.name} (تصحيح رقم الجوال)`);
+    if (!g.isTest) await markMirrorDirty(ctx);
+    return { changed: true };
   },
 });

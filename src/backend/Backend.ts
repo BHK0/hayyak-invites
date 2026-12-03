@@ -67,6 +67,8 @@ export interface Backend {
     update(id: string, input: GuestInput): Promise<unknown>;
     setRsvp(id: string, rsvp: Rsvp): Promise<unknown>;
     remove(id: string): Promise<unknown>;
+    /** the guest's conversation id, created empty when there is none (to send one template to this guest) */
+    openConversation(id: string): Promise<string>;
   };
 
   useTemplates(): Template[] | undefined;

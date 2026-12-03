@@ -281,6 +281,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
         Object.assign(guestOf(id), { rsvp, rsvpAt: Date.now(), rsvpSource: "manual" });
         bump();
       },
+      openConversation: async (id) => db.guests.find((g) => g._id === id)?.conversationId ?? db.conversations[0]._id,
       remove: async (id) => {
         await wait();
         requireAdmin();

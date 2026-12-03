@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Check,
   CheckCheck,
@@ -309,6 +309,7 @@ function GuestSheet({
   const owners = b.useGuestCounts({})?.byAssignee;
   const { isAdmin } = useSession();
   const actions = b.useGuestActions();
+  const nav = useNavigate();
   const { run, busy } = useRun();
   const isNew = guest === "new";
   const g = guest && guest !== "new" ? guest : null;
@@ -508,7 +509,22 @@ function GuestSheet({
                 فتح المحادثة
               </Link>
             ) : (
-              <p className="flex min-h-11 items-center text-[14px] text-muted">لا توجد محادثة مع هذا الرقم بعد.</p>
+              <Button
+                size="sm"
+                variant="secondary"
+                busy={busy === "openChat"}
+                icon={<MessageCircle className="size-[18px]" />}
+                onClick={async () => {
+                  try {
+                    const id = await run("openChat", () => actions.openConversation(g._id));
+                    nav(`/inbox/${id}`);
+                  } catch {
+                    /* toast shown */
+                  }
+                }}
+              >
+                بدء محادثة لإرسال قالب
+              </Button>
             )}
             {isAdmin && !g.isTest && (
               <Button
