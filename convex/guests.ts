@@ -9,7 +9,7 @@ import { userError } from "./lib/errors";
 import { normalizeSaudiMobile } from "./lib/phone";
 import { sortForSheet } from "./lib/mirror";
 import { audit, ensureConversation, markMirrorDirty, recountCampaign } from "./lib/store";
-import { withTitle } from "./lib/greeting";
+import { guestGreeting, withTitle } from "./lib/greeting";
 import { vRsvp } from "./schema";
 
 export type InvitationDelivery = "none" | "sending" | "sent" | "delivered" | "read" | "failed" | "uncertain";
@@ -326,6 +326,58 @@ export const addDefaultTitles = internalMutation({
       await audit(ctx, "system", "guest.titles", `أُضيف «الأستاذ» إلى الاسم في الرسالة لـ ${changed} ضيفاً`);
     }
     return { changed, kept, dryRun };
+  },
+});
+
+/**
+ * The lead's one-off to add guests from the CLI, with the rules of guests.create: a valid Saudi mobile
+ * that is not a guest yet, a category from the list, an owner by the standing rule. Nothing is sent.
+ * A number that is already a guest is reported and skipped; `dryRun` writes nothing.
+ *   npx convex run guests:addInternal '{"dryRun":true,"guests":[{"name":"…","phone":"05XXXXXXXX","category":"…","greetingName":"…"}]}'
+ */
+export const addInternal = internalMutation({
+  args: {
+    dryRun: v.boolean(),
+    guests: v.array(
+      v.object({ name: v.string(), phone: v.string(), category: v.string(), greetingName: v.optional(v.string()), notes: v.optional(v.string()) }),
+    ),
+  },
+  handler: async (ctx, { dryRun, guests }) => {
+    const assign = await ownerAssigner(ctx);
+    const now = Date.now();
+    const seen = new Set<string>();
+    const added: { name: string; phone: string; category: string; greeting: string; owner?: string }[] = [];
+    const skipped: { name: string; phone: string; reason: string }[] = [];
+    for (const input of guests) {
+      const c = clean(input);
+      const other = await ctx.db
+        .query("guests")
+        .withIndex("by_phone", (q) => q.eq("phone", c.phone))
+        .first();
+      if (other || seen.has(c.phone)) {
+        skipped.push({ name: c.name, phone: c.phone, reason: other ? `الرقم مسجّل للضيف: ${other.name} (${other.category})` : "الرقم مكرر في هذه القائمة" });
+        continue;
+      }
+      seen.add(c.phone);
+      const assigneeId = await assign.next(c.category);
+      const owner = assign.owners.find((o) => o._id === assigneeId)?.name;
+      added.push({ name: c.name, phone: c.phone, category: c.category, greeting: guestGreeting(c), owner });
+      if (dryRun) continue;
+      const id = await ctx.db.insert("guests", {
+        ...c,
+        rsvp: "none",
+        order: await nextOrder(ctx, c.category),
+        isTest: false,
+        assigneeId,
+        source: "manual",
+        createdAt: now,
+        updatedAt: now,
+      });
+      await linkConversation(ctx, c.phone, id);
+      await audit(ctx, "system", "guest.create", c.name);
+    }
+    if (!dryRun && added.length) await markMirrorDirty(ctx);
+    return { dryRun, added, skipped };
   },
 });
 

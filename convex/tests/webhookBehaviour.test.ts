@@ -160,6 +160,33 @@ describe("guests and inbox views", () => {
     expect(counts.byCategory.find((c) => c.category === "المدعوين الرئيسيين")!.count).toBe(2);
   });
 
+  it("guests.addInternal adds with the rules of create, skips a number that is already a guest, and writes nothing on a dry run", async () => {
+    const t = newT();
+    await settingsRow(t, false);
+    await t.mutation(internal.bootstrap.run, {});
+    await guest(t, 1);
+    const count = () => t.run(async (ctx) => (await ctx.db.query("guests").collect()).length);
+    const before = await count();
+    const list = [
+      { name: "د. تجريبي", phone: "0500000055", category: "المدعوين الرئيسيين", greetingName: "الدكتور تجريبي" },
+      { name: "ضيف مكرر", phone: "+966 50 000 0001", category: "المدعوين الرئيسيين" },
+      { name: "ضيف بلا لقب", phone: "0500000056", category: "المدعوين الرئيسيين" },
+    ];
+    const dry = await t.mutation(internal.guests.addInternal, { dryRun: true, guests: list });
+    expect(dry.added.map((g) => g.greeting)).toEqual(["الدكتور تجريبي", "الأستاذ ضيف بلا لقب"]);
+    expect(dry.skipped).toHaveLength(1);
+    expect(await count()).toBe(before);
+    const real = await t.mutation(internal.guests.addInternal, { dryRun: false, guests: list });
+    expect(real.added).toHaveLength(2);
+    const rows = await t.run(async (ctx) => ctx.db.query("guests").collect());
+    expect(rows).toHaveLength(before + 2);
+    const g = rows.find((r) => r.phone === "966500000055")!;
+    expect(g).toMatchObject({ name: "د. تجريبي", greetingName: "الدكتور تجريبي", rsvp: "none", isTest: false, source: "manual" });
+    expect(g.assigneeId).toBeDefined();
+    expect(g.invitationSentAt).toBeUndefined();
+    await expect(t.mutation(internal.guests.addInternal, { dryRun: true, guests: [{ name: "x", phone: "123", category: "المدعوين الرئيسيين" }] })).rejects.toThrow();
+  });
+
   it("inbox messages expose sentByName (never an email) and errorArabic", async () => {
     const t = newT();
     await settingsRow(t, false);
