@@ -382,6 +382,31 @@ export const addInternal = internalMutation({
 });
 
 /**
+ * The lead's one-off to correct a guest's name and/or the name used in the message, found by phone.
+ *   npx convex run guests:renameInternal '{"phone":"05XXXXXXXX","name":"…","greetingName":"…"}'
+ */
+export const renameInternal = internalMutation({
+  args: { phone: v.string(), name: v.optional(v.string()), greetingName: v.optional(v.string()) },
+  handler: async (ctx, { phone: raw, name, greetingName }) => {
+    const phone = normalizeSaudiMobile(raw);
+    if (!phone) throw userError("رقم غير صحيح");
+    const g = await ctx.db
+      .query("guests")
+      .withIndex("by_phone", (q) => q.eq("phone", phone))
+      .unique();
+    if (!g) throw userError("الضيف غير موجود");
+    const patch: Partial<Doc<"guests">> = { updatedAt: Date.now() };
+    if (name?.trim()) patch.name = name.trim();
+    if (greetingName?.trim()) patch.greetingName = greetingName.trim();
+    await ctx.db.patch(g._id, patch);
+    await audit(ctx, "system", "guest.update", `${patch.name ?? g.name} (تصحيح الاسم)`);
+    if (!g.isTest) await markMirrorDirty(ctx);
+    const now = (await ctx.db.get(g._id))!;
+    return { name: now.name, greeting: guestGreeting(now), phone: now.phone, invitationSent: now.invitationSentAt !== undefined };
+  },
+});
+
+/**
  * Open the chat with a guest, creating an empty conversation when the number has none yet, so an
  * organiser can send one approved template to this guest alone. Nothing is sent here.
  */
