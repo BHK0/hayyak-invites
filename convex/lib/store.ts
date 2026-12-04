@@ -88,6 +88,30 @@ export function preview(text: string): string {
   return t.length > 80 ? t.slice(0, 80) + "…" : t;
 }
 
+/** A message's words for a one-line mention: "[صورة] نص" becomes "صورة نص". */
+export function snippet(body: string, max = 40): string {
+  const t = body.replace(/^\[([^\]]+)\]\s*/, "$1 ").replace(/\s+/g, " ").trim();
+  return t.length > max ? t.slice(0, max) + "…" : t;
+}
+
+/** The chat-list line for an emoji reaction, as WhatsApp words it. */
+export function reactionPreview(direction: "in" | "out", emoji: string, targetBody: string | undefined): string {
+  const who = direction === "out" ? "تفاعلت" : "تفاعل";
+  const on = targetBody ? snippet(targetBody) : "";
+  return preview(on ? `${who} بـ ${emoji} على: «${on}»` : `${who} بـ ${emoji}`);
+}
+
+/** After a reaction is taken off: the chat-list line goes back to the latest real message. */
+export async function restorePreview(ctx: MutationCtx, conversationId: Id<"conversations">) {
+  const rows = await ctx.db
+    .query("messages")
+    .withIndex("by_conversation", (q) => q.eq("conversationId", conversationId))
+    .order("desc")
+    .take(30);
+  const last = rows.find((m) => m.kind !== "reaction");
+  if (last) await ctx.db.patch(conversationId, { lastPreview: preview(last.body) });
+}
+
 export const WINDOW_MS = 24 * 60 * 60 * 1000;
 export function windowOpen(lastInboundAt: number | undefined, now: number): boolean {
   return lastInboundAt !== undefined && now - lastInboundAt < WINDOW_MS;

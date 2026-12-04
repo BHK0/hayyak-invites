@@ -67,6 +67,9 @@ export const vMessageKind = v.union(
   v.literal("button"),
   v.literal("interactive"),
   v.literal("media"),
+  // An emoji put on (or, with an empty body, taken off) another message. Never a bubble of its own:
+  // inbox.messages folds it into the message it marks.
+  v.literal("reaction"),
   v.literal("other"),
 );
 /** The id of a message row (whatsapp/media.ts takes it from here). */
@@ -367,6 +370,13 @@ export default defineSchema({
     location: v.optional(vLocation),
     contacts: v.optional(v.array(vContactCard)),
     waMessageId: v.optional(v.string()),
+    /**
+     * WhatsApp's id of the earlier message this one points at: the message a reply quotes, the template
+     * a pressed button belongs to, or (kind "reaction") the message the emoji is on.
+     */
+    contextWaMessageId: v.optional(v.string()),
+    /** The guest forwarded this message from another chat. */
+    forwarded: v.optional(v.boolean()),
     status: vMessageStatus,
     errorCode: v.optional(v.string()),
     errorMessage: v.optional(v.string()),

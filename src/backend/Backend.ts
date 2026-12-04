@@ -110,10 +110,15 @@ export interface Backend {
   useMessageEvents(messageId: string | undefined): MessageEvent[] | undefined;
   useInboxActions(): {
     markRead(conversationId: string): Promise<unknown>;
-    sendText(conversationId: string, text: string): Promise<SendOutcome>;
+    /** `replyTo`: the message of this conversation the text answers; the guest sees it quoted */
+    sendText(conversationId: string, text: string, replyTo?: string): Promise<SendOutcome>;
+    /** put an emoji on a guest's message; an empty emoji takes ours off */
+    react(messageId: string, emoji: string): Promise<SendOutcome>;
+    /** record the guest's answer by hand (they said it in words or in person) */
+    setGuestRsvp(conversationId: string, rsvp: Rsvp): Promise<unknown>;
     sendTemplate(conversationId: string, templateId: string, confirmDuplicate?: boolean): Promise<SendOutcome>;
     /** reply with a file (picture, video, sound, document); needs the open 24-hour window like text */
-    sendMedia(conversationId: string, file: File, caption?: string): Promise<SendOutcome>;
+    sendMedia(conversationId: string, file: File, caption?: string, replyTo?: string): Promise<SendOutcome>;
     /** try again to bring a guest's file from WhatsApp */
     retryMedia(messageId: string): Promise<unknown>;
     /** admin only: the conversation with its messages; refused when it holds a real template send */

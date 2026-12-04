@@ -12,7 +12,9 @@ import { conversationInScope, requireAdmin, requireInboxAccess, requireStaff, ty
 import { assigneeNames, listAssignees } from "./lib/assignees";
 import { CATEGORIES } from "./lib/categories";
 import { userError } from "./lib/errors";
-import { audit, windowOpen } from "./lib/store";
+import { audit, markMirrorDirty, windowOpen } from "./lib/store";
+import { isSingleEmoji } from "./lib/templates";
+import { vRsvp } from "./schema";
 import { maskPhone } from "./lib/phone";
 import { messageCountsAs } from "./lib/eligibility";
 import { errorArabic } from "./lib/metaErrors";
@@ -115,13 +117,18 @@ export const conversations = query({
       );
     }
     // The list shows the latest message the way WhatsApp does: ticks before a message we sent.
+    // A line that says "reacted with…" carries no ticks; a reaction that was taken off or did not go
+    // out is skipped, since the line shows the message before it.
     return await Promise.all(
       out.map(async (c) => {
-        const last = await ctx.db
+        const rows = await ctx.db
           .query("messages")
           .withIndex("by_conversation", (q) => q.eq("conversationId", c._id))
           .order("desc")
-          .first();
+          .take(8);
+        const newest = rows[0];
+        const reacted = newest?.kind === "reaction" && newest.body !== "" && newest.status !== "failed" && newest.status !== "blocked";
+        const last = reacted ? undefined : rows.find((m) => m.kind !== "reaction");
         return { ...c, lastDirection: last?.direction, lastStatus: last?.status };
       }),
     );
@@ -198,21 +205,70 @@ export const messages = query({
     const me = await requireInboxAccess(ctx);
     if (!(await conversationInScope(ctx, await ctx.db.get(conversationId), me.scope))) return [];
     const n = Math.min(Math.max(limit ?? 100, 1), 300);
-    const rows = await ctx.db
+    const all = await ctx.db
       .query("messages")
       .withIndex("by_conversation", (q) => q.eq("conversationId", conversationId))
       .order("desc")
       .take(n);
+    // Emoji reactions are rows of their own (newest first here). Each message shows the latest one from the
+    // guest and the latest of ours that went out; an empty emoji means it was taken off.
+    const rows = all.filter((m) => m.kind !== "reaction");
+    const reactions = new Map<string, { theirs?: string; ours?: string }>();
+    for (const r of all) {
+      if (r.kind !== "reaction" || !r.contextWaMessageId) continue;
+      if (r.direction === "out" && (r.status === "failed" || r.status === "blocked")) continue;
+      const on = reactions.get(r.contextWaMessageId) ?? {};
+      const who = r.direction === "in" ? "theirs" : "ours";
+      if (on[who] === undefined) on[who] = r.body;
+      reactions.set(r.contextWaMessageId, on);
+    }
     const names = await namesFor(ctx, rows.map((m) => (m.direction === "out" ? m.sentByEmail : undefined)));
     const urls = new Map<string, string | null>();
     for (const m of rows) {
       if (m.media?.storageId && m.media.state === "done") urls.set(m._id, await ctx.storage.getUrl(m.media.storageId));
     }
+    // The message a reply quotes (or a pressed button belongs to): among these rows, else looked up, and
+    // only ever from this same conversation.
+    const byWaId = new Map(rows.filter((m) => m.waMessageId).map((m) => [m.waMessageId!, m]));
+    const quotedOf = async (m: Doc<"messages">) => {
+      if (!m.contextWaMessageId) return undefined;
+      let q: Doc<"messages"> | null | undefined = byWaId.get(m.contextWaMessageId);
+      if (!q) {
+        q = await ctx.db
+          .query("messages")
+          .withIndex("by_waMessageId", (x) => x.eq("waMessageId", m.contextWaMessageId))
+          .first();
+        if (q && (q.conversationId !== conversationId || q.kind === "reaction")) q = null;
+      }
+      if (!q) return undefined;
+      const picture = q.media?.storageId && q.media.state === "done" && (q.media.type === "image" || q.media.type === "sticker");
+      const thumbUrl = picture ? (urls.has(q._id) ? urls.get(q._id) : await ctx.storage.getUrl(q.media!.storageId!)) : undefined;
+      return {
+        _id: q._id,
+        direction: q.direction,
+        kind: q.kind,
+        body: q.media ? (q.media.caption ?? "") : q.body,
+        mediaType: q.media?.type,
+        filename: q.media?.filename,
+        thumbUrl: thumbUrl ?? undefined,
+      };
+    };
+    const quoted = new Map<string, Awaited<ReturnType<typeof quotedOf>>>();
+    for (const m of rows) if (m.contextWaMessageId) quoted.set(m._id, await quotedOf(m));
+    const marks = (m: Doc<"messages">) => {
+      const r = m.waMessageId ? reactions.get(m.waMessageId) : undefined;
+      return r && (r.theirs || r.ours) ? { theirs: r.theirs || undefined, ours: r.ours || undefined } : undefined;
+    };
     return rows.reverse().map((m) => ({
       _id: m._id,
       direction: m.direction,
       kind: m.kind,
       body: m.body,
+      quoted: quoted.get(m._id),
+      reactions: marks(m),
+      forwarded: m.forwarded,
+      // WhatsApp knows this message, so it can be answered (and, when the guest sent it, reacted to)
+      onWhatsApp: !!m.waMessageId,
       media: m.media
         ? {
             type: m.media.type,
@@ -483,9 +539,70 @@ export const templateSendCheck = internalQuery({
   },
 });
 
+/** The message an emoji goes on: one the guest sent, that WhatsApp knows, inside the caller's scope. */
+export const messageForReaction = internalQuery({
+  args: { messageId: v.id("messages"), scope: vScope },
+  handler: async (ctx, { messageId, scope }) => {
+    const m = await ctx.db.get(messageId);
+    if (!m) return null;
+    const s = await conversationInScope(ctx, await ctx.db.get(m.conversationId), scope);
+    if (!s) return null;
+    return {
+      conversationId: s.conv._id,
+      phone: s.conv.phone,
+      windowOpen: windowOpen(s.conv.lastInboundAt, Date.now()),
+      reactable: m.direction === "in" && !!m.waMessageId && m.kind !== "reaction",
+    };
+  },
+});
+
+export const NOT_REACTABLE = "واتساب يسمح بالتفاعل مع رسائل الضيف فقط";
+
+/** Put an emoji on a guest's message, as in WhatsApp; an empty emoji takes ours off. Same rules as a text reply. */
+export const react = action({
+  args: { messageId: v.id("messages"), emoji: v.string() },
+  handler: async (ctx, { messageId, emoji }): Promise<SendResult> => {
+    const me = await requireInboxAccess(ctx);
+    const e = emoji.trim();
+    if (e && !isSingleEmoji(e)) throw userError("اختر رمزًا تعبيريًا واحدًا");
+    const m = await ctx.runQuery(internal.inbox.messageForReaction, { messageId, scope: me.scope });
+    if (!m) throw userError(NOT_FOUND);
+    if (!m.reactable) throw userError(NOT_REACTABLE);
+    if (!m.windowOpen) throw userError("مرّت 24 ساعة على آخر رسالة من هذا الرقم؛ لا يمكن التفاعل الآن");
+    return await ctx.runAction(internal.whatsapp.send.send, {
+      to: m.phone,
+      content: { type: "reaction", messageId, emoji: e },
+      sentByEmail: me.email,
+      actorUserId: me.userId,
+      conversationId: m.conversationId,
+    });
+  },
+});
+
+/**
+ * Record the guest's answer by hand from the chat (they said it in words, by voice or in person).
+ * For anyone who may reply in this conversation; the guest is the one whose current number this is.
+ */
+export const setGuestRsvp = mutation({
+  args: { conversationId: v.id("conversations"), rsvp: vRsvp },
+  handler: async (ctx, { conversationId, rsvp }) => {
+    const me = await requireInboxAccess(ctx);
+    const s = await conversationInScope(ctx, await ctx.db.get(conversationId), me.scope);
+    if (!s) throw userError(NOT_FOUND);
+    const g = s.guest && s.guest.phone === s.conv.phone ? s.guest : null;
+    if (!g) throw userError("هذا الرقم ليس في قائمة الضيوف");
+    if (g.rsvp === rsvp) return null;
+    const now = Date.now();
+    await ctx.db.patch(g._id, { rsvp, rsvpAt: now, rsvpSource: "manual", updatedAt: now });
+    await audit(ctx, me.email, "guest.rsvp", `${g.name}: ${rsvp}`);
+    if (!g.isTest) await markMirrorDirty(ctx);
+    return null;
+  },
+});
+
 export const sendText = action({
-  args: { conversationId: v.id("conversations"), text: v.string() },
-  handler: async (ctx, { conversationId, text }): Promise<SendResult> => {
+  args: { conversationId: v.id("conversations"), text: v.string(), replyTo: v.optional(v.id("messages")) },
+  handler: async (ctx, { conversationId, text, replyTo }): Promise<SendResult> => {
     const me = await requireInboxAccess(ctx);
     const body = text.trim();
     if (!body) throw userError("الرسالة فارغة");
@@ -495,7 +612,7 @@ export const sendText = action({
     if (!c.windowOpen) throw userError("مرّت 24 ساعة على آخر رسالة من هذا الرقم؛ لا يمكن إرسال نص حر، أرسل قالباً معتمداً");
     return await ctx.runAction(internal.whatsapp.send.send, {
       to: c.phone,
-      content: { type: "text", text: body },
+      content: { type: "text", text: body, replyTo },
       sentByEmail: me.email,
       actorUserId: me.userId,
       conversationId,
@@ -529,8 +646,14 @@ export const dropUpload = internalMutation({
 
 /** Reply with a file (picture, video, sound or document). Same rules as a text reply: open 24-hour window, same send lock. */
 export const sendMedia = action({
-  args: { conversationId: v.id("conversations"), storageId: v.id("_storage"), caption: v.optional(v.string()), filename: v.optional(v.string()) },
-  handler: async (ctx, { conversationId, storageId, caption, filename }): Promise<SendResult> => {
+  args: {
+    conversationId: v.id("conversations"),
+    storageId: v.id("_storage"),
+    caption: v.optional(v.string()),
+    filename: v.optional(v.string()),
+    replyTo: v.optional(v.id("messages")),
+  },
+  handler: async (ctx, { conversationId, storageId, caption, filename, replyTo }): Promise<SendResult> => {
     const me = await requireInboxAccess(ctx);
     const info = await ctx.runQuery(internal.inbox.uploadInfo, { storageId });
     if (!info) throw userError("تعذّر رفع الملف؛ حاول مرة أخرى");
@@ -555,6 +678,7 @@ export const sendMedia = action({
         size: info.size,
         caption: text,
         filename: filename?.trim().slice(0, 240) || undefined,
+        replyTo,
       },
       sentByEmail: me.email,
       actorUserId: me.userId,

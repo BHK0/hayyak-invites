@@ -13,10 +13,14 @@ export type InboundMessage = {
   phone: string; // digits, or "bsuid:<id>" when Meta hides the number
   profileName?: string;
   at: number; // ms
-  kind: "text" | "button" | "interactive" | "media" | "other";
+  /** "reaction": `body` is the emoji ("" when the guest took it off) and `contextWaMessageId` the message it is on. */
+  kind: "text" | "button" | "interactive" | "media" | "reaction" | "other";
   body: string;
   buttonPayload?: string;
+  /** the earlier message this one answers (a quoted reply, or the template a pressed button belongs to) */
   contextWaMessageId?: string;
+  /** forwarded from another chat */
+  forwarded?: boolean;
   media?: InboundMedia;
   location?: { latitude: number; longitude: number; name?: string; address?: string };
   contacts?: { name: string; phones: string[] }[];
@@ -118,6 +122,7 @@ function parseInbound(m: Any, contacts: Any[], now: number): InboundMessage | nu
     profileName: str(contact?.profile?.name),
     at: metaTime(m.timestamp, now),
     contextWaMessageId: str(m.context?.id),
+    forwarded: m.context?.forwarded === true || m.context?.frequently_forwarded === true ? true : undefined,
   };
   const type = str(m.type) ?? "unknown";
   switch (type) {
@@ -181,8 +186,13 @@ function parseInbound(m: Any, contacts: Any[], now: number): InboundMessage | nu
       const first = cards[0]?.name;
       return { ...base, kind: "other", body: first ? `[جهة اتصال] ${first}` : "[جهة اتصال]", contacts: cards.length ? cards : undefined };
     }
-    case "reaction":
-      return { ...base, kind: "other", body: `[تفاعل ${str(m.reaction?.emoji) ?? ""}]`.replace(" ]", "]") };
+    case "reaction": {
+      // The emoji is left out when the guest takes the reaction off.
+      const on = str(m.reaction?.message_id);
+      const emoji = str(m.reaction?.emoji)?.trim() ?? "";
+      if (!on) return { ...base, kind: "other", body: `[تفاعل ${emoji}]`.replace(" ]", "]") };
+      return { ...base, kind: "reaction", body: emoji, contextWaMessageId: on, forwarded: undefined };
+    }
     default:
       return { ...base, kind: "other", body: "[رسالة غير مدعومة]" };
   }

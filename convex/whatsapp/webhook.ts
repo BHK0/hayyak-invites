@@ -8,7 +8,7 @@ import type { MutationCtx } from "../_generated/server";
 import { parseWebhook, rsvpFromButton, type InboundMessage, type StatusEvent, type TemplateEvent } from "../lib/webhookParse";
 import { nextStatus, normalizeWebhookStatus } from "../lib/status";
 import { mapMetaTemplateStatus } from "../lib/templates";
-import { audit, ensureSettings, markMirrorDirty, preview, recountCampaign } from "../lib/store";
+import { audit, ensureSettings, markMirrorDirty, preview, reactionPreview, recountCampaign, restorePreview } from "../lib/store";
 import { isTestModeOn, testRecipientSet } from "../lib/sendGuard";
 import { refreshInvitationMark } from "../lib/invitationMark";
 import { applyTemplateStatus, blockForVerification } from "../lib/templateContent";
@@ -116,6 +116,18 @@ async function handleInbound(ctx: MutationCtx, m: InboundMessage, opts: ApplyOpt
     .query("conversations")
     .withIndex("by_phone", (q) => q.eq("phone", m.phone))
     .unique();
+  // An emoji on an earlier message is not a new message: as in WhatsApp it adds no unread count, the
+  // chat list only says who reacted to what. Taken off (empty body), the list shows the latest message again.
+  const reaction = m.kind === "reaction";
+  let line = preview(m.body);
+  if (reaction && m.body) {
+    const on = await ctx.db
+      .query("messages")
+      .withIndex("by_waMessageId", (q) => q.eq("waMessageId", m.contextWaMessageId))
+      .first();
+    line = reactionPreview("in", m.body, on?.body);
+  }
+  const quiet = reaction && !m.body;
   if (!conv) {
     const id = await ctx.db.insert("conversations", {
       phone: m.phone,
@@ -123,8 +135,8 @@ async function handleInbound(ctx: MutationCtx, m: InboundMessage, opts: ApplyOpt
       profileName: m.profileName,
       lastInboundAt: m.at,
       lastMessageAt: m.at,
-      lastPreview: preview(m.body),
-      unreadCount: 1,
+      lastPreview: line,
+      unreadCount: reaction ? 0 : 1,
     });
     conv = (await ctx.db.get(id))!;
   } else {
@@ -132,9 +144,9 @@ async function handleInbound(ctx: MutationCtx, m: InboundMessage, opts: ApplyOpt
       guestId: conv.guestId ?? guest?._id,
       profileName: m.profileName ?? conv.profileName,
       lastInboundAt: Math.max(conv.lastInboundAt ?? 0, m.at),
-      lastMessageAt: Math.max(conv.lastMessageAt, m.at),
-      lastPreview: m.at >= conv.lastMessageAt ? preview(m.body) : conv.lastPreview,
-      unreadCount: conv.unreadCount + 1,
+      lastMessageAt: quiet ? conv.lastMessageAt : Math.max(conv.lastMessageAt, m.at),
+      lastPreview: !quiet && m.at >= conv.lastMessageAt ? line : conv.lastPreview,
+      unreadCount: conv.unreadCount + (reaction ? 0 : 1),
     });
   }
 
@@ -144,6 +156,8 @@ async function handleInbound(ctx: MutationCtx, m: InboundMessage, opts: ApplyOpt
     direction: "in",
     kind: m.kind,
     body: m.body,
+    contextWaMessageId: m.contextWaMessageId,
+    forwarded: m.forwarded,
     buttonPayload: m.buttonPayload,
     media: m.media ? { ...m.media, state: m.media.waMediaId ? "pending" : "failed" } : undefined,
     location: m.location,
@@ -155,6 +169,7 @@ async function handleInbound(ctx: MutationCtx, m: InboundMessage, opts: ApplyOpt
   });
   // Meta keeps the file only for a while: copy it into our storage now (reading from Meta, nothing is sent).
   if (m.media?.waMediaId && !opts.noSend) await ctx.scheduler.runAfter(0, internal.whatsapp.media.fetchInbound, { messageId });
+  if (quiet) await restorePreview(ctx, conv._id);
 
   if ((m.kind === "button" || m.kind === "interactive") && guest) {
     await handleRsvpPress(ctx, guest, m, opts);

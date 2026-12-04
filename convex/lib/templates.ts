@@ -112,14 +112,38 @@ export function buildTemplateSendPayload(
   };
 }
 
-export function buildTextSendPayload(to: string, text: string): Record<string, unknown> {
+export function buildTextSendPayload(to: string, text: string, replyTo?: string): Record<string, unknown> {
   return {
     messaging_product: "whatsapp",
     recipient_type: "individual",
     to,
+    // a reply: WhatsApp shows the quoted message above the text
+    ...(replyTo ? { context: { message_id: replyTo } } : {}),
     type: "text",
     text: { preview_url: false, body: text },
   };
+}
+
+/** An emoji on a message the guest sent; an empty emoji takes ours off again. */
+export function buildReactionSendPayload(to: string, targetWaMessageId: string, emoji: string): Record<string, unknown> {
+  return {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to,
+    type: "reaction",
+    reaction: { message_id: targetWaMessageId, emoji },
+  };
+}
+
+/** Is this text one emoji (with its modifiers), as a reaction must be? Pure. */
+export function isSingleEmoji(text: string): boolean {
+  if (!text || text.length > 24 || !/\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(text)) return false;
+  if (typeof Intl !== "undefined" && "Segmenter" in Intl) {
+    const parts = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)];
+    if (parts.length !== 1) return false;
+  }
+  // no letters, digits or spaces riding along
+  return !/[\p{L}\s]/u.test(text) && !/^[0-9#*]+$/.test(text);
 }
 
 export type TemplateStatus = "draft" | "PENDING" | "APPROVED" | "REJECTED" | "PAUSED" | "DISABLED";

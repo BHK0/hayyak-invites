@@ -106,6 +106,8 @@ describe("every public function checks access", () => {
     "inbox.ts:generateUploadUrl",
     "inbox.ts:sendMedia",
     "inbox.ts:retryMedia",
+    "inbox.ts:react",
+    "inbox.ts:setGuestRsvp",
   ].sort();
 
   function publicFunctions() {

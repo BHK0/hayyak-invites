@@ -14,6 +14,23 @@ Conventions
 - `(admin)` = admin only. Everything else = any allowed user (admin or member).
 - "query" = reactive (`useQuery`); "mutation" = `useMutation`; "action" = `useAction`.
 
+## Replies, reactions and the answer by hand (chat)
+
+- `inbox.sendText({ conversationId, text, replyTo? })` and `inbox.sendMedia({ …, replyTo? })`: `replyTo` is the id of an earlier
+  message of the same conversation; WhatsApp shows it quoted to the guest. A message WhatsApp does not know (no id from
+  Meta), or one of another conversation, is ignored: the text still goes out, without the quote.
+- `inbox.react({ messageId, emoji })` (any allowed role, in scope): one emoji on a message **the guest sent** (WhatsApp lets a
+  business react only to those); `emoji: ""` takes ours off. Needs the open 24-hour window and goes through the send lock
+  like a text reply. Returns the usual send result.
+- `inbox.setGuestRsvp({ conversationId, rsvp })` (any allowed role, in scope): records the guest's answer by hand
+  (`rsvpSource: "manual"`), audited as `guest.rsvp`. Refused for a number that is not a guest.
+- `inbox.messages` rows add `quoted?: { _id, direction, kind, body, mediaType?, filename?, thumbUrl? }` (the message a reply
+  answers, or the template a pressed button belongs to), `reactions?: { theirs?, ours? }`, `forwarded?: boolean` and
+  `onWhatsApp: boolean` (it can be answered; a guest's message can also be reacted to).
+- Reactions are stored as message rows of kind `"reaction"` (`body` = the emoji, `""` = taken off; `contextWaMessageId` = the
+  message it is on). `inbox.messages` never lists them. An inbound reaction adds no unread count; the chat-list line says
+  who reacted to what, and `lastDirection`/`lastStatus` are then absent.
+
 ## Round 9 changes (safety review 6) — READ FIRST
 
 Status: **implemented and deployed to dev.** Design rule: when unsure, block and ask.

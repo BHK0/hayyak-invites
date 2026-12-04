@@ -21,8 +21,8 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { checkRecipient, GUARD_REASONS, normalizeTestRecipient, testRecipientSet } from "../lib/sendGuard";
 import { digitsOnly, maskPhone } from "../lib/phone";
-import { buildTemplateSendPayload, buildTextSendPayload, renderBody, RATE_LIMIT_CODES } from "../lib/templates";
-import { ensureConversation, markMirrorDirty, preview, recountCampaign, windowOpen } from "../lib/store";
+import { buildReactionSendPayload, buildTemplateSendPayload, buildTextSendPayload, renderBody, RATE_LIMIT_CODES } from "../lib/templates";
+import { ensureConversation, markMirrorDirty, preview, reactionPreview, recountCampaign, restorePreview, windowOpen } from "../lib/store";
 import { nextStatus, normalizeWebhookStatus } from "../lib/status";
 import { sendEligibility, waiverFor } from "../lib/eligibility";
 import { conversationInScope, grantForEmail } from "../lib/access";
@@ -46,7 +46,8 @@ const GRAPH = "https://graph.facebook.com/v25.0";
 const MEDIA_MISSING = "الملف المرفق لم يعد موجوداً؛ أرفقه وأرسله من جديد";
 
 const vContent = v.union(
-  v.object({ type: v.literal("text"), text: v.string() }),
+  // `replyTo`: the earlier message of this conversation the text (or file) answers; WhatsApp quotes it.
+  v.object({ type: v.literal("text"), text: v.string(), replyTo: v.optional(v.id("messages")) }),
   v.object({ type: v.literal("template"), templateId: v.id("templates"), greetingName: v.string() }),
   // A stored file (chat replies only). Like free text, it needs an open 24-hour window.
   v.object({
@@ -57,7 +58,11 @@ const vContent = v.union(
     size: v.optional(v.number()),
     caption: v.optional(v.string()),
     filename: v.optional(v.string()),
+    replyTo: v.optional(v.id("messages")),
   }),
+  // An emoji on a message the guest sent (WhatsApp lets a business react only to those); "" takes it off.
+  // Like free text, it needs an open 24-hour window.
+  v.object({ type: v.literal("reaction"), messageId: v.id("messages"), emoji: v.string() }),
 );
 
 const vSendArgs = {
@@ -87,6 +92,7 @@ export const PHONE_CHANGED = "تغيّر رقم هذه المحادثة؛ لم �
 export const WINDOW_CLOSED_NOW = "أُغلقت نافذة الـ24 ساعة قبل الإرسال؛ أرسل قالباً معتمداً";
 
 export const GUEST_CHANGED = "تغيّر رقم الضيف أو حُذف بعد المعاينة";
+export const REACTION_TARGET = "لا يمكن التفاعل مع هذه الرسالة";
 
 /** The recipient row must still describe the guest: the guest exists and its phone is unchanged. */
 async function guestStillMatches(ctx: MutationCtx, r: Doc<"campaignRecipients">) {
@@ -261,6 +267,8 @@ export const prepare = internalMutation({
       const caption = args.content.mediaType === "audio" ? "" : (args.content.caption?.trim() ?? "");
       const label = MEDIA_TYPE_LABEL[args.content.mediaType];
       body = caption ? `${label} ${caption}` : label;
+    } else if (args.content.type === "reaction") {
+      body = args.content.emoji;
     } else {
       templateDoc = await ctx.db.get(args.content.templateId);
       if (!templateDoc) {
@@ -277,6 +285,13 @@ export const prepare = internalMutation({
     }
 
     conversation ??= await ensureConversation(ctx, convPhone, { at: now, preview: preview(body) });
+    // A reply quotes, and a reaction marks, one earlier message of this same conversation that WhatsApp knows.
+    const targetId = args.content.type === "reaction" ? args.content.messageId : args.content.type === "template" ? undefined : args.content.replyTo;
+    const targetDoc = targetId ? await ctx.db.get(targetId) : null;
+    const target = targetDoc && targetDoc.conversationId === conversation._id && targetDoc.waMessageId && targetDoc.kind !== "reaction" ? targetDoc : null;
+    if (args.content.type === "reaction" && (!target || target.direction !== "in")) {
+      problem = { code: "reaction_target", message: REACTION_TARGET, status: "failed" };
+    }
     if (!problem && args.content.type !== "template" && !windowOpen(conversation.lastInboundAt, now)) {
       problem = { code: "window_closed", message: "نافذة الـ24 ساعة مغلقة؛ أرسل قالباً معتمداً بدلاً من النص", status: "failed" };
     }
@@ -307,6 +322,8 @@ export const prepare = internalMutation({
       kind: args.content.type,
       body,
       buttons,
+      // a reply to a message WhatsApp no longer knows simply goes out without the quote
+      contextWaMessageId: target?.waMessageId,
       media:
         args.content.type === "media"
           ? {
@@ -338,7 +355,13 @@ export const prepare = internalMutation({
       createdAt: now,
       statusAt: now,
     });
-    await ctx.db.patch(conversation._id, { lastMessageAt: now, lastPreview: preview(body) });
+    if (args.content.type !== "reaction") {
+      await ctx.db.patch(conversation._id, { lastMessageAt: now, lastPreview: preview(body) });
+    } else if (status === "queued") {
+      // the chat list says "you reacted" as WhatsApp does; taking a reaction off shows the latest message again
+      if (body) await ctx.db.patch(conversation._id, { lastMessageAt: now, lastPreview: reactionPreview("out", body, target?.body) });
+      else await restorePreview(ctx, conversation._id);
+    }
     await addEvent(ctx, messageId, status, "local", { errorCode, errorMessage });
 
     if (recipient) {
@@ -433,6 +456,7 @@ export const beginDispatch = internalMutation({
       mediaLink = await ctx.storage.getUrl(msg.media.storageId);
       if (!mediaLink) return await refuse("media_missing", MEDIA_MISSING, "blocked");
     }
+    if (msg.kind === "reaction" && !msg.contextWaMessageId) return await refuse("reaction_target", REACTION_TARGET, "blocked");
 
     const tpl = msg.templateId ? await ctx.db.get(msg.templateId) : null;
     let guest: Doc<"guests"> | null = null;
@@ -504,13 +528,14 @@ export const beginDispatch = internalMutation({
       msg.kind === "template"
         ? buildTemplateSendPayload(tpl!, msg.phone, msg.greetingName ?? "")
         : msg.kind === "media"
-          ? buildMediaSendPayload(msg.phone, {
-              type: msg.media!.type as OutMediaType,
-              link: mediaLink!,
-              caption: msg.media!.caption,
-              filename: msg.media!.filename,
-            })
-          : buildTextSendPayload(msg.phone, msg.body);
+          ? buildMediaSendPayload(
+              msg.phone,
+              { type: msg.media!.type as OutMediaType, link: mediaLink!, caption: msg.media!.caption, filename: msg.media!.filename },
+              msg.contextWaMessageId,
+            )
+          : msg.kind === "reaction"
+            ? buildReactionSendPayload(msg.phone, msg.contextWaMessageId!, msg.body)
+            : buildTextSendPayload(msg.phone, msg.body, msg.contextWaMessageId);
     return { ok: true, payload };
   },
 });

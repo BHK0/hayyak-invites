@@ -3,7 +3,8 @@
 // sign-in states, test=off to see the app without the test-mode banner (mock data only),
 // stale=1 to make the first campaign start fail as "preview out of date",
 // role=inbox for a "محادثات فقط" account (linked to إبراهيم المقبل; add owner=none for an unlinked one),
-// settling=2 to see test mode still settling.
+// settling=2 to see test mode still settling, slow=N to add N seconds before a chat message is stored,
+// reactFail=1 to have WhatsApp refuse every emoji reaction.
 // Connection faults (authBlip=N, authDrop=N, authGone=1, outdated=1, faultAt=S) are described at `fault` below.
 import { useMemo, useSyncExternalStore } from "react";
 import { ConvexError } from "convex/values";
@@ -13,6 +14,7 @@ import { SIGNED_OUT_TEXT } from "../lib/errors";
 import { CATEGORIES } from "../lib/categories";
 import { renderBody, toLocalPhone, windowOpen } from "../lib/format";
 import { classifyUpload } from "../../convex/lib/media";
+import { quoteOf } from "../components/MessageActions";
 import type { Audience, Conversation, CountSet, Guest, InboxFilter, Me, Recipient, Rsvp } from "../lib/types";
 import { buildFixtures, MOCK_NOW } from "./fixtures";
 
@@ -56,6 +58,12 @@ export function createMockBackend(params: URLSearchParams): Backend {
   const sentTemplates = new Set<string>();
   db.conversations.forEach((c) => c.guestId && ["t1", "t2"].forEach((t) => sentTemplates.add(`${c._id}:${t}`)));
 
+  // conversations whose chat-list line is "reacted with…" until the next message
+  const reactedLine = new Map<string, string>();
+  const quotedIn = (convId: string, messageId?: string) => {
+    const q = messageId ? db.messages[convId]?.find((x) => x._id === messageId) : undefined;
+    return q ? quoteOf(q) : undefined;
+  };
   let staleOnce = params.get("stale") === "1";
   let changedAgainOnce = params.get("changedAgain") === "1";
   if (params.get("pendingStatus"))
@@ -510,7 +518,14 @@ export function createMockBackend(params: URLSearchParams): Backend {
           .map((c) => (me.status === "signedIn" && me.role === "inbox" ? c : withOwner(c)))
           .map((c) => {
             const last = db.messages[c._id]?.at(-1);
-            return { ...c, lastPreview: last?.body ?? c.lastPreview, lastDirection: last?.direction, lastStatus: last?.status };
+            const reacted = reactedLine.get(c._id);
+            return {
+              ...c,
+              guestRsvp: db.guests.find((g) => g._id === c.guestId)?.rsvp,
+              lastPreview: reacted ?? last?.body ?? c.lastPreview,
+              lastDirection: reacted ? undefined : last?.direction,
+              lastStatus: reacted ? undefined : last?.status,
+            };
           });
       }, [search, filter?.kind, filter?.kind === "category" ? filter.category : filter?.kind === "assignee" ? filter.assigneeId : ""]),
     useInboxFilters: () =>
@@ -534,7 +549,19 @@ export function createMockBackend(params: URLSearchParams): Backend {
           ),
         };
       }, []),
-    useMessages: (id) => useDerived(() => (id ? [...(db.messages[id] ?? [])] : []), [id]),
+    useMessages: (id) =>
+      useDerived(
+        () =>
+          id
+            ? (db.messages[id] ?? []).map((m) => ({
+                ...m,
+                reactions: m.reactions ? { ...m.reactions } : undefined,
+                // WhatsApp knows every message that reached it
+                onWhatsApp: m.onWhatsApp ?? (m.direction === "in" || ["sent", "delivered", "read"].includes(m.status)),
+              }))
+            : [],
+        [id],
+      ),
     useMessageEvents: (id) => useDerived(() => (id ? [...(db.events[id] ?? [])] : undefined), [id]),
     useDeleteAllPreview: (enabled) =>
       useDerived(
@@ -569,7 +596,32 @@ export function createMockBackend(params: URLSearchParams): Backend {
           bump();
         }
       },
-      sendMedia: async (id, file, caption) => {
+      react: async (messageId, emoji) => {
+        await wait(Number(params.get("slow") ?? 0) * 1000 + 300);
+        const convId = Object.keys(db.messages).find((k) => db.messages[k].some((x) => x._id === messageId));
+        const m = convId ? db.messages[convId].find((x) => x._id === messageId) : undefined;
+        const c = db.conversations.find((x) => x._id === convId);
+        if (!m || !c) return fail("المحادثة غير موجودة");
+        if (m.direction !== "in") fail("واتساب يسمح بالتفاعل مع رسائل الضيف فقط");
+        if (!windowOpen(c.lastInboundAt, Date.now())) fail("مرّت 24 ساعة على آخر رسالة من هذا الرقم؛ لا يمكن التفاعل الآن");
+        if (params.get("reactFail")) return { status: "failed" as const, errorArabic: "الرسالة أقدم من 30 يومًا أو حُذفت" };
+        m.reactions = { ...m.reactions, ours: emoji || undefined };
+        if (emoji) {
+          reactedLine.set(c._id, `تفاعلت بـ ${emoji} على: «${m.body.slice(0, 40)}»`);
+          c.lastMessageAt = Date.now();
+        } else reactedLine.delete(c._id);
+        bump();
+        return { status: "sent" as const };
+      },
+      setGuestRsvp: async (id, rsvp) => {
+        await wait(200);
+        const c = db.conversations.find((x) => x._id === id);
+        if (!c?.guestId) fail("هذا الرقم ليس في قائمة الضيوف");
+        Object.assign(guestOf(c!.guestId!), { rsvp, rsvpAt: Date.now(), rsvpSource: "manual" });
+        log("guest.rsvp", rsvp);
+        bump();
+      },
+      sendMedia: async (id, file, caption, replyTo) => {
         await wait(500);
         const c = db.conversations.find((x) => x._id === id)!;
         if (!windowOpen(c.lastInboundAt, Date.now())) fail("انتهت نافذة الـ 24 ساعة. أرسل قالبًا معتمدًا بدلًا من ذلك.");
@@ -581,18 +633,20 @@ export function createMockBackend(params: URLSearchParams): Backend {
           kind: "media",
           body: caption ?? "",
           media: { type: kind.type, mime: file.type, filename: file.name, caption, size: file.size, state: "done", url: URL.createObjectURL(file) },
+          quoted: quotedIn(id, replyTo),
           status: "sent",
           sentByName: "عبدالرحمن",
           createdAt: Date.now(),
         });
         c.lastMessageAt = Date.now();
+        reactedLine.delete(id);
         bump();
         return { status: "sent" };
       },
       retryMedia: async () => {
         await wait();
       },
-      sendText: async (id, text) => {
+      sendText: async (id, text, replyTo) => {
         await wait(Number(params.get("slow") ?? 0) * 1000 + 250);
         if (text.includes("ارفض")) fail("تعذّر الإرسال؛ حاول مرة أخرى");
         const c = db.conversations.find((x) => x._id === id)!;
@@ -609,6 +663,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
           direction: "out",
           kind: "text",
           body: text,
+          quoted: quotedIn(id, replyTo),
           status: blocked ? "blocked" : "queued",
           errorArabic: blocked ? "محجوبة: وضع التجربة مفعّل، والرسائل لا تُرسل إلا إلى رقم التجربة." : undefined,
           sentByName: "عبدالرحمن",
@@ -617,6 +672,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
         });
         c.lastMessageAt = Date.now();
         c.lastPreview = text;
+        reactedLine.delete(id);
         bump();
         if (blocked) return { status: "blocked" as const, errorArabic: "وضع التجربة مفعّل والرقم ليس رقم التجربة" };
         await wait(600);

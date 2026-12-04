@@ -37,9 +37,17 @@ export const MAX_CAPTION = 1024;
 export function buildMediaSendPayload(
   to: string,
   m: { type: OutMediaType; link: string; caption?: string; filename?: string },
+  replyTo?: string,
 ): Record<string, unknown> {
   const body: Record<string, unknown> = { link: m.link };
   if (m.caption && m.type !== "audio") body.caption = m.caption;
   if (m.type === "document" && m.filename) body.filename = m.filename;
-  return { messaging_product: "whatsapp", recipient_type: "individual", to, type: m.type, [m.type]: body };
+  return {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to,
+    ...(replyTo ? { context: { message_id: replyTo } } : {}),
+    type: m.type,
+    [m.type]: body,
+  };
 }

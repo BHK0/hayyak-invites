@@ -267,3 +267,26 @@
 .anim-pop {
   animation: wa-pop 120ms ease-out;
 }
+/* a message jumped to from a quote lights up for a moment */
+@keyframes wa-flash {
+  0%,
+  40% {
+    background-color: rgba(11, 20, 26, 0.13);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+.wa-flash {
+  animation: wa-flash 1.6s ease-out;
+}
+/* holding a message opens its menu: no text selection or system callout on touch screens */
+.wa-msg {
+  -webkit-touch-callout: none;
+}
+@media (pointer: coarse) {
+  .wa-msg {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}

@@ -263,6 +263,8 @@ export interface Conversation {
   lastStatus?: MessageStatus;
   unreadCount: number;
   guestIsTest?: boolean;
+  /** the guest's answer, shown beside the name and changed by hand from the chat */
+  guestRsvp?: Rsvp;
   /** this number may receive messages while test mode is on */
   isTestNumber?: boolean;
   guestCategory?: string;
@@ -299,7 +301,8 @@ export type MessageStatus =
   | "blocked"
   | "uncertain"
   | "received";
-export type MessageKind = "text" | "template" | "button" | "interactive" | "media" | "other";
+/** "reaction" rows are folded into the message they mark; a chat never lists one. */
+export type MessageKind = "text" | "template" | "button" | "interactive" | "media" | "reaction" | "other";
 
 export interface MessageMedia {
   type: "image" | "video" | "audio" | "voice" | "document" | "sticker";
@@ -313,11 +316,32 @@ export interface MessageMedia {
   canRetry?: boolean;
 }
 
+/** The earlier message a reply quotes, as much of it as the quote shows. */
+export interface QuotedMessage {
+  _id: string;
+  direction: "in" | "out";
+  kind?: MessageKind;
+  /** its words; a file's caption (may be empty) */
+  body: string;
+  mediaType?: MessageMedia["type"];
+  filename?: string;
+  /** a small copy of a quoted picture */
+  thumbUrl?: string;
+}
+
 export interface Message {
   _id: string;
   direction: "in" | "out";
   kind: MessageKind;
   body: string;
+  /** the message this one answers */
+  quoted?: QuotedMessage;
+  /** emoji on this message: the guest's and ours (the business number has one for all its users) */
+  reactions?: { theirs?: string; ours?: string };
+  /** forwarded by the guest from another chat */
+  forwarded?: boolean;
+  /** WhatsApp knows this message, so it can be answered and (a guest's message) reacted to */
+  onWhatsApp?: boolean;
   buttons?: string[];
   media?: MessageMedia;
   location?: { latitude: number; longitude: number; name?: string; address?: string };

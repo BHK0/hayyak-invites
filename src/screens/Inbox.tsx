@@ -4,12 +4,15 @@ import {
   ArrowRight,
   Ban,
   Camera,
+  Check,
   ChevronDown,
   CircleAlert,
   CircleHelp,
   Clock,
+  Copy,
   FileText,
   FlaskConical,
+  Forward,
   Headphones,
   Info,
   Lock,
@@ -18,8 +21,10 @@ import {
   Mic,
   MoreVertical,
   Paperclip,
+  Reply,
   Search,
   SendHorizontal,
+  Smile,
   Sticker,
   Tag,
   Trash2,
@@ -34,6 +39,18 @@ import { sendProblem, useRun, useToast } from "../components/toast";
 import { BodyWithName, BubbleButtons, BubbleTail, ChatBackdrop, MessageText, WaBubble } from "../components/WaBubble";
 import { MessageTimeline } from "../components/MessageTimeline";
 import { isVisual, MessageMedia, sizeText, WaAvatar } from "../components/MessageMedia";
+import {
+  EmojiGrid,
+  isEmojiOnly,
+  MessageActions,
+  Quote,
+  quoteOf,
+  ReactionPill,
+  ReplyBar,
+  useMessageGestures,
+  type ActionItem,
+} from "../components/MessageActions";
+import { RsvpChoice } from "../components/RsvpChoice";
 import { classifyUpload } from "../../convex/lib/media";
 import { InboxOnlyHeader } from "../components/AppShell";
 import { cx, formatStamp, formatTime, toLocalPhone, windowHoursLeft, windowOpen } from "../lib/format";
@@ -42,7 +59,7 @@ import { ConvexError } from "convex/values";
 import { errorText } from "../lib/errors";
 import { STATE_LABEL, templateBlocked, templateBlockedReason, templateTitle } from "../lib/labels";
 import { arabicError } from "../lib/metaErrors";
-import type { Conversation, InboxFilter, Message } from "../lib/types";
+import type { Conversation, InboxFilter, Message, QuotedMessage, Rsvp } from "../lib/types";
 
 const titleOf = (c: Conversation) => c.guestName ?? c.profileName ?? toLocalPhone(c.phone);
 const filterKey = (f: InboxFilter) => (f.kind === "category" ? `c:${f.category}` : f.kind === "assignee" ? `a:${f.assigneeId}` : f.kind);
@@ -453,41 +470,37 @@ function Bubble({
   m,
   first,
   quoted,
-  onInspect,
+  guestName,
+  onQuote,
   onRetryMedia,
+  tools,
+  pill,
 }: {
   m: Message;
   /** first of a run from the same sender: it carries the tail (and the sender's name) */
   first: boolean;
-  /** the message a pressed button answers, shown as WhatsApp shows a reply */
-  quoted?: Message;
-  /** absent while the message is still leaving this screen: there is no history to show yet */
-  onInspect?: () => void;
+  /** the message this one answers: a quoted reply, or the template a pressed button belongs to */
+  quoted?: QuotedMessage;
+  /** who the guest's own quoted messages are from */
+  guestName: string;
+  /** go to the quoted message */
+  onQuote?: () => void;
   onRetryMedia?: () => void;
+  /** the controls shown on hover, and the emoji on this message: both sit against the bubble */
+  tools?: ReactNode;
+  pill?: ReactNode;
 }) {
   const out = m.direction === "out";
   const media = m.media;
-  // a file, place or contact card has its own controls, so the bubble itself is not one big button
+  // a file, place or contact card has its own controls
   const rich = !!(media || m.location || m.contacts?.length);
   const visual = isVisual(media);
   const sticker = media?.type === "sticker" && media.state === "done" && !!media.url;
   const blocked = m.status === "blocked";
   const bad = out && (m.status === "failed" || blocked || m.status === "uncertain");
   const name = out && first ? senderName(m) : undefined;
-  const inspect = out && onInspect
-    ? {
-        role: "button" as const,
-        tabIndex: 0,
-        onClick: onInspect,
-        title: "عرض حالة الرسالة",
-        onKeyDown: (e: React.KeyboardEvent) => {
-          if (e.key !== "Enter" && e.key !== " ") return;
-          e.preventDefault();
-          onInspect();
-        },
-      }
-    : {};
-  const canInspect = out && !!onInspect;
+  // one to three emoji alone are shown large, as WhatsApp does
+  const big = !rich && m.kind === "text" && isEmojiOnly(m.body);
 
   const meta = (where: "float" | "row" | "overlay") => (
     <span
@@ -496,9 +509,7 @@ function Bubble({
         "inline-flex h-[15px] items-center gap-[3px] text-[11px] leading-[15px] font-normal whitespace-nowrap select-none",
         where === "float" && "float-left mt-[7px] mr-3 -mb-[3px]",
         where === "overlay" ? "absolute bottom-1 left-1.5 text-white" : "text-wa-2",
-        canInspect && rich && "cursor-pointer",
       )}
-      {...(rich ? inspect : {})}
     >
       <span>{formatTime(m.createdAt)}</span>
       {out && isOutState(m.status) && (
@@ -522,7 +533,11 @@ function Bubble({
   if (sticker) {
     return (
       <div className={cx("flex flex-col", out ? "items-end" : "items-start")}>
-        <img src={media!.url} alt="ملصق" loading="lazy" className="size-36 object-contain" />
+        <div data-bubble className="relative">
+          <img src={media!.url} alt="ملصق" loading="lazy" className="size-36 object-contain" />
+          {tools}
+          {pill}
+        </div>
         <span className="mt-0.5 rounded-full bg-white/90 px-2 py-0.5 shadow-sm">{meta("row")}</span>
       </div>
     );
@@ -531,6 +546,7 @@ function Bubble({
   return (
     <div className={cx("flex flex-col", out ? "items-end" : "items-start")}>
       <div
+        data-bubble
         className={cx(
           "relative flow-root rounded-lg text-start",
           width,
@@ -543,9 +559,7 @@ function Bubble({
           visual ? "w-[330px] p-[3px]" : rich ? "p-1.5" : "px-[9px] pt-1.5 pb-2",
           m.status === "failed" && "ring-1 ring-[#ea0038]/45",
           m.status === "uncertain" && "ring-1 ring-st-uncertain/70",
-          canInspect && !rich && "cursor-pointer",
         )}
-        {...(!rich ? inspect : {})}
       >
         {first && !blocked && <BubbleTail side={out ? "out" : "in"} />}
         {name && (
@@ -556,12 +570,13 @@ function Bubble({
             {name}
           </span>
         )}
-        {quoted && (
-          <span className="mb-1 block overflow-hidden rounded-md border-r-4 border-[#06cf9c] bg-[#111b21]/[0.06] px-2.5 py-1.5">
-            <span className="block text-[12.5px] leading-[18px] font-medium text-[#049a74]">أنت</span>
-            <span className="line-clamp-2 block text-[13.5px] leading-[19px] text-wa-2">{quoted.body}</span>
+        {m.forwarded && (
+          <span className={cx("mb-0.5 flex items-center gap-1 text-[12.5px] leading-[18px] text-wa-2 italic", rich && "px-1.5")}>
+            <Forward className="size-3.5 -scale-x-100" aria-hidden />
+            محوّلة
           </span>
         )}
+        {quoted && <Quote q={quoted} name={guestName} onClick={onQuote} className={rich ? "mb-1.5" : "mb-1"} />}
         {rich ? (
           <MessageMedia m={m} onRetry={onRetryMedia} meta={meta} />
         ) : m.kind === "media" ? (
@@ -569,6 +584,13 @@ function Bubble({
             {m.body || "مرفق (صورة أو ملف)"}
             {meta("float")}
           </span>
+        ) : big ? (
+          <>
+            <span dir="auto" className="block text-[40px] leading-[50px]">
+              {m.body.trim()}
+            </span>
+            <span className="flex justify-end">{meta("row")}</span>
+          </>
         ) : m.body ? (
           <span dir="auto" className={cx("block [overflow-wrap:anywhere]", textSize, blocked && "text-ink-2")}>
             <MessageText body={m.body} after={meta("float")} />
@@ -583,6 +605,8 @@ function Bubble({
           // a record of the quick replies the guest saw (WhatsApp shows them the same way to the sender)
           <BubbleButtons buttons={m.buttons} muted={mutedButtons} />
         )}
+        {tools}
+        {pill}
       </div>
       {bad && (
         <ErrorNote
@@ -597,7 +621,143 @@ function Bubble({
   );
 }
 
-type Row = { kind: "unread"; key: string; count: number } | { kind: "msg"; key: string; m: Message; first: boolean; quoted?: Message; leaving?: boolean };
+/**
+ * One message in the chat with everything WhatsApp lets you do to it: hold it (or right-click, or the
+ * arrow that shows on hover) for the emoji bar and the menu, drag it sideways or double-click to answer.
+ */
+function MessageRow({
+  it,
+  guestName,
+  flash,
+  selected,
+  canReply,
+  canReact,
+  ours,
+  onReply,
+  onActions,
+  onPill,
+  onQuote,
+  onRetryMedia,
+}: {
+  it: Extract<Row, { kind: "msg" }>;
+  guestName: string;
+  /** just jumped to from a quote: it lights up for a moment */
+  flash: boolean;
+  /** its emoji bar and menu are open: the row is tinted, as a selected message is in WhatsApp */
+  selected: boolean;
+  canReply: boolean;
+  canReact: boolean;
+  /** our emoji on it, counting one still on its way */
+  ours?: string;
+  onReply: () => void;
+  onActions: (rect: DOMRect, mode: "all" | "react") => void;
+  onPill: () => void;
+  onQuote?: () => void;
+  onRetryMedia: () => void;
+}) {
+  const m = it.m;
+  const out = m.direction === "out";
+  const live = !it.leaving;
+  const row = useRef<HTMLDivElement>(null);
+  const open = (mode: "all" | "react") => {
+    const el = row.current?.querySelector("[data-bubble]");
+    if (el) onActions(el.getBoundingClientRect(), mode);
+  };
+  const { dx, dragging, handlers } = useMessageGestures({ onHold: live ? () => open("all") : undefined, onSwipe: canReply ? onReply : undefined });
+  const theirs = m.reactions?.theirs;
+  const marked = !!(theirs || ours);
+  const visual = isVisual(m.media);
+  const hover = "hidden lg:flex lg:opacity-0 lg:group-hover/msg:opacity-100 lg:focus-visible:opacity-100";
+  return (
+    <div
+      ref={row}
+      data-mid={m._id}
+      className={cx(
+        "group/msg wa-msg relative -mx-[18px] px-[18px] lg:-mx-[6.82%] lg:px-[6.82%]",
+        it.first ? "pt-3" : "pt-0.5",
+        marked && "pb-[22px]",
+        flash && "wa-flash",
+        selected && "bg-[#008069]/[0.14]",
+      )}
+      style={{ touchAction: "pan-y" }}
+      {...handlers}
+      onContextMenu={(e) => {
+        if (!live) return;
+        e.preventDefault();
+        open("all");
+      }}
+      onDoubleClick={() => {
+        if (!canReply || !window.matchMedia("(pointer: fine)").matches) return;
+        window.getSelection()?.removeAllRanges();
+        onReply();
+      }}
+    >
+      {canReply && dx !== 0 && (
+        <span
+          className={cx(
+            "pointer-events-none absolute top-1/2 flex size-8 items-center justify-center rounded-full bg-white/90 text-[#54656f] shadow-sm",
+            dx > 0 ? "left-3" : "right-3",
+          )}
+          style={{ opacity: Math.min(1, Math.abs(dx) / 50), transform: `translateY(-50%) scale(${0.6 + Math.min(0.4, Math.abs(dx) / 125)})` }}
+          aria-hidden
+        >
+          <Reply className="size-[18px]" />
+        </span>
+      )}
+      <div className={cx(!dragging && "transition-transform duration-200")} style={dx ? { transform: `translateX(${dx}px)` } : undefined}>
+        <Bubble
+          m={m}
+          first={it.first}
+          quoted={it.quoted}
+          guestName={guestName}
+          onQuote={onQuote}
+          onRetryMedia={onRetryMedia}
+          tools={
+            live && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => open("all")}
+                  aria-label="خيارات الرسالة"
+                  title="خيارات الرسالة"
+                  className={cx(
+                    "absolute top-[3px] left-[3px] z-[2] size-[26px] items-center justify-center rounded-full",
+                    hover,
+                    visual
+                      ? "bg-black/35 text-white"
+                      : out
+                        ? "bg-bubble-out text-wa-3 shadow-[0_0_5px_5px_var(--color-bubble-out)]"
+                        : "bg-bubble-in text-wa-3 shadow-[0_0_5px_5px_var(--color-bubble-in)]",
+                  )}
+                >
+                  <ChevronDown className="size-5" />
+                </button>
+                {canReact && (
+                  <button
+                    type="button"
+                    onClick={() => open("react")}
+                    aria-label="تفاعل برمز"
+                    title="تفاعل"
+                    className={cx(
+                      "absolute top-1/2 z-[2] size-7 -translate-y-1/2 items-center justify-center rounded-full bg-[#0b141a]/20 text-white hover:bg-[#0b141a]/35",
+                      hover,
+                      out ? "-right-9" : "-left-9",
+                    )}
+                  >
+                    <Smile className="size-[18px]" />
+                  </button>
+                )}
+              </>
+            )
+          }
+          pill={marked && <ReactionPill reactions={{ theirs, ours }} side={out ? "out" : "in"} onClick={onPill} />}
+        />
+      </div>
+    </div>
+  );
+}
+
+type Row = { kind: "unread"; key: string; count: number } | { kind: "msg"; key: string; m: Message; first: boolean; quoted?: QuotedMessage; leaving?: boolean };
 
 /** A message the user has just sent, shown at once (with a clock) while it travels to the server. */
 type Outgoing = {
@@ -605,6 +765,8 @@ type Outgoing = {
   body: string;
   file?: { name: string; size: number; type: "image" | "video" | "audio" | "document"; url: string };
   at: number;
+  /** the message it answers, shown quoted at once */
+  quoted?: QuotedMessage;
   /** the server's messages that were already there, so its copy of this one can be told apart */
   known: Set<string>;
 };
@@ -625,7 +787,7 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
   const b = useBackend();
   const { isInbox, email } = useSession();
   const messages = b.useMessages(c._id);
-  const { markRead, sendText, sendMedia, retryMedia } = b.useInboxActions();
+  const { markRead, sendText, sendMedia, retryMedia, react, setGuestRsvp } = b.useInboxActions();
   const { run } = useRun();
   const toast = useToast();
   const nav = useNavigate();
@@ -652,6 +814,13 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
   const [infoOpen, setInfoOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [inspect, setInspect] = useState<Message | null>(null);
+  // the message being answered, the one whose emoji bar and menu are open, and the ones behind the two sheets
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const [acting, setActing] = useState<{ m: Message; rect: DOMRect; mode: "all" | "react" } | null>(null);
+  const [emojiFor, setEmojiFor] = useState<Message | null>(null);
+  const [reactionsOf, setReactionsOf] = useState<string | null>(null);
+  const [flash, setFlash] = useState<string | null>(null);
+  const [emojiBox, setEmojiBox] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 60_000);
@@ -706,6 +875,7 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
           media: o.file ? { type: o.file.type, state: "done", url: o.file.url, filename: o.file.name, size: o.file.size, caption: o.body || undefined } : undefined,
           status: "queued",
           sentByName: myName,
+          quoted: o.quoted,
           createdAt: o.at,
         }),
       ),
@@ -727,9 +897,10 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
       const unreadHere = unreadShown && unreadFrom.current === m._id;
       if (unreadHere) rows.push({ kind: "unread", key: "unread", count: unreadAtOpen.current });
       const first = newDay || unreadHere || !prev || prev.direction !== m.direction || (m.direction === "out" && senderName(prev) !== senderName(m));
-      let quoted: Message | undefined;
-      if (m.direction === "in" && m.kind === "button") {
-        for (let j = i - 1; j >= 0 && !quoted; j--) if (list[j].direction === "out" && list[j].buttons?.includes(m.body)) quoted = list[j];
+      let quoted = m.quoted;
+      if (!quoted && m.direction === "in" && m.kind === "button") {
+        // an older button press, stored before the app kept what each message answers
+        for (let j = i - 1; j >= 0 && !quoted; j--) if (list[j].direction === "out" && list[j].buttons?.includes(m.body)) quoted = quoteOf(list[j]);
       }
       rows.push({ kind: "msg", key: m._id, m, first, quoted, leaving: leavingKeys.has(m._id) });
       prev = m;
@@ -791,7 +962,14 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
     const f = file;
     const kind = f ? classifyUpload(f.type, f.size) : null;
     if (f ? !kind?.ok : !t) return;
-    const o: Outgoing = { key: `leaving-${++seq.current}`, body: t, at: Date.now(), known: new Set(latest.current.map((m) => m._id)) };
+    const rt = replyTo;
+    const o: Outgoing = {
+      key: `leaving-${++seq.current}`,
+      body: t,
+      at: Date.now(),
+      quoted: rt ? quoteOf(rt) : undefined,
+      known: new Set(latest.current.map((m) => m._id)),
+    };
     if (f && kind?.ok) {
       const url = URL.createObjectURL(f);
       urls.current.add(url);
@@ -801,11 +979,13 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
     setOutgoing((xs) => [...xs, o]);
     setText("");
     setFile(null);
+    setReplyTo(null);
+    setEmojiBox(false);
     setUnreadShown(false);
     stick.current = true;
     line.current = line.current.then(async () => {
       try {
-        const r = await (f ? sendMedia(c._id, f, t || undefined) : sendText(c._id, t));
+        const r = await (f ? sendMedia(c._id, f, t || undefined, rt?._id) : sendText(c._id, t, rt?._id));
         // the message is stored either way: a failed or blocked one says so on its own bubble, and here
         const problem = sendProblem(r);
         if (problem) toast.error(new ConvexError(problem));
@@ -820,12 +1000,153 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
         if (!stored) {
           setText((cur) => cur || t);
           if (f) setFile((cur) => cur ?? f);
+          if (rt) setReplyTo((cur) => cur ?? rt);
         }
       }
     });
   };
   // tapping send must not close the phone keyboard: the reply box keeps the focus it had
   const typing = useRef(false);
+
+  // free replies and reactions go out only inside the 24-hour window (and not to a real number in test mode)
+  const canSend = open && !testBlocked;
+  const guestName = titleOf(c);
+  const startReply = (m: Message) => {
+    setActing(null);
+    setReplyTo(m);
+    input.current?.focus();
+  };
+  const jumpTo = (id: string) => {
+    const el = content.current?.querySelector(`[data-mid="${CSS.escape(id)}"]`);
+    if (!el) return toast.error(new ConvexError("الرسالة الأصلية أقدم من الرسائل المعروضة هنا"));
+    stick.current = false;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    setFlash(id);
+    window.setTimeout(() => setFlash((cur) => (cur === id ? null : cur)), 1700);
+  };
+
+  /*
+   * Reactions, the WhatsApp way: the emoji is on the message at once and goes to the guest behind it;
+   * the same emoji again takes it off. `mine` holds the ones the server has not confirmed yet.
+   */
+  const [mine, setMine] = useState<Record<string, string>>({});
+  const oursOf = (m: Message) => (m._id in mine ? mine[m._id] : (m.reactions?.ours ?? ""));
+  useEffect(() => {
+    setMine((cur) => {
+      const waiting = Object.entries(cur).filter(([id, e]) => (messages?.find((m) => m._id === id)?.reactions?.ours ?? "") !== e);
+      return waiting.length === Object.keys(cur).length ? cur : Object.fromEntries(waiting);
+    });
+  }, [messages]);
+  const reactTo = (m: Message, emoji: string) => {
+    const next = oursOf(m) === emoji ? "" : emoji;
+    setMine((cur) => ({ ...cur, [m._id]: next }));
+    const forget = () =>
+      setMine((cur) => {
+        if (cur[m._id] !== next) return cur;
+        const { [m._id]: _gone, ...rest } = cur;
+        return rest;
+      });
+    react(m._id, next)
+      .then((r) => {
+        if (r.status === "sent") return window.setTimeout(forget, 4000);
+        forget();
+        const why = r.errorArabic ?? (r.errorMessage && /[\u0600-\u06FF]/.test(r.errorMessage) ? r.errorMessage : undefined);
+        toast.error(new ConvexError(why ? `لم يُرسل التفاعل: ${why}` : "لم يُرسل التفاعل"));
+      })
+      .catch((e) => {
+        forget();
+        toast.error(e);
+      });
+  };
+  const canReactTo = (m: Message) => canSend && m.direction === "in" && !!m.onWhatsApp;
+  const canReplyTo = (m: Message) => canSend && !!m.onWhatsApp;
+
+  // the guest's answer, recorded by hand when they say it in words rather than with the button
+  const [rsvpNow, setRsvpNow] = useState<Rsvp | null>(null);
+  const rsvp: Rsvp = rsvpNow ?? c.guestRsvp ?? "none";
+  const recordRsvp = (v: Rsvp) => {
+    if (v === rsvp) return;
+    setRsvpNow(v);
+    run("rsvp", () => setGuestRsvp(c._id, v), v === "confirmed" ? "سُجّل تأكيد الحضور" : v === "declined" ? "سُجّل الاعتذار" : "أُلغي الرد المسجَّل")
+      .catch(() => {})
+      .finally(() => setRsvpNow(null));
+  };
+
+  const copy = (words: string) => {
+    navigator.clipboard?.writeText(words).then(
+      () => toast.ok("نُسخ النص"),
+      () => toast.error(new ConvexError("تعذّر النسخ")),
+    );
+  };
+  const itemsFor = (m: Message): ActionItem[] => {
+    const items: ActionItem[] = [];
+    const close = () => setActing(null);
+    if (canReplyTo(m)) items.push({ key: "reply", icon: <Reply className="size-5" />, label: "رد", onClick: () => startReply(m) });
+    const words = m.media ? (m.media.caption ?? "") : m.location || m.contacts?.length ? "" : m.body;
+    if (words)
+      items.push({
+        key: "copy",
+        icon: <Copy className="size-5" />,
+        label: "نسخ",
+        onClick: () => {
+          close();
+          copy(words);
+        },
+      });
+    if (m.direction === "out")
+      items.push({
+        key: "info",
+        icon: <Info className="size-5" />,
+        label: "معلومات الرسالة",
+        onClick: () => {
+          close();
+          setInspect(m);
+        },
+      });
+    if (m.direction === "in" && c.guestId) {
+      // the guest said it in this message: record the answer from here
+      items.push({
+        key: "yes",
+        divider: items.length > 0,
+        tone: "ok",
+        icon: <Check className="size-5" />,
+        label: rsvp === "confirmed" ? "مسجَّل: تأكيد الحضور" : "تسجيل تأكيد الحضور",
+        disabled: rsvp === "confirmed",
+        onClick: () => {
+          close();
+          recordRsvp("confirmed");
+        },
+      });
+      items.push({
+        key: "no",
+        tone: "no",
+        icon: <X className="size-5" />,
+        label: rsvp === "declined" ? "مسجَّل: اعتذار" : "تسجيل اعتذار",
+        disabled: rsvp === "declined",
+        onClick: () => {
+          close();
+          recordRsvp("declined");
+        },
+      });
+    }
+    return items;
+  };
+  const openActions = (m: Message, rect: DOMRect, mode: "all" | "react") => {
+    if (mode === "react" ? !canReactTo(m) : !canReactTo(m) && itemsFor(m).length === 0) return;
+    setMenuOpen(false);
+    setActing({ m, rect, mode });
+  };
+  const insertEmoji = (e: string) => {
+    const el = input.current;
+    const a = el?.selectionStart ?? text.length;
+    const z = el?.selectionEnd ?? a;
+    setText(text.slice(0, a) + e + text.slice(z));
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(a + e.length, a + e.length);
+    });
+  };
+  const reacted = reactionsOf ? shown.find((m) => m._id === reactionsOf) : undefined;
 
   // under the name, where WhatsApp says "online" or "last seen": whether a free reply is possible now
   const windowText = testBlocked
@@ -856,6 +1177,8 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
               {/* a long name wraps to a second line: the family name at its end is what tells guests apart */}
               <span className="line-clamp-2 text-[16.5px] leading-[21px] font-medium [overflow-wrap:anywhere]">{titleOf(c)}</span>
               {c.guestIsTest && <span className="shrink-0 rounded bg-brass-soft px-1.5 text-[11px] leading-[18px] text-[#6b4e12]">تجربة</span>}
+              {rsvp === "confirmed" && <span className="shrink-0 rounded bg-[#d9fdd3] px-1.5 text-[11px] leading-[18px] font-medium text-[#15603e]">أكّد</span>}
+              {rsvp === "declined" && <span className="shrink-0 rounded bg-[#fde8ea] px-1.5 text-[11px] leading-[18px] font-medium text-[#b3261e]">اعتذر</span>}
             </span>
             <span className="block truncate text-[12.5px] leading-[18px] text-wa-2">
               <span className={cx(open && !testBlocked && "text-wa-deep")}>{windowText}</span>
@@ -890,6 +1213,30 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
               >
                 معلومات المحادثة
               </MenuItem>
+              {c.guestId && (
+                <>
+                  <MenuItem
+                    icon={<Check className="size-5" />}
+                    disabled={rsvp === "confirmed"}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      recordRsvp("confirmed");
+                    }}
+                  >
+                    {rsvp === "confirmed" ? "مسجَّل: تأكيد الحضور" : "تسجيل تأكيد الحضور"}
+                  </MenuItem>
+                  <MenuItem
+                    icon={<X className="size-5" />}
+                    disabled={rsvp === "declined"}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      recordRsvp("declined");
+                    }}
+                  >
+                    {rsvp === "declined" ? "مسجَّل: اعتذار" : "تسجيل اعتذار"}
+                  </MenuItem>
+                </>
+              )}
               {canTemplate && (
                 <MenuItem
                   icon={<FileText className="size-5" />}
@@ -949,15 +1296,21 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
                         <span className={cx("inline-block rounded-full bg-white px-4 py-1 text-[12.5px] leading-[17px] text-[#54656f]", shadow)}>{unreadText(it.count)}</span>
                       </div>
                     ) : (
-                      <div key={it.key} className={it.first ? "mt-3" : "mt-0.5"}>
-                        <Bubble
-                          m={it.m}
-                          first={it.first}
-                          quoted={it.quoted}
-                          onInspect={it.leaving ? undefined : () => setInspect(it.m)}
-                          onRetryMedia={() => void run("retryMedia", () => retryMedia(it.m._id)).catch(() => {})}
-                        />
-                      </div>
+                      <MessageRow
+                        key={it.key}
+                        it={it}
+                        guestName={guestName}
+                        flash={flash === it.m._id}
+                        selected={acting?.m._id === it.m._id}
+                        canReply={!it.leaving && canReplyTo(it.m)}
+                        canReact={!it.leaving && canReactTo(it.m)}
+                        ours={oursOf(it.m) || undefined}
+                        onReply={() => startReply(it.m)}
+                        onActions={(rect, mode) => openActions(it.m, rect, mode)}
+                        onPill={() => setReactionsOf(it.m._id)}
+                        onQuote={it.quoted && !it.leaving ? () => jumpTo(it.quoted!._id) : undefined}
+                        onRetryMedia={() => void run("retryMedia", () => retryMedia(it.m._id)).catch(() => {})}
+                      />
                     ),
                   )}
                 </section>
@@ -977,7 +1330,15 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
         )}
       </div>
 
-      <div className="pb-safe shrink-0">
+      <div className="pb-safe relative shrink-0">
+        {emojiBox && open && (
+          <>
+            <button type="button" className="fixed inset-0 z-30 cursor-default" aria-label="إغلاق الرموز" onClick={() => setEmojiBox(false)} />
+            <div className="anim-pop absolute start-4 bottom-full z-40 mb-2 max-h-[340px] w-[372px] overflow-y-auto rounded-2xl bg-white p-3 shadow-[0_2px_5px_rgba(11,20,26,0.26),0_2px_10px_rgba(11,20,26,0.16)]">
+              <EmojiGrid onPick={insertEmoji} />
+            </div>
+          </>
+        )}
         {testBlocked && open && (
           <p role="status" className="mx-2 mb-1.5 flex items-start gap-2 rounded-xl bg-brass-soft px-3 py-2 text-[13px] leading-5 font-medium text-[#5e430f] shadow-sm lg:mx-4">
             <FlaskConical className="mt-0.5 size-4 shrink-0 text-brass" aria-hidden />
@@ -1019,7 +1380,20 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
                 e.target.value = "";
               }}
             />
-            <div className={cx("flex min-h-[46px] min-w-0 flex-1 items-end rounded-[23px] bg-white", shadow)}>
+            <div className={cx("min-w-0 flex-1 rounded-[23px] bg-white", shadow)}>
+              {replyTo && <ReplyBar q={quoteOf(replyTo)} name={guestName} onCancel={() => setReplyTo(null)} />}
+              <div className="flex min-h-[46px] items-end">
+              <button
+                type="button"
+                disabled={testBlocked}
+                onClick={() => setEmojiBox((v) => !v)}
+                className="hidden size-[46px] shrink-0 items-center justify-center rounded-full text-[#54656f] hover:text-wa-ink disabled:opacity-35 lg:inline-flex"
+                aria-label="رموز تعبيرية"
+                aria-expanded={emojiBox}
+                title="رموز تعبيرية"
+              >
+                <Smile className="size-[23px]" strokeWidth={1.8} />
+              </button>
               {canTemplate && (
                 <button type="button" disabled={testBlocked} onClick={() => setTplOpen(true)} className={iconButton} aria-label="إرسال قالب" title="إرسال قالب">
                   <FileText className="size-[22px]" strokeWidth={1.8} />
@@ -1036,6 +1410,11 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
                     e.preventDefault();
                     send();
                   }
+                  if (e.key === "Escape" && (replyTo || emojiBox)) {
+                    e.preventDefault();
+                    setReplyTo(null);
+                    setEmojiBox(false);
+                  }
                 }}
                 placeholder={
                   testBlocked
@@ -1049,7 +1428,7 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
                 aria-label="نص الرد"
                 className={cx(
                   "min-w-0 flex-1 resize-none bg-transparent py-[11px] text-[16px] leading-6 text-wa-ink outline-none placeholder:text-wa-3 disabled:cursor-not-allowed",
-                  !canTemplate && "ps-4",
+                  !canTemplate && "ps-4 lg:ps-0",
                 )}
               />
               <button
@@ -1062,6 +1441,7 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
               >
                 <Paperclip className="size-[22px]" strokeWidth={1.8} />
               </button>
+              </div>
             </div>
             <button
               type="button"
@@ -1121,8 +1501,76 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
       </div>
 
       {canTemplate && <SendTemplateSheet open={tplOpen} onClose={() => setTplOpen(false)} c={c} />}
-      <ChatInfoSheet open={infoOpen} onClose={() => setInfoOpen(false)} c={c} windowText={windowText} onDelete={onDelete} />
+      <ChatInfoSheet open={infoOpen} onClose={() => setInfoOpen(false)} c={c} windowText={windowText} onDelete={onDelete} rsvp={rsvp} onRsvp={recordRsvp} />
       <MessageTimeline open={!!inspect} messageId={inspect?._id} onClose={() => setInspect(null)} />
+      {acting && (
+        <MessageActions
+          rect={acting.rect}
+          side={acting.m.direction}
+          reactions={
+            canReactTo(acting.m)
+              ? {
+                  current: oursOf(acting.m) || undefined,
+                  onPick: (e) => {
+                    setActing(null);
+                    reactTo(acting.m, e);
+                  },
+                  onMore: () => {
+                    setEmojiFor(acting.m);
+                    setActing(null);
+                  },
+                }
+              : undefined
+          }
+          items={acting.mode === "react" ? [] : itemsFor(acting.m)}
+          onClose={() => setActing(null)}
+        />
+      )}
+      <Sheet open={!!emojiFor} onClose={() => setEmojiFor(null)} title="تفاعل برمز">
+        <div className="wa">
+          <EmojiGrid
+            current={emojiFor ? oursOf(emojiFor) || undefined : undefined}
+            onPick={(e) => {
+              const m = emojiFor;
+              setEmojiFor(null);
+              if (m) reactTo(m, e);
+            }}
+          />
+        </div>
+      </Sheet>
+      <Sheet open={!!reacted} onClose={() => setReactionsOf(null)} title="التفاعلات">
+        {reacted && (
+          <ul className="wa divide-y divide-wa-line">
+            {reacted.reactions?.theirs && (
+              <li className="flex items-center gap-3 py-2.5">
+                <WaAvatar className="size-10" />
+                <span className="min-w-0 flex-1 truncate text-[16px]">{guestName}</span>
+                <span className="text-[26px] leading-none">{reacted.reactions.theirs}</span>
+              </li>
+            )}
+            {oursOf(reacted) && (
+              <li>
+                <button
+                  type="button"
+                  disabled={!canReactTo(reacted)}
+                  onClick={() => {
+                    setReactionsOf(null);
+                    reactTo(reacted, oursOf(reacted));
+                  }}
+                  className="flex w-full items-center gap-3 py-2.5 text-start"
+                >
+                  <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-wa-chip text-[13px] font-semibold text-wa-chip-ink">أنت</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[16px]">أنت</span>
+                    {canReactTo(reacted) && <span className="block text-[13px] text-wa-2">اضغط للإزالة</span>}
+                  </span>
+                  <span className="text-[26px] leading-none">{oursOf(reacted)}</span>
+                </button>
+              </li>
+            )}
+          </ul>
+        )}
+      </Sheet>
     </div>
   );
 }
@@ -1170,12 +1618,16 @@ function ChatInfoSheet({
   c,
   windowText,
   onDelete,
+  rsvp,
+  onRsvp,
 }: {
   open: boolean;
   onClose: () => void;
   c: Conversation;
   windowText: string;
   onDelete?: () => void;
+  rsvp: Rsvp;
+  onRsvp: (v: Rsvp) => void;
 }) {
   const rows: Array<[string, ReactNode]> = [["حالة الرد", windowText]];
   if (c.guestCategory) rows.push(["الفئة", c.guestCategory]);
@@ -1195,6 +1647,18 @@ function ChatInfoSheet({
             </p>
           )}
         </div>
+        {c.guestId && (
+          <div className="mb-4 rounded-2xl bg-wa-field p-3.5">
+            <p className="mb-2.5 flex items-baseline justify-between gap-3 text-[14.5px] font-medium text-[#3b4a54]">
+              <span>رد الضيف</span>
+              <span className={cx("text-[13.5px]", rsvp === "confirmed" ? "text-[#0f7a4d]" : rsvp === "declined" ? "text-[#b3261e]" : "font-normal text-wa-2")}>
+                {rsvp === "confirmed" ? "أكّد الحضور" : rsvp === "declined" ? "اعتذر" : "لم يردّ بعد"}
+              </span>
+            </p>
+            <RsvpChoice value={rsvp} onChange={onRsvp} />
+            <p className="mt-2 text-[12.5px] leading-5 text-wa-2">سجّل الرد من هنا إن أبلغكم به الضيف كتابةً أو صوتًا أو مباشرةً، لا بزر الرسالة.</p>
+          </div>
+        )}
         <dl className="divide-y divide-wa-line border-y border-wa-line">
           {rows.map(([k, v]) => (
             <div key={k} className="flex items-baseline justify-between gap-4 py-3">

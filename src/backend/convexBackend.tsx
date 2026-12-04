@@ -387,20 +387,33 @@ const backend: Backend = {
     const generateUploadUrl = useMutation(api.inbox.generateUploadUrl);
     const sendMedia = useAction(api.inbox.sendMedia);
     const retryMedia = useMutation(api.inbox.retryMedia);
+    const react = useAction(api.inbox.react);
+    const setGuestRsvp = useMutation(api.inbox.setGuestRsvp);
     const deleteConversation = useMutation(api.inbox.deleteConversation);
     const deleteAll = useMutation(api.inbox.deleteAll);
     return useMemo(
       () => ({
         markRead: (id) => markRead({ conversationId: cid(id) }),
-        sendText: async (id, text) => toOutcome(await sendText({ conversationId: cid(id), text })),
+        sendText: async (id, text, replyTo) =>
+          toOutcome(await sendText({ conversationId: cid(id), text, replyTo: replyTo as Id<"messages"> | undefined })),
+        react: async (messageId, emoji) => toOutcome(await react({ messageId: messageId as Id<"messages">, emoji })),
+        setGuestRsvp: (id, rsvp) => setGuestRsvp({ conversationId: cid(id), rsvp }),
         sendTemplate: async (id, templateId, confirmDuplicate) =>
           toOutcome(await sendTemplate({ conversationId: cid(id), templateId: tid(templateId), confirmDuplicate })),
-        sendMedia: async (id, file, caption) => {
+        sendMedia: async (id, file, caption, replyTo) => {
           const url = await generateUploadUrl({});
           const res = await fetch(url, { method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file });
           if (!res.ok) throw new Error("تعذّر رفع الملف؛ تحقق من الاتصال وحاول مرة أخرى");
           const { storageId } = (await res.json()) as { storageId: Id<"_storage"> };
-          return toOutcome(await sendMedia({ conversationId: cid(id), storageId, caption: caption || undefined, filename: file.name || undefined }));
+          return toOutcome(
+            await sendMedia({
+              conversationId: cid(id),
+              storageId,
+              caption: caption || undefined,
+              filename: file.name || undefined,
+              replyTo: replyTo as Id<"messages"> | undefined,
+            }),
+          );
         },
         retryMedia: (messageId) => retryMedia({ messageId: messageId as Id<"messages"> }),
         deleteConversation: (id) => deleteConversation({ conversationId: cid(id) }),
@@ -417,7 +430,7 @@ const backend: Backend = {
           return total;
         },
       }),
-      [markRead, sendText, sendTemplate, deleteConversation, deleteAll, generateUploadUrl, sendMedia, retryMedia],
+      [markRead, sendText, sendTemplate, deleteConversation, deleteAll, generateUploadUrl, sendMedia, retryMedia, react, setGuestRsvp],
     );
   },
   useDeleteAllPreview(enabled) {

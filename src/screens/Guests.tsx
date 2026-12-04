@@ -33,9 +33,10 @@ import {
 import { useRun } from "../components/toast";
 import { CATEGORIES } from "../lib/categories";
 import { guestsText } from "../lib/arabic";
-import { cx, formatDateTime, toIntlPhone, toLocalPhone } from "../lib/format";
+import { cx, toIntlPhone, toLocalPhone } from "../lib/format";
 import { RSVP_LABEL, RSVP_TONE, STATE_LABEL } from "../lib/labels";
 import { STATE_PILL, StateIcon } from "../components/status";
+import { RsvpChoice, rsvpNote } from "../components/RsvpChoice";
 import type { Guest, GuestInput, InviteDelivery, Rsvp } from "../lib/types";
 
 type RsvpFilter = "all" | Rsvp;
@@ -377,28 +378,25 @@ function GuestSheet({
       <div className="space-y-4">
         {g && (
           <div className="rounded-xl bg-paper p-3.5">
-            <p className="mb-2 text-[13px] font-medium text-ink-2">الرد (تعديل يدوي)</p>
-            <Segmented<Rsvp>
-              label="الرد"
+            <p className="mb-2.5 flex items-baseline justify-between gap-3 text-[14px] font-medium text-ink-2">
+              <span>رد الضيف</span>
+              <Badge tone={RSVP_TONE[rsvpNow]} dot>
+                {RSVP_LABEL[rsvpNow]}
+              </Badge>
+            </p>
+            {/* for an answer given in words, by voice or in person rather than with the button in the message */}
+            <RsvpChoice
               value={rsvpNow}
+              disabled={busy === "rsvp"}
               onChange={(v) => {
                 const prev = rsvpNow;
                 setRsvpNow(v);
-                run("rsvp", () => actions.setRsvp(g._id, v), "سُجّل الرد").catch(() =>
+                run("rsvp", () => actions.setRsvp(g._id, v), v === "confirmed" ? "سُجّل تأكيد الحضور" : v === "declined" ? "سُجّل الاعتذار" : "أُلغي الرد المسجَّل").catch(() =>
                   setRsvpNow(prev),
                 );
               }}
-              options={[
-                { value: "confirmed", label: "أكّد" },
-                { value: "declined", label: "اعتذر" },
-                { value: "none", label: "لم يردّ" },
-              ]}
             />
-            <p className="hint">
-              {g.rsvpAt
-                ? `آخر تحديث ${formatDateTime(g.rsvpAt)}${g.rsvpSource === "button" ? " من زر في واتساب" : g.rsvpSource === "manual" ? " يدويًا" : g.rsvpSource === "import" ? " من جدول البيانات" : ""}`
-                : "لم يُسجَّل رد بعد."}
-            </p>
+            <p className="hint">{rsvpNote(g.rsvpAt, g.rsvpSource)}</p>
           </div>
         )}
 

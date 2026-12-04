@@ -319,6 +319,35 @@ function buildMessages(convs: Conversation[], templates: Template[], guests: Gue
         sentByEmail: "organiser@example.com",
         sentByName: "عبدالرحمن",
       });
+      // replies both ways, a reaction from each side, and a forwarded message
+      const asked = msgs.find((x) => x._id === `${c._id}-m3`)!;
+      asked.reactions = { ours: "👍" };
+      const answer: Message = {
+        _id: `${c._id}-m6`,
+        direction: "out",
+        kind: "text",
+        body: "حيّاكم الله، المرافقون اثنان مع كل دعوة",
+        quoted: { _id: asked._id, direction: "in", kind: asked.kind, body: asked.body },
+        reactions: { theirs: "🙏" },
+        status: "read",
+        createdAt: c.lastInboundAt! + 2 * 60_000,
+        sentByEmail: "organiser@example.com",
+        sentByName: "عبدالرحمن",
+      };
+      msgs.push(
+        answer,
+        {
+          _id: `${c._id}-m7`,
+          direction: "in",
+          kind: "text",
+          body: "جزاكم الله خيرًا، نحضر إن شاء الله",
+          quoted: { _id: answer._id, direction: "out", kind: "text", body: answer.body },
+          status: "received",
+          createdAt: c.lastInboundAt! + 5 * 60_000,
+        },
+        { _id: `${c._id}-m8`, direction: "in", kind: "text", body: "موقع القاعة على الخريطة لمن يسأل", forwarded: true, status: "received", createdAt: c.lastInboundAt! + 6 * 60_000 },
+        { _id: `${c._id}-m9`, direction: "in", kind: "text", body: "🌹🌹", status: "received", createdAt: c.lastInboundAt! + 7 * 60_000 },
+      );
     }
     out[c._id] = msgs.sort((x, y) => x.createdAt - y.createdAt);
   }
