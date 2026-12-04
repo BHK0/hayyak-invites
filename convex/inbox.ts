@@ -637,6 +637,16 @@ export const uploadInfo = internalQuery({
   },
 });
 
+/** The lead's one-off to open stored files from the CLI: npx convex run inbox:storageUrlsInternal '{"storageIds":["…"]}' */
+export const storageUrlsInternal = internalQuery({
+  args: { storageIds: v.array(v.id("_storage")) },
+  handler: async (ctx, { storageIds }) => {
+    const out: Record<string, string | null> = {};
+    for (const id of storageIds) out[id] = await ctx.storage.getUrl(id);
+    return out;
+  },
+});
+
 export const dropUpload = internalMutation({
   args: { storageId: v.id("_storage") },
   handler: async (ctx, { storageId }) => {
