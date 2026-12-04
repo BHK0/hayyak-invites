@@ -27,6 +27,7 @@
     "@convex-dev/auth": "^2.1.0",
     "convex": "^1.51.0",
     "lucide-react": "^1.86.0",
+    "ogg-opus-decoder": "^1.7.5",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.7"

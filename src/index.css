@@ -228,6 +228,8 @@
   height: 20px;
   background: transparent;
   cursor: pointer;
+  /* iPhones dim a disabled input; the bar only waits for its sound, so it keeps its look */
+  opacity: 1;
 }
 .wa-range::-webkit-slider-runnable-track {
   height: 4px;

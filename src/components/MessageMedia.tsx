@@ -1,8 +1,9 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Download, FileText, MapPin, Mic, Pause, Play, RefreshCw } from "lucide-react";
 import { Spinner } from "./ui";
 import { MessageText } from "./WaBubble";
 import { cx } from "../lib/format";
+import { isOggMime, oggOpusSeconds, oggOpusToWav, playsOggOpus } from "../lib/oggOpus";
 import type { Message } from "../lib/types";
 
 const TYPE_LABEL: Record<string, string> = {
@@ -158,7 +159,7 @@ function MediaCard({ media, onRetry }: { media: NonNullable<Message["media"]>; o
     return <img src={media.url} alt={label} loading="lazy" className="size-36 object-contain" />;
   }
   if (media.type === "audio" || media.type === "voice") {
-    return <AudioPlayer src={media.url} voice={media.type === "voice"} label={label} />;
+    return <AudioPlayer key={media.url} src={media.url} mime={media.mime} voice={media.type === "voice"} label={label} />;
   }
   const ext = /\.([a-z0-9]{1,5})$/i.exec(media.filename ?? "")?.[1]?.toUpperCase();
   return (
@@ -186,23 +187,103 @@ function MediaCard({ media, onRetry }: { media: NonNullable<Message["media"]>; o
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 /** A voice note or sound file the WhatsApp way: play, a bar to seek on, the length. */
-function AudioPlayer({ src, voice, label }: { src: string; voice: boolean; label: string }) {
+function AudioPlayer({ src, mime, voice, label }: { src: string; mime?: string; voice: boolean; label: string }) {
   const el = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [at, setAt] = useState(0);
   const [total, setTotal] = useState(0);
-  const [broken, setBroken] = useState(false);
+  // native: the browser plays the file itself. decode: it can't (a voice note is Ogg Opus, which older
+  // iPhones don't play), so the first press of play decodes it here. broken: neither works.
+  const [how, setHow] = useState<"native" | "decode" | "broken">(() => (isOggMime(mime) && !playsOggOpus() ? "decode" : "native"));
+  const [sound, setSound] = useState<string>(); // the decoded sound (an object URL), once made
+  const [busy, setBusy] = useState(false);
+  const file = useRef<Promise<Uint8Array> | null>(null);
+  const working = useRef(false);
+  const wanted = useRef(false); // a press of play is still waiting for its sound
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => void (alive.current = false);
+  }, []);
+
+  /** The file itself, fetched once (again after a failure). */
+  const bytes = () =>
+    (file.current ??= fetch(src)
+      .then((r) => r.arrayBuffer())
+      .then((b) => new Uint8Array(b))
+      .catch((e: unknown) => {
+        file.current = null;
+        throw e;
+      }));
+
+  /** Decodes the file; the sound then starts by itself (the effect below). */
+  const decode = async () => {
+    if (working.current || sound) return;
+    working.current = true;
+    setBusy(true);
+    try {
+      const data = await bytes().catch(() => null);
+      if (!data) return; // offline: the next press tries again
+      const blob = await oggOpusToWav(data, voice ? 24000 : 48000).catch(() => null);
+      if (!alive.current) return;
+      if (!blob) return setHow("broken");
+      file.current = null;
+      setSound(URL.createObjectURL(blob));
+    } finally {
+      working.current = false;
+      if (alive.current) setBusy(false);
+    }
+  };
+
+  // What shows before any decoding: whether it is Ogg Opus at all, and its length.
+  useEffect(() => {
+    if (how !== "decode") return;
+    let off = false;
+    void bytes().then(
+      (data) => {
+        if (off) return;
+        const seconds = oggOpusSeconds(data);
+        if (seconds === undefined) return setHow("broken");
+        setTotal((t) => t || seconds);
+        if (wanted.current) void decode();
+      },
+      () => {},
+    );
+    return () => void (off = true);
+  }, [how]);
+
+  useEffect(() => {
+    if (!sound) return;
+    wanted.current = false;
+    // refused when no press came first (some iPhones): the sound is ready and the next press plays it
+    void el.current?.play().catch(() => {});
+    return () => URL.revokeObjectURL(sound);
+  }, [sound]);
+
   const toggle = () => {
     const a = el.current;
-    if (!a) return;
-    if (a.paused) void a.play().catch(() => setBroken(true));
-    else a.pause();
+    if (!a || busy) return;
+    if (how === "decode" && !sound) {
+      // an iPhone lets a sound start later by itself only on a player a press has touched: this is that touch
+      a.load();
+      void decode();
+    } else if (a.paused) {
+      wanted.current = true;
+      // a file the browser can't play is reported to onError, which keeps the press waiting
+      void a.play().then(
+        () => void (wanted.current = false),
+        (e: unknown) => {
+          if ((e as { name?: string } | null)?.name !== "NotSupportedError") wanted.current = false;
+        },
+      );
+    } else a.pause();
   };
+  const broken = how === "broken";
   return (
     <span className="flex w-[280px] max-w-full items-center gap-2 px-1 pt-1">
       <audio
         ref={el}
-        src={src}
+        src={how === "native" ? src : sound}
         preload="metadata"
         className="hidden"
         onLoadedMetadata={(e) => Number.isFinite(e.currentTarget.duration) && setTotal(e.currentTarget.duration)}
@@ -214,7 +295,8 @@ function AudioPlayer({ src, voice, label }: { src: string; voice: boolean; label
           setPlaying(false);
           setAt(0);
         }}
-        onError={() => setBroken(true)}
+        // a file the browser can't play may still be Ogg Opus we can decode (the effect above finds out)
+        onError={() => setHow((h) => (h === "native" && (!mime || isOggMime(mime)) ? "decode" : "broken"))}
       />
       {voice && (
         <span className="relative shrink-0">
@@ -238,7 +320,13 @@ function AudioPlayer({ src, voice, label }: { src: string; voice: boolean; label
             className="flex size-10 shrink-0 items-center justify-center rounded-full text-wa-2 hover:bg-black/5"
             aria-label={playing ? `إيقاف ${label}` : `تشغيل ${label}`}
           >
-            {playing ? <Pause className="size-6 fill-current" strokeWidth={0} /> : <Play className="size-6 fill-current" strokeWidth={0} />}
+            {busy ? (
+              <Spinner className="size-5 text-wa-2" />
+            ) : playing ? (
+              <Pause className="size-6 fill-current" strokeWidth={0} />
+            ) : (
+              <Play className="size-6 fill-current" strokeWidth={0} />
+            )}
           </button>
           <span className="min-w-0 flex-1">
             <input
@@ -247,6 +335,7 @@ function AudioPlayer({ src, voice, label }: { src: string; voice: boolean; label
               min={0}
               max={total || 1}
               step={0.01}
+              disabled={how === "decode" && !sound}
               value={Math.min(at, total || 1)}
               onChange={(e) => {
                 const v = Number(e.target.value);

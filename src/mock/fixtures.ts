@@ -1,6 +1,7 @@
 // Made-up data for the development-only mock mode (?mock=1).
 // Every name here is invented; every number has the form 9665000000NN.
 import { CATEGORIES } from "../lib/categories";
+import { VOICE_NOTE_OGG } from "./voiceNote";
 import type {
   AccountEvent,
   AllowedEmail,
@@ -206,30 +207,6 @@ function buildConversations(guests: Guest[]): Conversation[] {
   return convs.sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
 }
 
-/** A few seconds of silence, so the voice-note player has something real to load. */
-function silentWav(seconds: number): string {
-  const rate = 8000;
-  const n = rate * seconds;
-  const bytes = new Uint8Array(44 + n).fill(128);
-  const view = new DataView(bytes.buffer);
-  const put = (at: number, text: string) => [...text].forEach((ch, i) => view.setUint8(at + i, ch.charCodeAt(0)));
-  put(0, "RIFF");
-  view.setUint32(4, 36 + n, true);
-  put(8, "WAVEfmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, rate, true);
-  view.setUint32(28, rate, true);
-  view.setUint16(32, 1, true);
-  view.setUint16(34, 8, true);
-  put(36, "data");
-  view.setUint32(40, n, true);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return "data:audio/wav;base64," + btoa(binary);
-}
-
 function buildMessages(convs: Conversation[], templates: Template[], guests: Guest[]): Record<string, Message[]> {
   const out: Record<string, Message[]> = {};
   for (const c of convs) {
@@ -285,7 +262,7 @@ function buildMessages(convs: Conversation[], templates: Template[], guests: Gue
       const inMsg = (n: number, body: string, extra: Partial<Message>): Message => ({ _id: `${c._id}-x${n}`, direction: "in", kind: "media", body, status: "received", createdAt: at + n, ...extra });
       msgs.push(
         inMsg(1, "[صورة] بطاقة الدعوة وصلتنا", { media: { type: "image", state: "done", url: svg, caption: "بطاقة الدعوة وصلتنا", size: 48_000 } }),
-        inMsg(2, "[رسالة صوتية]", { media: { type: "voice", state: "done", url: silentWav(7), size: 21_000 } }),
+        inMsg(2, "[رسالة صوتية]", { media: { type: "voice", state: "done", url: VOICE_NOTE_OGG, mime: "audio/ogg", size: 5_700 } }),
         inMsg(3, "[مستند]", { media: { type: "document", state: "done", url: svg, filename: "قائمة المرافقين.pdf", mime: "application/pdf", size: 1_240_000 } }),
         inMsg(4, "[فيديو]", { media: { type: "video", state: "pending" } }),
         inMsg(5, "[صورة]", { media: { type: "image", state: "failed", canRetry: true } }),
