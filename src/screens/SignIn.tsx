@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ShieldAlert } from "lucide-react";
+import { CalendarDays, Mail, ShieldAlert } from "lucide-react";
 import { useBackend } from "../backend/context";
 import { Wordmark } from "../components/AppShell";
 import { Button } from "../components/ui";
@@ -18,21 +18,23 @@ function GoogleMark() {
 
 function Frame({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex min-h-dvh flex-col items-center justify-center px-5 py-10">
-      <div className="w-full max-w-sm">
-        <div className="mb-10 text-center">
-          <Wordmark className="text-[64px]" />
-          <div className="mx-auto mt-5 flex w-40 items-center gap-2" aria-hidden>
-            <span className="h-px flex-1 bg-brass/50" />
-            <span className="size-1.5 rotate-45 bg-brass" />
-            <span className="h-px flex-1 bg-brass/50" />
+    <main className="grid min-h-dvh place-items-center px-4 py-6 sm:px-8">
+      <div className="grid w-full max-w-4xl overflow-hidden rounded-sheet border border-line bg-surface md:grid-cols-2">
+        <div className="relative isolate flex flex-col justify-center overflow-hidden bg-rail px-6 py-8 text-white sm:p-8 md:min-h-96">
+          <Mail className="pointer-events-none absolute -end-8 -bottom-10 size-56 -rotate-12 text-white/7 md:size-64" strokeWidth={0.75} aria-hidden />
+          <div className="flex items-center gap-3">
+            <img src="/favicon.svg" alt="" width="48" height="48" className="size-12 rounded-xl" />
+            <Wordmark className="text-5xl text-white" />
           </div>
-          <p className="mt-4 text-[16px] text-ink-2">دعوات حفل التقاعد</p>
-          <p className="text-[14px] text-muted">الجمعة 18 ديسمبر 2026</p>
+          <p className="mt-4 text-2xl font-semibold md:mt-8 md:text-3xl">دعوات حفل التقاعد</p>
+          <time dateTime="2026-12-18" className="mt-2 inline-flex items-center gap-2 text-sm text-rail-text">
+            <CalendarDays className="size-4" aria-hidden />
+            الجمعة 18 ديسمبر 2026
+          </time>
         </div>
-        {children}
+        <div className="flex min-w-0 flex-col justify-center p-6 sm:p-8">{children}</div>
       </div>
-    </div>
+    </main>
   );
 }
 
@@ -42,9 +44,9 @@ export function SignIn() {
   const [busy, setBusy] = useState(false);
   return (
     <Frame>
-      <div className="rounded-sheet border border-line bg-surface p-6 text-center">
-        <p className="text-[17px] font-semibold">تسجيل الدخول</p>
-        <p className="mt-1 text-[14px] text-muted">للمنظّمين ومساعديهم فقط.</p>
+      <div>
+        <h1 className="page-title">تسجيل الدخول</h1>
+        <p className="mt-2 text-sm text-muted">للمنظّمين ومساعديهم فقط.</p>
         {signInError && (
           <p role="alert" className="mt-4 rounded-xl bg-no-soft px-3 py-2.5 text-[14px] leading-6 text-no">
             {signInError}
@@ -53,7 +55,7 @@ export function SignIn() {
         <Button
           variant="secondary"
           size="lg"
-          className="mt-5 w-full"
+          className="mt-6 w-full"
           busy={busy}
           icon={<GoogleMark />}
           onClick={async () => {
@@ -77,13 +79,13 @@ export function NotAllowed({ email }: { email?: string }) {
   const { signOut } = useBackend().useAuthActions();
   return (
     <Frame>
-      <div className="rounded-sheet border border-no/25 bg-surface p-6 text-center">
-        <span className="mx-auto mb-3 flex size-12 items-center justify-center rounded-2xl bg-no-soft text-no">
+      <div>
+        <span className="mb-3 flex size-12 items-center justify-center rounded-full bg-no-soft text-no">
           <ShieldAlert className="size-6" aria-hidden />
         </span>
-        <p className="text-[17px] font-semibold">هذا البريد غير مصرّح له</p>
+        <h1 className="text-2xl leading-8 font-bold">هذا البريد غير مصرّح له</h1>
         {email && (
-          <p className="mt-1 truncate text-[14px] text-muted" dir="ltr">
+          <p className="mt-1 text-right text-sm break-all text-muted" dir="ltr">
             {email}
           </p>
         )}

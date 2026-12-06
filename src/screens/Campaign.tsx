@@ -188,21 +188,21 @@ export function CampaignScreen() {
 
   return (
     <>
-      <div className="flex items-center gap-2 pt-4 pb-3 lg:pt-7">
+      <header className="flex items-center gap-3 pt-6 pb-4 lg:pt-8 lg:pb-6">
         <Link
           to="/send"
-          className="-ms-2 inline-flex size-11 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-sunk"
+          className="inline-flex size-11 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-pine hover:bg-pine-soft"
           aria-label="العودة إلى الإرسال"
         >
           <ArrowRight className="size-5" />
         </Link>
         <div className="min-w-0 flex-1">
-          <h1 className="text-[22px] leading-8 font-bold">{campaignTitle(c)}</h1>
+          <h1 className="page-title">{campaignTitle(c)}</h1>
           <p className="text-[13px] text-muted">
             {audienceText(c.audience)}، {formatDateTime(c.createdAt)}
           </p>
         </div>
-      </div>
+      </header>
 
       <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
         <div className="space-y-4">
@@ -327,30 +327,6 @@ export function CampaignScreen() {
             )}
           </Panel>
 
-          <div className="grid grid-cols-4 gap-1.5 sm:gap-2" aria-label="الأعداد حسب الحالة">
-            {PIPELINE.map((s) => (
-              <button
-                key={s}
-                type="button"
-                aria-pressed={filter === s}
-                onClick={() => setFilter(filter === s ? undefined : s)}
-                className={cx(
-                  "flex min-h-16 min-w-0 flex-col items-start justify-center rounded-xl border px-2 py-2 text-start transition-colors",
-                  filter === s ? "border-pine bg-pine-soft" : "border-line bg-surface hover:border-line-strong",
-                )}
-              >
-                <span className="flex max-w-full items-center gap-1 text-[12px] leading-4 text-ink-2">
-                  <span className={cx("size-2 shrink-0 rounded-full", STATUS_BG[s])} aria-hidden />
-                  <span className="truncate">{RECIPIENT_STATUS_LABEL[s]}</span>
-                </span>
-                <span className="mt-1 flex items-center gap-1">
-                  <span className={cx("text-[19px] leading-6 font-bold tabular-nums", k[s] === 0 && "text-muted/60")}>{k[s]}</span>
-                  <StateIcon state={s} className="size-4" />
-                </span>
-              </button>
-            ))}
-          </div>
-
           {k.uncertain > 0 && (
             <section className="rounded-card border border-st-uncertain/50 bg-warn-soft/60 p-4" aria-labelledby="uncertain-title">
               <div className="flex items-start gap-3">
@@ -394,6 +370,30 @@ export function CampaignScreen() {
               )}
             </section>
           )}
+
+          <div className="grid grid-cols-2 gap-2 min-[380px]:grid-cols-4" aria-label="الأعداد حسب الحالة">
+            {PIPELINE.map((s) => (
+              <button
+                key={s}
+                type="button"
+                aria-pressed={filter === s}
+                onClick={() => setFilter(filter === s ? undefined : s)}
+                className={cx(
+                  "flex min-h-16 min-w-0 flex-col items-start justify-center rounded-xl border px-2 py-2 text-start transition-colors",
+                  filter === s ? "border-pine bg-pine-soft" : k[s] === 0 ? "border-line bg-paper hover:bg-surface" : "border-line bg-surface hover:border-line-strong",
+                )}
+              >
+                <span className="flex max-w-full items-center gap-1 text-[12px] leading-4 text-ink-2">
+                  <span className={cx("size-2 shrink-0 rounded-full", STATUS_BG[s])} aria-hidden />
+                  <span>{RECIPIENT_STATUS_LABEL[s]}</span>
+                </span>
+                <span className="mt-1 flex items-center gap-1">
+                  <span className={cx("text-[19px] leading-6 font-bold tabular-nums", k[s] === 0 && "text-muted/60")}>{k[s]}</span>
+                  <StateIcon state={s} className="size-4" />
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
 
         <section>
@@ -422,7 +422,7 @@ export function CampaignScreen() {
                 <span className="min-w-0 pt-0.5">{g.text}</span>
               </div>
             ))}
-            <ul className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface">
+            <ul className="workspace-list">
               {recipients.map((r) => (
                 <li key={r._id} className="px-4 py-3">
                   <button type="button" onClick={() => setTimeline(r)} className="flex w-full items-center gap-3 text-start">

@@ -1,4 +1,4 @@
-import { useRef, useState, type RefObject } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowRight, ChevronDown, Lock, Plus, Reply, Send, Trash2, UserRound, X } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
@@ -75,23 +75,24 @@ export function TemplateEditor() {
   return editable ? <Editor key={t?._id ?? "new"} t={t} /> : <ReadOnlyTemplate t={t!} />;
 }
 
-function Header({ title, onDelete }: { title: string; onDelete?: () => void }) {
+function Header({ title, onDelete, action }: { title: string; onDelete?: () => void; action?: ReactNode }) {
   return (
-    <div className="flex items-center gap-2 pt-4 pb-3 lg:pt-7">
+    <header className="flex items-center gap-3 pt-6 pb-4 lg:pt-8 lg:pb-6">
       <Link
         to="/templates"
-        className="-ms-2 inline-flex size-11 shrink-0 items-center justify-center rounded-xl text-ink-2 hover:bg-sunk"
+        className="inline-flex size-11 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-pine hover:bg-pine-soft"
         aria-label="العودة إلى القوالب"
       >
         <ArrowRight className="size-5" />
       </Link>
-      <h1 className="min-w-0 flex-1 text-[22px] leading-8 font-bold">{title}</h1>
+      <h1 className="page-title min-w-0 flex-1">{title}</h1>
       {onDelete && (
         <IconButton label="حذف القالب" tone="danger" onClick={onDelete}>
           <Trash2 className="size-5" />
         </IconButton>
       )}
-    </div>
+      {action}
+    </header>
   );
 }
 
@@ -396,6 +397,11 @@ function Editor({ t }: { t: Template | null }) {
       <Header
         title={t ? templateTitle({ ...t, title: form.title || t.title }) : "قالب جديد"}
         onDelete={t ? () => setAsk("delete") : undefined}
+        action={
+          <Button size="sm" variant="secondary" className="lg:hidden" busy={busy === "save"} onClick={save}>
+            حفظ المسودة
+          </Button>
+        }
       />
       {t && <StatusBlock t={t} />}
 

@@ -1,3 +1,4 @@
+import { useLayoutEffect } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { FileText, FlaskConical, Home, Loader2, LogOut, MessagesSquare, Send, Settings, UserX, Users } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
@@ -95,15 +96,25 @@ export function AppShell() {
   const isInbox = loc.pathname.startsWith("/inbox");
   const inChat = /^\/inbox\/[^/]+/.test(loc.pathname);
 
+  useLayoutEffect(() => {
+    if (!window.location.hash) window.scrollTo({ top: 0, behavior: "instant" });
+  }, [loc.pathname]);
+
   return (
     <div className="min-h-dvh lg:flex">
       {/* Desktop side bar (on the right, the start side in RTL) */}
-      <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 flex-col border-e border-line bg-surface lg:flex">
-        <div className="px-6 pt-7 pb-6">
-          <Wordmark className="text-[40px]" />
-          <p className="mt-2 text-[13px] text-muted">دعوات حفل التقاعد</p>
+      <a href="#main-content" className="sr-only z-50 rounded-full bg-surface px-4 py-2 text-pine focus:not-sr-only focus:fixed focus:start-3 focus:top-3">
+        انتقل إلى المحتوى
+      </a>
+      <aside className="workspace-rail sticky top-0 hidden h-dvh w-52 shrink-0 flex-col bg-rail text-rail-text lg:flex xl:w-56">
+        <div className="mx-4 mb-4 flex items-center gap-3 border-b border-white/12 px-2 pt-6 pb-5">
+          <img src="/favicon.svg" alt="" width="40" height="40" className="size-10 shrink-0 rounded-xl" />
+          <div className="min-w-0">
+            <Wordmark className="block text-3xl text-white" />
+            <p className="mt-1 text-xs">دعوات حفل التقاعد</p>
+          </div>
         </div>
-        <nav className="flex-1 space-y-1 px-3" aria-label="التنقل الرئيسي">
+        <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3" aria-label="التنقل الرئيسي">
           {NAV.map(({ to, label, icon: Icon, ...rest }) => (
             <NavLink
               key={to}
@@ -111,8 +122,8 @@ export function AppShell() {
               end={"end" in rest}
               className={({ isActive }) =>
                 cx(
-                  "flex min-h-11 items-center gap-3 rounded-xl px-3 text-[15px] transition-colors",
-                  isActive ? "bg-pine-soft font-semibold text-pine" : "text-ink-2 hover:bg-sunk",
+                  "mx-0.5 flex min-h-12 items-center gap-3 rounded-xl px-3 text-sm transition-colors focus-visible:outline-offset-0",
+                  isActive ? "bg-rail-active font-semibold text-white" : "hover:bg-white/8 hover:text-white",
                 )
               }
             >
@@ -120,20 +131,20 @@ export function AppShell() {
               <span className="flex-1">{label}</span>
               {to === "/inbox" && (
                 <QuietBoundary>
-                  <UnreadBadge className="rounded-full bg-pine px-2 text-[12px] leading-5" />
+                  <UnreadBadge className="rounded-full bg-pine px-2 text-xs leading-5" />
                 </QuietBoundary>
               )}
             </NavLink>
           ))}
         </nav>
-        <div className="border-t border-line p-4">
-          <p className="truncate text-[13px] text-muted" dir="ltr" title={email}>
+        <div className="border-t border-white/12 p-4">
+          <p className="mb-1 truncate px-2 text-start text-xs" dir="ltr" title={email}>
             {email}
           </p>
           <button
             type="button"
             onClick={() => void signOut()}
-            className="mt-2 flex min-h-11 w-full items-center gap-2 rounded-xl px-2 text-[14px] text-ink-2 hover:bg-sunk"
+            className="flex min-h-11 w-full items-center gap-2 rounded-xl px-2 text-sm hover:bg-white/8 hover:text-white"
           >
             <LogOut className="size-[18px]" aria-hidden />
             تسجيل الخروج
@@ -146,10 +157,12 @@ export function AppShell() {
           <TestModeBanner />
         </QuietBoundary>
         <main
+          id="main-content"
+          tabIndex={-1}
           className={cx(
-            "mx-auto w-full",
+            "mx-auto w-full focus:outline-none",
             // the chats page fills the screen edge to edge, as WhatsApp does
-            isInbox ? "min-h-0 flex-1" : "max-w-5xl px-4 pb-28 lg:px-8 lg:pb-12",
+            isInbox ? "min-h-0 flex-1" : "max-w-6xl px-4 pb-[calc(6rem+env(safe-area-inset-bottom))] sm:px-6 lg:px-8 lg:pb-12",
           )}
         >
           <ErrorBoundary resetKey={loc.pathname} gutter={isInbox}>
@@ -162,7 +175,7 @@ export function AppShell() {
       <nav
         aria-label="التنقل الرئيسي"
         className={cx(
-          "pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-line bg-surface/95 backdrop-blur lg:hidden",
+          "pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-line bg-surface lg:hidden",
           inChat && "hidden",
         )}
       >
@@ -174,7 +187,7 @@ export function AppShell() {
               end={"end" in rest}
               className={({ isActive }) =>
                 cx(
-                  "relative flex min-h-16 flex-col items-center justify-center gap-1 text-[11px] leading-4",
+                  "relative flex min-h-16 flex-col items-center justify-center gap-1 text-[11px] leading-4 focus-visible:outline-offset-[-3px] sm:text-xs",
                   isActive ? "font-semibold text-pine" : "text-muted",
                 )
               }
@@ -183,7 +196,7 @@ export function AppShell() {
                 <>
                   <span
                     className={cx(
-                      "flex h-7 w-12 items-center justify-center rounded-full transition-colors",
+                      "flex h-7 w-10 items-center justify-center rounded-full transition-colors sm:w-12",
                       isActive && "bg-pine-soft",
                     )}
                   >
@@ -192,7 +205,7 @@ export function AppShell() {
                   <span className="whitespace-nowrap">{label}</span>
                   {to === "/inbox" && (
                     <QuietBoundary>
-                      <UnreadBadge className="absolute top-1.5 left-[calc(50%-22px)] min-w-5 rounded-full bg-no px-1.5 text-center text-[11px] leading-5" />
+                      <UnreadBadge className="absolute top-1 start-[calc(50%+4px)] min-w-5 rounded-full border border-white bg-pine px-1 text-center text-[10px] leading-4" />
                     </QuietBoundary>
                   )}
                 </>

@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { AlertTriangle, ChevronLeft, FlaskConical, MessagesSquare, ShieldCheck } from "lucide-react";
+import { AlertTriangle, CalendarDays, ChevronLeft, FlaskConical, MessagesSquare, ShieldCheck, Users } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import { Panel, StackBar } from "../components/ui";
 import { formatAgo } from "../lib/format";
@@ -23,30 +23,43 @@ function countdownText(d: number): string {
   return "انتهى الحفل";
 }
 
-function Hero() {
+function EventHeader() {
   return (
-    <div className="pt-6 pb-5 lg:pt-10">
-      <h1 className="font-display text-[38px] leading-[1.3] text-pine lg:text-[46px]">حفل التقاعد</h1>
-      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[15px] text-ink-2">
-        <span>الجمعة 18 ديسمبر 2026</span>
-        <span className="size-1.5 rotate-45 bg-brass" aria-hidden />
-        <span className="font-semibold text-brass">{countdownText(daysLeft())}</span>
+    <header className="event-surface relative isolate mt-4 mb-4 overflow-hidden rounded-card bg-rail px-4 py-5 text-white sm:px-8 sm:py-6 lg:mt-6">
+      <CalendarDays className="pointer-events-none absolute -end-8 -bottom-10 size-48 -rotate-12 text-white/7 sm:end-0 sm:size-56" strokeWidth={0.75} aria-hidden />
+      <h1 className="text-3xl leading-10 font-bold sm:text-4xl">حفل التقاعد</h1>
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-rail-text">
+        <time dateTime="2026-12-18" className="flex items-center gap-2">
+          <CalendarDays className="size-4" aria-hidden />
+          الجمعة 18 ديسمبر 2026
+        </time>
+        <span className="rounded-full bg-white/10 px-3 py-0.5 font-medium text-white">{countdownText(daysLeft())}</span>
       </div>
-    </div>
+      <div className="mt-4 flex flex-wrap gap-2">
+        <Link to="/inbox" className="inline-flex min-h-11 items-center gap-2 rounded-full bg-pine-soft px-4 text-sm font-semibold text-rail hover:bg-white">
+          <MessagesSquare className="size-4" aria-hidden />
+          المحادثات
+        </Link>
+        <Link to="/guests" className="inline-flex min-h-11 items-center gap-2 rounded-full border border-white/25 px-4 text-sm font-medium text-white hover:bg-white/10">
+          <Users className="size-4" aria-hidden />
+          الضيوف
+        </Link>
+      </div>
+    </header>
   );
 }
 
 function RsvpPanel({ c }: { c: CountSet }) {
   const delivered = Math.min(c.delivered ?? 0, c.sent);
   const items = [
-    { label: "أكّدوا", value: c.confirmed, dot: "bg-ok", text: "text-ok" },
-    { label: "اعتذروا", value: c.declined, dot: "bg-no", text: "text-no" },
-    { label: "لم يردّوا", value: c.noAnswer, dot: "bg-st-sending", text: "text-ink" },
+    { label: "أكّدوا", value: c.confirmed, dot: "bg-ok", text: "text-ok", filter: "confirmed" },
+    { label: "اعتذروا", value: c.declined, dot: "bg-no", text: "text-no", filter: "declined" },
+    { label: "لم يردّوا", value: c.noAnswer, dot: "bg-st-sending", text: "text-ink", filter: "none" },
   ];
   return (
     <Panel className="p-5">
       <div className="flex items-baseline justify-between gap-3">
-        <p className="section-title">الردود</p>
+        <h2 className="section-title">ردود الضيوف</h2>
         <p className="text-[14px] text-muted">
           من <span className="num font-semibold text-ink">{c.total}</span> ضيفًا
         </p>
@@ -61,14 +74,16 @@ function RsvpPanel({ c }: { c: CountSet }) {
           { value: c.noAnswer, className: "bg-st-sending" },
         ]}
       />
-      <ul className="mt-4 grid grid-cols-3 gap-2">
+      <ul className="mt-3 grid grid-cols-3 gap-1">
         {items.map((it) => (
-          <li key={it.label} className="flex flex-wrap items-baseline gap-x-1.5">
-            <span className={`text-[28px] leading-9 font-bold tabular-nums ${it.text}`}>{it.value}</span>
-            <span className="flex items-center gap-1 text-[14px] text-ink-2">
-              <span className={`size-2 rounded-full ${it.dot}`} aria-hidden />
-              {it.label}
-            </span>
+          <li key={it.label} className="min-w-0">
+            <Link to={`/guests?rsvp=${it.filter}`} className="flex flex-col items-start rounded-xl px-2 py-1 hover:bg-sunk">
+              <span className={`num text-2xl leading-8 font-bold ${it.text}`}>{it.value}</span>
+              <span className="flex items-center gap-1 text-sm text-ink-2">
+                <span className={`size-2 shrink-0 rounded-full ${it.dot}`} aria-hidden />
+                {it.label}
+              </span>
+            </Link>
           </li>
         ))}
       </ul>
@@ -250,7 +265,7 @@ export function DashboardScreen() {
 
   return (
     <>
-      <Hero />
+      <EventHeader />
       {latest && latest.severity !== "info" && (
         <Link
           to="/settings#account"
