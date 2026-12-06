@@ -48,7 +48,7 @@ export function Button({
       {...rest}
       disabled={disabled || busy}
       className={cx(
-        "inline-flex shrink-0 items-center justify-center gap-2 rounded-xl font-medium transition-colors select-none",
+        "inline-flex shrink-0 items-center justify-center gap-2 rounded-full font-medium transition-colors select-none active:enabled:scale-[0.98]",
         size === "lg" && "min-h-13 px-6 text-[17px]",
         size === "md" && "min-h-12 px-4.5 text-[15px]",
         size === "sm" && "min-h-11 px-3.5 text-[14px]",
@@ -161,10 +161,10 @@ export function ChipRow({ children }: { children: ReactNode }) {
 
 export function PageHeader({ title, sub, actions }: { title: string; sub?: ReactNode; actions?: ReactNode }) {
   return (
-    <header className="flex items-start justify-between gap-3 pt-5 pb-4 lg:pt-8">
+    <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 pt-6 pb-4 lg:pt-8 lg:pb-6">
       <div className="min-w-0">
-        <h1 className="text-[24px] leading-9 font-bold text-ink lg:text-[28px]">{title}</h1>
-        {sub && <div className="text-balance mt-0.5 text-[14px] text-muted">{sub}</div>}
+        <h1 className="page-title">{title}</h1>
+        {sub && <div className="mt-1 text-sm text-muted">{sub}</div>}
       </div>
       {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
     </header>
@@ -181,7 +181,7 @@ export function Spinner({ className }: { className?: string }) {
 
 export function ListSkeleton({ rows = 6 }: { rows?: number }) {
   return (
-    <div className="divide-y divide-line rounded-card border border-line bg-surface" aria-busy="true" aria-label="جارٍ التحميل">
+    <div className="workspace-list" aria-busy="true" aria-label="جارٍ التحميل">
       {Array.from({ length: rows }, (_, i) => (
         <div key={i} className="flex items-center gap-3 px-4 py-4">
           <div className="skeleton size-10 rounded-full" />
@@ -208,7 +208,7 @@ export function EmptyState({
 }) {
   return (
     <div className="flex flex-col items-center px-6 py-12 text-center">
-      <div className="mb-4 flex size-14 items-center justify-center rounded-2xl bg-pine-soft text-pine">{icon}</div>
+      <div className="mb-4 flex size-14 items-center justify-center rounded-full bg-pine-soft text-pine">{icon}</div>
       <p className="text-[17px] font-semibold text-ink">{title}</p>
       {text && <p className="mt-1 max-w-sm text-[15px] text-muted">{text}</p>}
       {action && <div className="mt-5">{action}</div>}

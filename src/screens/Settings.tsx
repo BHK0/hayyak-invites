@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AlertTriangle, FlaskConical, Info, Link2, LogOut, OctagonAlert, Pencil, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, ChevronDown, ClipboardList, FlaskConical, Info, Link2, LogOut, MessageCircleReply, MessagesSquare, OctagonAlert, Pencil, Plus, RefreshCw, ShieldCheck, Table2, Trash2, UserRound, Users } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import { Avatar, Badge, Button, ConfirmSheet, EmailText, Field, IconButton, PageHeader, Panel, Sheet, Spinner, Switch } from "../components/ui";
 import { useRun, useToast } from "../components/toast";
@@ -12,19 +12,46 @@ import type { Tone } from "../lib/labels";
 const MAX_EMAILS = 12;
 
 const OFF_PHRASE = "إيقاف وضع التجربة";
+const SECTIONS = {
+  test: { label: "وضع التجربة", icon: FlaskConical, admin: false },
+  account: { label: "حساب واتساب", icon: MessagesSquare, admin: true },
+  access: { label: "من يدخل التطبيق", icon: ShieldCheck, admin: false },
+  owners: { label: "المسؤولون", icon: Users, admin: true },
+  reply: { label: "الرد التلقائي", icon: MessageCircleReply, admin: true },
+  sheet: { label: "جدول البيانات", icon: Table2, admin: true },
+  audit: { label: "سجل العمليات", icon: ClipboardList, admin: true },
+  profile: { label: "حسابك", icon: UserRound, admin: false },
+} as const;
 
-function Section({ id, title, sub, children, aside }: { id?: string; title: string; sub?: ReactNode; children: ReactNode; aside?: ReactNode }) {
+function Section({ id, sub, children, aside }: { id: keyof typeof SECTIONS; sub?: ReactNode; children: ReactNode; aside?: ReactNode }) {
+  const { label, icon: Icon } = SECTIONS[id];
   return (
-    <section id={id} className="scroll-mt-20">
-      <div className="mb-2 flex items-end justify-between gap-3 px-1">
-        <div className="min-w-0">
-          <h2 className="text-[17px] font-bold">{title}</h2>
-          {sub && <p className="text-[13px] leading-5 text-muted">{sub}</p>}
+    <section id={id} className="scroll-mt-24" aria-labelledby={`${id}-title`}>
+      <div className="mb-3 flex items-center gap-3">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-pine-soft text-pine" aria-hidden>
+          <Icon className="size-5" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h2 id={`${id}-title`} className="text-lg leading-7 font-semibold">{label}</h2>
+          {sub && <p className="text-sm leading-5 text-muted">{sub}</p>}
         </div>
         {aside}
       </div>
       {children}
     </section>
+  );
+}
+
+function SettingsLinks({ isAdmin }: { isAdmin: boolean }) {
+  return (
+    <nav aria-label="أقسام الإعدادات" className="grid gap-1 p-2 sm:grid-cols-2 xl:grid-cols-1">
+      {Object.entries(SECTIONS).filter(([, section]) => isAdmin || !section.admin).map(([id, { label, icon: Icon }]) => (
+        <a key={id} href={`#${id}`} className="flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm text-ink-2 hover:bg-sunk">
+          <Icon className="size-4 shrink-0 text-pine" aria-hidden />
+          {label}
+        </a>
+      ))}
+    </nav>
   );
 }
 
@@ -38,31 +65,43 @@ export function SettingsScreen() {
   return (
     <>
       <PageHeader title="الإعدادات" />
-      <div className="space-y-8">
-        <TestModeSection />
-        {isAdmin && <AccountEventsSection />}
-        <EmailsSection />
-        {isAdmin && <AssigneesSection />}
-        {isAdmin && <AutoReplySection />}
-        {isAdmin && <SheetSection />}
-        {isAdmin && <AuditSection />}
-        <Section title="حسابك">
-          <Panel className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
-            <div className="min-w-0 flex-1">
-              <EmailText email={email} className="text-[15px] font-medium" />
-              <p className="text-[13px] text-muted">{isAdmin ? "مشرف" : "مساعد"}</p>
-            </div>
-            <Button variant="secondary" className="w-full sm:w-auto" icon={<LogOut className="size-[18px]" />} onClick={() => void signOut()}>
-              تسجيل الخروج
-            </Button>
-          </Panel>
-          {!isAdmin && (
-            <p className="mt-3 flex items-start gap-2 px-1 text-[13px] leading-5 text-muted">
-              <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
-              بقية الإعدادات للمشرف فقط.
-            </p>
-          )}
-        </Section>
+      <div className="grid gap-4 xl:grid-cols-[12.5rem_minmax(0,1fr)] xl:items-start">
+        <details className="group rounded-card border border-line bg-surface xl:hidden">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-card px-4 text-sm font-medium marker:content-none [&::-webkit-details-marker]:hidden">
+            أقسام الإعدادات
+            <ChevronDown className="size-4 text-muted group-open:rotate-180" aria-hidden />
+          </summary>
+          <SettingsLinks isAdmin={isAdmin} />
+        </details>
+        <aside className="sticky top-24 hidden rounded-card border border-line bg-surface xl:block">
+          <SettingsLinks isAdmin={isAdmin} />
+        </aside>
+        <div className="min-w-0 space-y-8">
+          <TestModeSection />
+          {isAdmin && <AccountEventsSection />}
+          <EmailsSection />
+          {isAdmin && <AssigneesSection />}
+          {isAdmin && <AutoReplySection />}
+          {isAdmin && <SheetSection />}
+          {isAdmin && <AuditSection />}
+          <Section id="profile">
+            <Panel className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
+              <div className="min-w-0 flex-1">
+                <EmailText email={email} className="text-[15px] font-medium" />
+                <p className="text-[13px] text-muted">{isAdmin ? "مشرف" : "مساعد"}</p>
+              </div>
+              <Button variant="secondary" className="w-full sm:w-auto" icon={<LogOut className="size-[18px]" />} onClick={() => void signOut()}>
+                تسجيل الخروج
+              </Button>
+            </Panel>
+            {!isAdmin && (
+              <p className="mt-3 flex items-start gap-2 px-1 text-[13px] leading-5 text-muted">
+                <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
+                بقية الإعدادات للمشرف فقط.
+              </p>
+            )}
+          </Section>
+        </div>
       </div>
     </>
   );
@@ -83,7 +122,7 @@ function TestModeSection() {
   const lastDigits = s?.testRecipientMasked?.match(/(\d{2,4})\s*$/)?.[1];
 
   return (
-    <Section title="وضع التجربة">
+    <Section id="test">
       <Panel className={cx("p-4", s?.testMode && "border-brass/50")}>
         {s === undefined ? (
           <Spinner />
@@ -401,7 +440,7 @@ function PhoneStatus() {
 function AccountEventsSection() {
   const events = useBackend().useAccountEvents(true);
   return (
-    <Section id="account" title="حساب واتساب" sub="حالة الرقم وما تبلغ به واتساب: اسم العرض، الجودة، والتنبيهات.">
+    <Section id="account" sub="حالة الرقم وما تبلغ به واتساب: اسم العرض، الجودة، والتنبيهات.">
       <Panel>
         <PhoneStatus />
         {events === undefined ? (
@@ -458,7 +497,7 @@ function EmailsSection() {
 
   return (
     <Section
-      title="من يدخل التطبيق"
+      id="access"
       sub={`${MAX_EMAILS} عنوانًا بحد أقصى.`}
       aside={list && <span className="shrink-0 text-[13px] text-muted tabular-nums">{list.length}/{MAX_EMAILS}</span>}
     >
@@ -657,7 +696,7 @@ function AssigneesSection() {
   const owners = b.useAssignees(true);
   const [editing, setEditing] = useState<Assignee | null>(null);
   return (
-    <Section id="owners" title="المسؤولون" sub="كل ضيف له مسؤول. من يُربط بريده بمسؤول يرى محادثات ضيوفه في صندوقه.">
+    <Section id="owners" sub="كل ضيف له مسؤول. من يُربط بريده بمسؤول يرى محادثات ضيوفه في صندوقه.">
       <Panel>
         {owners === undefined ? (
           <div className="p-4">
@@ -788,7 +827,7 @@ function AutoReplySection() {
     !!s && !!draft && (draft.enabled !== s.autoReplyEnabled || draft.confirmText !== s.autoReplyConfirmText || draft.declineText !== s.autoReplyDeclineText);
 
   return (
-    <Section title="الرد التلقائي" sub="رسالة شكر تُرسل فور ضغط الضيف زر التأكيد أو الاعتذار.">
+    <Section id="reply" sub="رسالة شكر تُرسل فور ضغط الضيف زر التأكيد أو الاعتذار.">
       <Panel className="space-y-4 p-4">
         {!draft ? (
           <Spinner />
@@ -836,7 +875,7 @@ function SheetSection() {
   const [askMirror, setAskMirror] = useState(false);
 
   return (
-    <Section title="جدول البيانات" sub="نسخة من قائمة الضيوف في Google Sheets.">
+    <Section id="sheet" sub="نسخة من قائمة الضيوف في Google Sheets.">
       <Panel>
         {st === undefined ? (
           <div className="p-4">
@@ -1017,7 +1056,7 @@ function AuditSection() {
   const [all, setAll] = useState(false);
   const shown = all ? log : log?.slice(0, 8);
   return (
-    <Section title="سجل العمليات" sub="من فعل ماذا ومتى.">
+    <Section id="audit" sub="من فعل ماذا ومتى.">
       <Panel>
         {shown === undefined ? (
           <div className="p-4">

@@ -1,26 +1,25 @@
 @import "tailwindcss";
 
-/*
-  Palette: a pine-green ink on a pale sage paper, with a thin brass accent
-  borrowed from printed invitations. State colours are kept apart from the
-  brand colour so a "confirmed" green never reads as a button.
-*/
+/* Hayyak uses cool white surfaces and jade for actions. Brass is reserved for test mode. */
 @theme {
   --font-sans: "IBM Plex Sans Arabic", system-ui, sans-serif;
   --font-display: "Aref Ruqaa", "IBM Plex Sans Arabic", serif;
 
-  --color-paper: #f2f4f0;
+  --color-paper: #f5f7f6;
   --color-surface: #ffffff;
-  --color-sunk: #e9ede7;
-  --color-line: #dce2db;
-  --color-line-strong: #c3ccc4;
-  --color-ink: #18302a;
-  --color-ink-2: #3d524b;
-  --color-muted: #5f6e68;
+  --color-sunk: #eff3f1;
+  --color-line: #e1e8e4;
+  --color-line-strong: #c4d1ca;
+  --color-ink: #142722;
+  --color-ink-2: #384d45;
+  --color-muted: #54675e;
 
-  --color-pine: #1f5a4c;
-  --color-pine-deep: #16443a;
-  --color-pine-soft: #e2ede8;
+  --color-pine: #086853;
+  --color-pine-deep: #084c3e;
+  --color-pine-soft: #dff2e9;
+  --color-rail: #102d25;
+  --color-rail-text: #bbd5c9;
+  --color-rail-active: #20493d;
   --color-brass: #a87f2f;
   --color-brass-soft: #f3e9d2;
 
@@ -89,9 +88,13 @@
     cursor: not-allowed;
   }
   :focus-visible {
-    outline: 2px solid var(--color-brass);
+    outline: 2px solid var(--color-pine);
     outline-offset: 2px;
     border-radius: 6px;
+  }
+  ::selection {
+    background: var(--color-pine-soft);
+    color: var(--color-pine-deep);
   }
   input,
   textarea,
@@ -139,7 +142,33 @@
     @apply mt-1 text-[13px] leading-5 text-muted;
   }
   .section-title {
-    @apply text-[15px] font-semibold text-ink;
+    @apply text-base font-semibold text-ink;
+  }
+  .page-title {
+    @apply text-2xl leading-8 font-bold text-ink sm:text-3xl sm:leading-10;
+    overflow-wrap: anywhere;
+  }
+  .workspace-list {
+    @apply divide-y divide-line rounded-card border border-line bg-surface;
+  }
+  .workspace-list > li:first-child > :is(a, button) {
+    border-start-start-radius: var(--radius-card);
+    border-start-end-radius: var(--radius-card);
+  }
+  .workspace-list > li:last-child > :is(a, button) {
+    border-end-start-radius: var(--radius-card);
+    border-end-end-radius: var(--radius-card);
+  }
+  .workspace-search {
+    @apply w-full rounded-full border border-transparent bg-sunk py-2 ps-12 pe-4 text-base text-ink placeholder:text-muted;
+    min-height: 48px;
+  }
+  .workspace-search:focus {
+    @apply border-pine outline-none ring-2 ring-pine/15;
+  }
+  .workspace-rail :focus-visible,
+  .event-surface :focus-visible {
+    outline-color: #a7e9cf;
   }
 }
 

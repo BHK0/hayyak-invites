@@ -52,7 +52,8 @@ export function GuestsScreen() {
   const [params, setParams] = useSearchParams();
   const category = params.get("category") ?? undefined;
   const [search, setSearch] = useState("");
-  const [rsvp, setRsvp] = useState<RsvpFilter>("all");
+  const rsvpParam = params.get("rsvp");
+  const rsvp = RSVP_FILTERS.find(({ value }) => value === rsvpParam)?.value ?? "all";
   const [owner, setOwner] = useState<string | undefined>(undefined);
   const [pickOwner, setPickOwner] = useState(false);
   const [editing, setEditing] = useState<Guest | "new" | null>(null);
@@ -78,6 +79,20 @@ export function GuestsScreen() {
     else next.delete("category");
     setParams(next, { replace: true });
   };
+  const setRsvp = (value: RsvpFilter) => {
+    const next = new URLSearchParams(params);
+    if (value === "all") next.delete("rsvp");
+    else next.set("rsvp", value);
+    setParams(next, { replace: true });
+  };
+  const clearFilters = () => {
+    const next = new URLSearchParams(params);
+    next.delete("category");
+    next.delete("rsvp");
+    setParams(next, { replace: true });
+    setSearch("");
+    setOwner(undefined);
+  };
   const filtered = !!(search.trim() || category || rsvp !== "all" || owner);
 
   return (
@@ -87,70 +102,73 @@ export function GuestsScreen() {
         sub={totals ? `${guestsText(totals.total)}${totals.testGuests ? " + رقم التجربة" : ""}` : " "}
         actions={
           <Button icon={<Plus className="size-5" />} onClick={() => setEditing("new")}>
-            إضافة
+            إضافة ضيف
           </Button>
         }
       />
 
-      <div className="space-y-3">
+      <div className="space-y-3 rounded-card border border-line bg-surface p-3 sm:p-4">
         <div className="relative">
           <Search className="pointer-events-none absolute start-3.5 top-1/2 size-5 -translate-y-1/2 text-muted" aria-hidden />
           <input
             type="search"
-            className="field ps-11"
+            className="workspace-search"
             placeholder="ابحث بالاسم أو الرقم"
             aria-label="بحث"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
-        <div className="flex items-center gap-2">
+        <div className="grid grid-cols-2 items-center gap-2 md:grid-cols-[minmax(0,1fr)_auto] lg:gap-y-3">
           <button
             type="button"
             onClick={() => setPickCategory(true)}
             className={cx(
-              "inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full border px-3.5 text-[14px] font-medium lg:hidden",
-              category ? "border-pine bg-pine text-white" : "border-line-strong bg-surface text-ink",
+              "inline-flex min-h-11 min-w-0 items-center justify-between gap-1 rounded-full border px-3.5 text-sm font-medium md:hidden",
+              category ? "border-transparent bg-pine-soft text-pine-deep" : "border-line-strong bg-surface text-ink",
             )}
             aria-haspopup="dialog"
           >
-            الفئات
-            <ChevronDown className="size-4" aria-hidden />
+            <span className="truncate">{category ?? "كل الفئات"}</span>
+            <ChevronDown className="size-4 shrink-0" aria-hidden />
           </button>
-          {/* the fade on the far edge shows the row scrolls */}
-          <div className="-me-4 min-w-0 flex-1 overflow-x-auto pe-4 [mask-image:linear-gradient(to_right,rgba(0,0,0,0.3)_0,black_88px)] [scrollbar-width:none] lg:me-0 lg:pe-0 lg:[mask-image:none]">
-            <div className="flex w-max gap-2 pb-1 lg:w-auto lg:flex-wrap">
-              <Chip active={!category} onClick={() => setCategory(undefined)} count={counts?.total}>
-                كل الفئات
+          <div className="col-span-full hidden min-w-0 flex-wrap gap-2 md:flex">
+            <Chip active={!category} onClick={() => setCategory(undefined)} count={counts?.total}>
+              كل الفئات
+            </Chip>
+            {CATEGORIES.map((c) => (
+              <Chip key={c} active={category === c} onClick={() => setCategory(c)} count={countOf(c)}>
+                {c}
               </Chip>
-              {CATEGORIES.map((c) => (
-                <Chip key={c} active={category === c} onClick={() => setCategory(c)} count={countOf(c)}>
-                  {c}
-                </Chip>
-              ))}
-            </div>
-          </div>
-        </div>
-        <div className="flex items-center gap-2 lg:max-w-xl">
-          <div className="min-w-0 flex-1">
-            <Segmented label="الرد" value={rsvp} onChange={setRsvp} options={RSVP_FILTERS} />
+            ))}
           </div>
           <button
             type="button"
             onClick={() => setPickOwner(true)}
             aria-haspopup="dialog"
             className={cx(
-              "inline-flex min-h-11 max-w-[42%] shrink-0 items-center gap-1 rounded-full border px-3.5 text-[14px] font-medium",
-              owner ? "border-pine bg-pine text-white" : "border-line-strong bg-surface text-ink",
+              "inline-flex min-h-11 min-w-0 items-center justify-between gap-1 rounded-full border px-3.5 text-sm font-medium md:col-start-2 md:row-start-2 md:max-w-48",
+              owner ? "border-transparent bg-pine-soft text-pine-deep" : "border-line-strong bg-surface text-ink",
             )}
           >
             <span className="truncate">{ownerName ?? "المسؤول"}</span>
             <ChevronDown className="size-4 shrink-0" aria-hidden />
           </button>
+          <div className="col-span-full row-start-2 min-w-0 md:col-span-1 md:col-start-1 lg:max-w-md">
+            <Segmented label="الرد" value={rsvp} onChange={setRsvp} options={RSVP_FILTERS} />
+          </div>
         </div>
       </div>
 
       <div className="mt-4">
+        {filtered && !!guests?.length && (
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 ps-1">
+            <p className="text-sm text-muted" role="status">{guestsText(guests.length)}</p>
+            <Button size="sm" variant="ghost" onClick={clearFilters} icon={<X className="size-4" />}>
+              مسح التصفية
+            </Button>
+          </div>
+        )}
         {guests === undefined ? (
           <ListSkeleton />
         ) : guests.length === 0 ? (
@@ -163,12 +181,7 @@ export function GuestsScreen() {
                 <Button
                   variant="secondary"
                   icon={<X className="size-4" />}
-                  onClick={() => {
-                    setSearch("");
-                    setRsvp("all");
-                    setOwner(undefined);
-                    setCategory(undefined);
-                  }}
+                  onClick={clearFilters}
                 >
                   مسح التصفية
                 </Button>
@@ -187,7 +200,7 @@ export function GuestsScreen() {
             />
           )
         ) : (
-          <ul className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface">
+          <ul className="workspace-list">
             {guests.map((g) => (
               <li key={g._id}>
                 <GuestRow guest={g} onOpen={() => setEditing(g)} />
@@ -257,8 +270,8 @@ export function GuestsScreen() {
 
 function GuestRow({ guest: g, onOpen }: { guest: Guest; onOpen: () => void }) {
   return (
-    <button type="button" onClick={onOpen} className="flex w-full items-center gap-3 px-4 py-3 text-start hover:bg-paper">
-      <Avatar name={g.name} />
+    <button type="button" onClick={onOpen} className="flex min-h-18 w-full items-center gap-3 px-3 py-3 text-start hover:bg-paper sm:px-4">
+      <Avatar name={g.name} className="size-11" />
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">
           <span className="line-clamp-2 text-[16px] leading-6 font-medium [overflow-wrap:anywhere]">{g.name}</span>

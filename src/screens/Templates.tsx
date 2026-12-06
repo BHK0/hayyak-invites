@@ -127,7 +127,7 @@ export function TemplatesScreen() {
               </Button>
               <Link
                 to="/templates/new"
-                className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-pine px-3.5 text-[14px] font-medium text-white hover:bg-pine-deep"
+                className="inline-flex min-h-11 items-center gap-2 rounded-full bg-pine px-4 text-sm font-medium text-white hover:bg-pine-deep"
               >
                 <Plus className="size-5" aria-hidden />
                 قالب جديد
@@ -145,30 +145,35 @@ export function TemplatesScreen() {
           text="القالب نص تعتمده واتساب قبل أن تُرسل به الدعوات."
           action={
             isAdmin && (
-              <Link to="/templates/new" className="inline-flex min-h-12 items-center rounded-xl bg-pine px-5 font-medium text-white">
+              <Link to="/templates/new" className="inline-flex min-h-12 items-center rounded-full bg-pine px-5 font-medium text-white">
                 إنشاء قالب
               </Link>
             )
           }
         />
       ) : (
-        <ul className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface">
+        <ul className="workspace-list">
           {templates.map((t) => (
             <li key={t._id}>
-              <Link to={`/templates/${t._id}`} className="flex items-center gap-3 px-4 py-3.5 hover:bg-paper">
+              <Link to={`/templates/${t._id}`} className="flex items-start gap-3 px-3 py-4 hover:bg-paper sm:px-4">
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-pine-soft text-pine" aria-hidden>
+                  <FileText className="size-5" />
+                </span>
                 <div className="min-w-0 flex-1 space-y-2">
-                  <p className="text-[16px] leading-6 font-semibold">{templateTitle(t)}</p>
-                  <p className="line-clamp-2 text-[14px] leading-7 text-ink-2">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                    <p className="text-base leading-6 font-semibold [overflow-wrap:anywhere]">{templateTitle(t)}</p>
+                    <TemplateMeta t={t} />
+                  </div>
+                  <p className="line-clamp-2 text-sm leading-6 text-muted [overflow-wrap:anywhere]">
                     <BodyWithName body={t.bodyText} />
                   </p>
-                  <TemplateMeta t={t} />
                   {t.status === "REJECTED" && t.rejectedReason && (
                     <p className="text-[13px] leading-5 text-no">سبب الرفض: {rejectReasonArabic(t.rejectedReason)}</p>
                   )}
                   <BlockedLine t={t} />
                   <CategoryChangeNote t={t} />
                 </div>
-                <ChevronLeft className="size-5 shrink-0 text-muted" aria-hidden />
+                <ChevronLeft className="mt-0.5 size-5 shrink-0 text-muted" aria-hidden />
               </Link>
             </li>
           ))}

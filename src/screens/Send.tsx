@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Check, ChevronLeft, FileText, FlaskConical, Info, Send as SendIcon, Users } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, FileText, FlaskConical, Info, Send as SendIcon, Users } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import { Badge, Button, ConfirmSheet, EmptyState, Field, ListSkeleton, PageHeader, Panel, Sheet, Spinner } from "../components/ui";
 import { useRun, useToast } from "../components/toast";
@@ -60,33 +60,28 @@ const STEPS = ["القالب", "المستلمون", "المراجعة"];
 
 function Steps({ step, onJump }: { step: number; onJump: (i: number) => void }) {
   return (
-    <ol className="mb-5 flex items-start" aria-label="خطوات الإرسال">
+    <ol className="mb-4 grid grid-cols-3 gap-1 rounded-xl bg-sunk p-1" aria-label="خطوات الإرسال">
       {STEPS.map((s, i) => (
-        <li key={s} className="relative flex flex-1 justify-center">
-          {i > 0 && (
-            <span
-              // runs between the two circles' edges, never through them
-              style={{ insetInlineStart: "calc(-50% + 20px)", width: "calc(100% - 40px)" }}
-              className={cx("absolute top-[21px] h-0.5 rounded-full", i <= step ? "bg-pine" : "bg-line-strong")}
-              aria-hidden
-            />
-          )}
+        <li key={s} className="min-w-0">
           <button
             type="button"
             disabled={i > step}
             onClick={() => onJump(i)}
             aria-current={i === step ? "step" : undefined}
-            className="relative flex min-h-11 flex-col items-center gap-1 px-1 disabled:cursor-default"
+            className={cx(
+              "flex min-h-11 w-full flex-wrap items-center justify-center gap-x-2 gap-y-0.5 rounded-lg px-1 py-1 text-center disabled:cursor-default sm:px-2",
+              i === step ? "bg-surface shadow-sm" : i < step && "hover:bg-surface/70",
+            )}
           >
             <span
               className={cx(
-                "num mt-2 flex size-7 items-center justify-center rounded-full text-[13px] font-semibold",
-                i < step ? "bg-pine text-white" : i === step ? "bg-surface text-pine ring-2 ring-pine" : "bg-sunk text-muted",
+                "num flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold",
+                i < step ? "bg-pine-soft text-pine-deep" : i === step ? "bg-pine text-white" : "bg-surface text-muted",
               )}
             >
               {i < step ? <Check className="size-4" /> : i + 1}
             </span>
-            <span className={cx("text-[13px] whitespace-nowrap", i === step ? "font-semibold text-ink" : "text-muted")}>{s}</span>
+            <span className={cx("text-xs whitespace-nowrap", i === step ? "font-semibold text-ink" : "text-muted")}>{s}</span>
           </button>
         </li>
       ))}
@@ -131,7 +126,15 @@ function Wizard() {
   const [checked, setChecked] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [staleNote, setStaleNote] = useState(false);
+  const stepTop = useRef<HTMLDivElement>(null);
+  const previousStep = useRef(step);
   const reviewTop = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (previousStep.current === step) return;
+    previousStep.current = step;
+    stepTop.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    stepTop.current?.focus({ preventScroll: true });
+  }, [step]);
   // when the preview is refreshed after a refused send, bring the refreshed review into view
   useEffect(() => {
     if (staleNote && preview) {
@@ -153,7 +156,13 @@ function Wizard() {
   const failedTotal = withFailed.reduce((n, x) => n + x.counts.failed, 0);
 
   const approved = templates?.filter((t) => t.status === "APPROVED");
+  const available = approved?.filter((t) => !templateBlocked(t));
+  const unavailable = approved?.flatMap((t) => {
+    const blocker = templateBlocked(t);
+    return blocker ? [{ template: t, blocker }] : [];
+  });
   const tpl = approved?.find((t) => t._id === templateId);
+  const selectedAvailable = !!tpl && !templateBlocked(tpl);
 
   const loadPreview = async (keepNote = false) => {
     if (!templateId) return;
@@ -169,8 +178,10 @@ function Wizard() {
   };
 
   return (
-    <Panel className="p-4 lg:p-5">
-      <Steps step={step} onJump={setStep} />
+    <Panel className="p-3 sm:p-4 lg:p-5">
+      <div ref={stepTop} tabIndex={-1} className="scroll-mt-24 outline-none">
+        <Steps step={step} onJump={setStep} />
+      </div>
 
       {step === 0 &&
         (approved === undefined ? (
@@ -187,15 +198,46 @@ function Wizard() {
             }
           />
         ) : (
-          <div role="radiogroup" aria-label="القالب" className="space-y-2">
-            {approved.map((t) => (
-              <TemplateOption key={t._id} t={t} selected={t._id === templateId} onSelect={() => setTemplateId(t._id)} />
-            ))}
-            <div className="flex justify-end pt-2">
-              <Button disabled={!templateId} onClick={() => setStep(1)}>
-                التالي
-              </Button>
-            </div>
+          <div className="space-y-4">
+            {available?.length ? (
+              <>
+                <div role="radiogroup" aria-label="القالب" className="space-y-2">
+                  {available.map((t) => (
+                    <TemplateOption key={t._id} t={t} selected={t._id === templateId} onSelect={() => setTemplateId(t._id)} />
+                  ))}
+                </div>
+                <div className="flex justify-end">
+                  <Button className="w-full sm:w-auto" disabled={!selectedAvailable} onClick={() => setStep(1)}>
+                    التالي
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <p className="rounded-xl bg-warn-soft px-4 py-3 text-sm text-warn">
+                لا يوجد قالب جاهز للإرسال الآن. راجع أسباب عدم الإتاحة أدناه.
+              </p>
+            )}
+            {!!unavailable?.length && (
+              <details className="group rounded-xl border border-line bg-paper" open={available?.length ? undefined : true}>
+                <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-xl px-4 text-sm font-medium [&::-webkit-details-marker]:hidden">
+                  <span className="flex-1">القوالب غير المتاحة</span>
+                  <span className="num text-muted">{unavailable.length}</span>
+                  <ChevronDown className="size-4 shrink-0 text-muted group-open:rotate-180" aria-hidden />
+                </summary>
+                <ul className="divide-y divide-line border-t border-line px-4">
+                  {unavailable.map(({ template, blocker }) => (
+                    <li key={template._id} className="py-3">
+                      <Link to={`/templates/${template._id}`} className="font-semibold text-ink hover:text-pine hover:underline">
+                        {templateTitle(template)}
+                      </Link>
+                      <p className={cx("mt-1 text-sm leading-6", blocker.tone === "warn" ? "text-warn" : "text-no")}>
+                        {blocker.text}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
           </div>
         ))}
 
@@ -303,7 +345,7 @@ function Wizard() {
             <Button variant="secondary" onClick={() => setStep(0)}>
               السابق
             </Button>
-            <Button onClick={() => loadPreview()}>معاينة</Button>
+            <Button disabled={!selectedAvailable} onClick={() => loadPreview()}>معاينة</Button>
           </div>
         </div>
       )}
@@ -316,7 +358,7 @@ function Wizard() {
               نحسب المستلمين…
             </div>
           ) : (
-            <div className="space-y-4">
+            <div className="mx-auto max-w-xl space-y-4">
               <div ref={reviewTop} tabIndex={-1} className="scroll-mt-16 outline-none" aria-hidden={!staleNote}>
                 {staleNote && (
                   <p role="status" className="rounded-xl border border-info/30 bg-info-soft px-3.5 py-3 text-[14px] leading-6 text-info">
@@ -324,12 +366,24 @@ function Wizard() {
                   </p>
                 )}
               </div>
-              <div className="rounded-xl bg-paper p-4">
-                <p className="text-[15px] font-medium text-ink">{tpl ? templateTitle(tpl) : "القالب"}</p>
-                <p className="text-[14px] text-muted">المستلمون: {audienceText(audience, campaigns)}</p>
-                <p className="mt-1 text-[26px] leading-10 font-bold">
-                  {preview.testModeLimited ? (preview.count ? "أرقام التجربة" : "لا أحد") : guestsText(preview.count)}
-                </p>
+              <div className="rounded-xl bg-paper px-4 py-3">
+                <p className="text-base font-semibold text-ink">{tpl ? templateTitle(tpl) : "القالب"}</p>
+                {preview.testModeLimited || settings?.testMode ? (
+                  <div className="mt-1 flex items-start gap-2 text-sm text-warn">
+                    <FlaskConical className="mt-0.5 size-4 shrink-0" aria-hidden />
+                    <p>
+                      {preview.count ? "سيُرسل إلى أرقام التجربة فقط" : "لا يوجد مستلمون في وضع التجربة"}
+                      {audience.kind !== "test" && preview.audienceCount !== undefined && preview.audienceCount !== preview.count && (
+                        <span className="block">في هذه المجموعة {guestsText(preview.audienceCount)} لن يصلهم شيء الآن.</span>
+                      )}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="mt-1 flex flex-wrap items-baseline gap-x-2 text-sm text-muted">
+                    المستلمون: {audienceText(audience, campaigns)}
+                    <strong className="text-ink">{guestsText(preview.count)}</strong>
+                  </p>
+                )}
                 {preview.alreadySent > 0 && (
                   <p className="text-[14px] text-muted">تُخطّينا {guestsText(preview.alreadySent)} وصلتهم هذه الرسالة من قبل.</p>
                 )}
@@ -339,24 +393,13 @@ function Wizard() {
                   </p>
                 )}
               </div>
-              {(preview.testModeLimited || settings?.testMode) && (
-                <p className="flex items-start gap-2 rounded-xl border border-brass/40 bg-brass-soft px-3.5 py-3 text-[14px] leading-6 font-medium text-[#5e430f]">
-                  <FlaskConical className="mt-0.5 size-[18px] shrink-0 text-brass" aria-hidden />
-                  <span>
-                    وضع التجربة: سيُرسل إلى أرقام التجربة فقط
-                    {audience.kind !== "test" && preview.audienceCount !== undefined && preview.audienceCount !== preview.count && (
-                      <span className="block font-normal">في هذه المجموعة {guestsText(preview.audienceCount)} لن يصلهم شيء الآن.</span>
-                    )}
-                  </span>
-                </p>
-              )}
               {preview.samples.length > 0 ? (
                 <div>
                   <p className="section-title mb-2">نماذج كما ستصل</p>
                   <ChatBackdrop>
-                    <div className="flex gap-3 overflow-x-auto pb-1 lg:flex-wrap">
+                    <div className="flex snap-x gap-3 overflow-x-auto pb-1">
                       {preview.samples.map((s, i) => (
-                        <div key={i} className="w-[17rem] shrink-0">
+                        <div key={i} className={cx("min-w-0 shrink-0 snap-start", preview.samples.length === 1 ? "w-full" : "w-[min(100%,17rem)]")}>
                           <p className="mb-1.5 truncate text-[12px] text-ink-2">
                             {s.name} <span className="num text-muted">{toLocalPhone(s.phone)}</span>
                           </p>
@@ -388,8 +431,8 @@ function Wizard() {
                   </span>
                 </label>
               )}
-              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-between">
-                <Button variant="secondary" onClick={() => setStep(1)}>
+              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-start sm:justify-between">
+                <Button variant="secondary" size="lg" onClick={() => setStep(1)}>
                   السابق
                 </Button>
                 {preview.count > 0 && (
@@ -465,18 +508,15 @@ function Radio({ on }: { on: boolean }) {
 }
 
 function TemplateOption({ t, selected, onSelect }: { t: Template; selected: boolean; onSelect: () => void }) {
-  const blocked = templateBlockedReason(t);
   return (
     <button
       type="button"
       role="radio"
       aria-checked={selected}
-      aria-disabled={!!blocked}
-      disabled={!!blocked}
       onClick={onSelect}
       className={cx(
         "flex w-full items-start gap-3 rounded-xl border px-3.5 py-3 text-start transition-colors",
-        blocked ? "cursor-not-allowed border-line bg-sunk/50" : selected ? "border-pine bg-pine-soft/50" : "border-line hover:border-line-strong",
+        selected ? "border-pine bg-pine-soft/50" : "border-line hover:bg-paper",
       )}
     >
       <span className="mt-1">
@@ -489,11 +529,6 @@ function TemplateOption({ t, selected, onSelect }: { t: Template; selected: bool
         </span>
         {t.buttons.length > 0 && (
           <span className="mt-1 block text-[13px] text-muted">أزرار: {t.buttons.map((x) => x.text).join("، ")}</span>
-        )}
-        {blocked && (
-          <span className={cx("mt-1.5 block text-[13px] leading-5 font-medium", templateBlocked(t)?.tone === "warn" ? "text-warn" : "text-no")}>
-            غير متاح الآن: {blocked}
-          </span>
         )}
       </span>
     </button>
@@ -535,16 +570,16 @@ function PastCampaigns() {
           لم تُرسل أي حملة بعد.
         </p>
       ) : (
-        <ul className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface">
+        <ul className="workspace-list">
           {campaigns.map((c) => (
             <li key={c._id}>
               <Link to={`/send/${c._id}`} className="flex items-center gap-3 px-4 py-3.5 hover:bg-paper">
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-pine-soft text-pine">
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-pine-soft text-pine">
                   <Users className="size-5" aria-hidden />
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="text-[15px] font-semibold">{campaignTitle(c)}</span>
+                    <span className="[overflow-wrap:anywhere] text-[15px] font-semibold">{campaignTitle(c)}</span>
                     <span className="text-[13px] text-muted">{audienceText(c.audience)}</span>
                   </span>
                   <span className="mt-1 flex flex-wrap items-center gap-2">
@@ -555,7 +590,7 @@ function PastCampaigns() {
                     <CampaignProgress c={c} />
                   </span>
                 </span>
-                <span className="shrink-0 text-[12px] text-muted">{formatStamp(c.createdAt)}</span>
+                <span className="max-w-[25%] shrink-0 text-xs text-muted">{formatStamp(c.createdAt)}</span>
                 <ChevronLeft className="size-5 shrink-0 text-muted" aria-hidden />
               </Link>
             </li>
