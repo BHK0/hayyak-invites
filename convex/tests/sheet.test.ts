@@ -96,4 +96,17 @@ describe("audience", () => {
     expect(matchesAudience({ ...g, rsvp: "confirmed" }, { kind: "confirmed" })).toBe(true);
     expect(matchesAudience({ ...g, rsvp: "declined" }, { kind: "declined" })).toBe(true);
   });
+  it("several categories at once, with or without the guests who declined", () => {
+    const two = { kind: "category" as const, categories: [CATEGORIES[0], CATEGORIES[2]] };
+    expect(matchesAudience(g, two)).toBe(true);
+    expect(matchesAudience({ ...g, category: CATEGORIES[2] }, two)).toBe(true);
+    expect(matchesAudience({ ...g, category: CATEGORIES[1] }, two)).toBe(false);
+    // declined guests stay in unless asked out
+    expect(matchesAudience({ ...g, rsvp: "declined" }, two)).toBe(true);
+    expect(matchesAudience({ ...g, rsvp: "declined" }, { ...two, excludeDeclined: true })).toBe(false);
+    expect(matchesAudience({ ...g, rsvp: "confirmed" }, { ...two, excludeDeclined: true })).toBe(true);
+    expect(matchesAudience(g, { ...two, excludeDeclined: true })).toBe(true);
+    // an empty choice matches nobody
+    expect(matchesAudience(g, { kind: "category", categories: [] })).toBe(false);
+  });
 });

@@ -378,7 +378,7 @@ Template doc: `{ _id, name, language: "ar", metaCategory: "MARKETING"|"UTILITY",
 
 ## campaigns
 
-Campaign doc: `{ _id, templateId, templateName, purpose, audience: { kind: "all"|"category"|"notSent"|"noAnswer"|"confirmed"|"declined", category? }, status: "queued"|"running"|"paused"|"done", counts: { total, queued, sending, sent, delivered, read, failed, blocked }, skippedAlreadySent, createdBy, createdAt, startedAt?, finishedAt?, pausedReason?, testMode }`
+Campaign doc: `{ _id, templateId, templateName, purpose, audience: { kind: "all"|"category"|"notSent"|"noAnswer"|"confirmed"|"declined"|"failed"|"test", categories?: string[] /* kind "category": one or more; older campaigns have `category` */, excludeDeclined?: boolean /* kind "category": leave out guests who declined */, campaignId? }, status: "queued"|"running"|"paused"|"done", counts: { total, queued, sending, sent, delivered, read, failed, blocked }, skippedAlreadySent, createdBy, createdAt, startedAt?, finishedAt?, pausedReason?, testMode }`
 
 - `campaigns.list` query `{}` → `Campaign[]` (newest first)
 - `campaigns.get` query `{ id }` → `(Campaign & { uncertain: number }) | null` — `uncertain` = recipients with status `uncertain`.

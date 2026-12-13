@@ -140,7 +140,12 @@ export interface TemplateInput {
 export type AudienceKind = "all" | "category" | "notSent" | "noAnswer" | "confirmed" | "declined" | "test" | "failed";
 export interface Audience {
   kind: AudienceKind;
+  /** kind "category", older campaigns: the one category */
   category?: string;
+  /** kind "category": the chosen categories (one or more) */
+  categories?: string[];
+  /** kind "category": leave out the guests who answered that they will not come */
+  excludeDeclined?: boolean;
   /** kind "failed": only the guests whose send failed in this campaign (all campaigns when absent) */
   campaignId?: string;
 }

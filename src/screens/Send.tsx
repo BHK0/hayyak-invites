@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Check, ChevronDown, ChevronLeft, FileText, FlaskConical, Info, Send as SendIcon, Users } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
-import { Badge, Button, ConfirmSheet, EmptyState, Field, ListSkeleton, PageHeader, Panel, Sheet, Spinner } from "../components/ui";
+import { Badge, Button, ConfirmSheet, EmptyState, Field, ListSkeleton, PageHeader, Panel, Sheet, Spinner, Switch } from "../components/ui";
 import { useRun, useToast } from "../components/toast";
 import { ChatBackdrop, WaBubble } from "../components/WaBubble";
 import { CATEGORIES } from "../lib/categories";
@@ -12,10 +12,17 @@ import { errorText } from "../lib/errors";
 import { AUDIENCE_LABEL, CAMPAIGN_STATUS_LABEL, CAMPAIGN_STATUS_TONE, templateBlocked, templateBlockedReason, templateTitle } from "../lib/labels";
 import { BodyWithName } from "../components/WaBubble";
 import { campaignTitle } from "./Campaign";
+import { audienceCategories } from "../../convex/lib/audience";
 import type { Audience, AudienceKind, Campaign, CampaignPreview, Dashboard, Template } from "../lib/types";
 
 export function audienceText(a: Audience, campaigns?: Campaign[]): string {
-  if (a.kind === "category" && a.category) return `فئة ${a.category}`;
+  if (a.kind === "category") {
+    const cats = audienceCategories(a);
+    if (cats.length) {
+      const base = cats.length === 1 ? `فئة ${cats[0]}` : cats.length === CATEGORIES.length ? "كل الفئات" : `الفئات: ${cats.join("، ")}`;
+      return a.excludeDeclined ? `${base} (دون المعتذرين)` : base;
+    }
+  }
   if (a.kind === "failed") {
     if (!a.campaignId) return "فشل الإرسال إليهم في كل الحملات";
     const c = campaigns?.find((x) => x._id === a.campaignId);
@@ -94,8 +101,11 @@ function audienceCount(d: Dashboard | undefined, a: Audience): number | undefine
   switch (a.kind) {
     case "all":
       return d.totals.total;
-    case "category":
-      return d.byCategory.find((c) => c.category === a.category)?.total;
+    case "category": {
+      const cats = audienceCategories(a);
+      if (cats.length === 0) return undefined;
+      return d.byCategory.filter((c) => cats.includes(c.category)).reduce((n, c) => n + c.total - (a.excludeDeclined ? c.declined : 0), 0);
+    }
     case "notSent":
       return d.totals.total - d.totals.sent;
     case "noAnswer":
@@ -121,7 +131,12 @@ function Wizard() {
   const toast = useToast();
   const [step, setStep] = useState(0);
   const [templateId, setTemplateId] = useState<string | null>(null);
-  const [audience, setAudience] = useState<Audience>({ kind: "notSent" });
+  const [picked, setAudience] = useState<Audience>({ kind: "notSent" });
+  // the "categories" group keeps its choices while the organiser looks at the other groups
+  const [cats, setCats] = useState<string[]>([]);
+  const [noDeclined, setNoDeclined] = useState(true);
+  const audience: Audience = picked.kind === "category" ? { kind: "category", categories: cats, excludeDeclined: noDeclined } : picked;
+  const needsCategory = audience.kind === "category" && cats.length === 0;
   const [preview, setPreview] = useState<CampaignPreview | null>(null);
   const [checked, setChecked] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -268,7 +283,7 @@ function Wizard() {
             )}
             {(Object.keys(AUDIENCE_LABEL) as AudienceKind[]).filter((k) => k !== "test" && !testMode).map((k) => {
               const a: Audience =
-                k === "category" ? { kind: k, category: audience.category ?? CATEGORIES[0] } : k === "failed" ? { kind: k, campaignId: audience.campaignId } : { kind: k };
+                k === "category" ? { kind: k, categories: cats, excludeDeclined: noDeclined } : k === "failed" ? { kind: k, campaignId: audience.campaignId } : { kind: k };
               const n = audienceCount(dash, a);
               const sel = audience.kind === k;
               return (
@@ -311,20 +326,7 @@ function Wizard() {
                     </div>
                   )}
                   {k === "category" && sel && (
-                    <div className="px-3.5 pb-3">
-                      <select
-                        aria-label="الفئة"
-                        className="field"
-                        value={audience.category}
-                        onChange={(e) => setAudience({ kind: "category", category: e.target.value })}
-                      >
-                        {CATEGORIES.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    <CategoryPicker dash={dash} chosen={cats} onChosen={setCats} noDeclined={noDeclined} onNoDeclined={setNoDeclined} />
                   )}
                 </div>
               );
@@ -345,7 +347,7 @@ function Wizard() {
             <Button variant="secondary" onClick={() => setStep(0)}>
               السابق
             </Button>
-            <Button disabled={!selectedAvailable} onClick={() => loadPreview()}>معاينة</Button>
+            <Button disabled={!selectedAvailable || needsCategory} onClick={() => loadPreview()}>معاينة</Button>
           </div>
         </div>
       )}
@@ -382,6 +384,11 @@ function Wizard() {
                   <p className="mt-1 flex flex-wrap items-baseline gap-x-2 text-sm text-muted">
                     المستلمون: {audienceText(audience, campaigns)}
                     <strong className="text-ink">{guestsText(preview.count)}</strong>
+                  </p>
+                )}
+                {!preview.testModeLimited && audience.kind === "category" && audience.excludeDeclined && declinedIn(dash, cats) > 0 && (
+                  <p className="text-[14px] text-muted">
+                    استثنينا <span className="num">{declinedIn(dash, cats)}</span> من المعتذرين في هذه الفئات.
                   </p>
                 )}
                 {preview.alreadySent > 0 && (
@@ -491,6 +498,108 @@ function Wizard() {
         />
       )}
     </Panel>
+  );
+}
+
+/** How many guests of these categories answered that they will not come. */
+function declinedIn(d: Dashboard | undefined, cats: string[]): number {
+  return (d?.byCategory ?? []).filter((c) => cats.includes(c.category)).reduce((n, c) => n + c.declined, 0);
+}
+
+/** The "categories" group: any number of categories, and whether the guests who declined stay out. */
+function CategoryPicker({
+  dash,
+  chosen,
+  onChosen,
+  noDeclined,
+  onNoDeclined,
+}: {
+  dash: Dashboard | undefined;
+  chosen: string[];
+  onChosen: (v: string[]) => void;
+  noDeclined: boolean;
+  onNoDeclined: (v: boolean) => void;
+}) {
+  const all = chosen.length === CATEGORIES.length;
+  const declined = declinedIn(dash, chosen);
+  // kept in the fixed order whatever the order of the taps
+  const toggle = (c: string) => onChosen(CATEGORIES.filter((x) => (x === c ? !chosen.includes(x) : chosen.includes(x))));
+  return (
+    <div className="space-y-3 px-3.5 pb-3.5">
+      <div className="flex min-h-9 items-center justify-between gap-3">
+        <p className={cx("text-[14px]", chosen.length ? "text-ink-2" : "font-medium text-warn")}>
+          {chosen.length ? (
+            <>
+              اخترت <span className="num">{chosen.length}</span> من <span className="num">{CATEGORIES.length}</span>
+            </>
+          ) : (
+            "اختر فئة واحدة أو أكثر"
+          )}
+        </p>
+        <button
+          type="button"
+          className="-mx-2 min-h-9 rounded-lg px-2 text-[14px] font-medium text-pine hover:bg-pine-soft"
+          onClick={() => onChosen(all ? [] : [...CATEGORIES])}
+        >
+          {all ? "إلغاء الكل" : "تحديد الكل"}
+        </button>
+      </div>
+      <div role="group" aria-label="الفئات" className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+        {CATEGORIES.map((c) => {
+          const on = chosen.includes(c);
+          const row = dash?.byCategory.find((x) => x.category === c);
+          const n = row && row.total - (noDeclined ? row.declined : 0);
+          return (
+            <button
+              key={c}
+              type="button"
+              role="checkbox"
+              aria-checked={on}
+              onClick={() => toggle(c)}
+              className={cx(
+                "flex min-h-11 items-center gap-2.5 rounded-lg border px-3 py-2 text-start transition-colors",
+                on ? "border-pine bg-surface" : "border-line bg-surface/60 hover:bg-surface",
+              )}
+            >
+              <Tick on={on} />
+              <span className={cx("min-w-0 flex-1 text-[15px]", on ? "font-medium text-ink" : "text-ink-2")}>{c}</span>
+              {n !== undefined && <span className="num text-[13px] text-muted">{n}</span>}
+            </button>
+          );
+        })}
+      </div>
+      <div className="flex items-center gap-3 rounded-lg border border-line bg-surface px-3 py-1.5">
+        <div className="min-w-0 flex-1 py-1">
+          <p id="no-declined-label" className="text-[15px] font-medium">
+            استثناء من اعتذروا عن الحضور
+          </p>
+          <p className="text-[13px] leading-5 text-muted">
+            {chosen.length === 0 || !dash ? (
+              "من ردّ بالاعتذار لا تصله هذه الرسالة."
+            ) : declined === 0 ? (
+              "لم يعتذر أحد في الفئات المختارة."
+            ) : (
+              <>
+                المعتذرون في اختيارك: <span className="num font-semibold text-ink-2">{declined}</span>.{" "}
+                {noDeclined ? "لن تصلهم الرسالة." : "ستصلهم الرسالة أيضًا."}
+              </>
+            )}
+          </p>
+        </div>
+        <Switch checked={noDeclined} onChange={onNoDeclined} label="استثناء من اعتذروا عن الحضور" />
+      </div>
+    </div>
+  );
+}
+
+function Tick({ on }: { on: boolean }) {
+  return (
+    <span
+      className={cx("flex size-5 shrink-0 items-center justify-center rounded-md border-2", on ? "border-pine bg-pine text-white" : "border-line-strong")}
+      aria-hidden
+    >
+      {on && <Check className="size-3.5" strokeWidth={3} />}
+    </span>
   );
 }
 

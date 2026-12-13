@@ -17,6 +17,7 @@ import type { Backend } from "./Backend";
 import { BackendContext } from "./context";
 import { errorText } from "../lib/errors";
 import { clearSigningOut, markSigningOut } from "./authIntent";
+import { audienceCategories } from "../../convex/lib/audience";
 import type { AccountEvent, Audience, Campaign, Me, MessageEvent, Recipient, SendOutcome, Template } from "../lib/types";
 
 const convex = new ConvexReactClient(import.meta.env.VITE_CONVEX_URL as string);
@@ -119,7 +120,11 @@ function toAccountEvent(e: ServerAccountEvent): AccountEvent {
   return { _id: e._id, at: e.at, kind: e.field, title: e.summary, severity: e.severity };
 }
 
-const aud = (a: Audience) => ({ kind: a.kind, category: a.category, campaignId: a.kind === "failed" ? (a.campaignId as Id<"campaigns"> | undefined) : undefined });
+const aud = (a: Audience) => ({
+  kind: a.kind,
+  ...(a.kind === "category" ? { categories: audienceCategories(a), excludeDeclined: a.excludeDeclined || undefined } : {}),
+  campaignId: a.kind === "failed" ? (a.campaignId as Id<"campaigns"> | undefined) : undefined,
+});
 
 function toOutcome(r: FunctionReturnType<typeof api.inbox.sendText>): SendOutcome {
   return { status: r.status, errorCode: r.errorCode, errorMessage: r.errorMessage, rateLimited: r.rateLimited };

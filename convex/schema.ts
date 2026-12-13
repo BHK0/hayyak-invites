@@ -33,7 +33,15 @@ export const vAudienceKind = v.union(
   // guests whose latest campaign send failed (in one campaign when campaignId is set, else in any)
   v.literal("failed"),
 );
-export const vAudience = v.object({ kind: vAudienceKind, category: v.optional(v.string()), campaignId: v.optional(v.id("campaigns")) });
+export const vAudience = v.object({
+  kind: vAudienceKind,
+  // kind "category": `categories` (one or more); `category` is how older campaigns stored a single one
+  category: v.optional(v.string()),
+  categories: v.optional(v.array(v.string())),
+  // kind "category": leave out the guests who answered that they will not come
+  excludeDeclined: v.optional(v.boolean()),
+  campaignId: v.optional(v.id("campaigns")),
+});
 export const vCampaignStatus = v.union(
   v.literal("queued"),
   v.literal("running"),

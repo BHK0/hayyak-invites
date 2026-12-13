@@ -106,7 +106,7 @@ export const CAMPAIGN_STATUS_TONE: Record<CampaignStatus, Tone> = {
 
 export const AUDIENCE_LABEL: Record<AudienceKind, string> = {
   all: "كل الضيوف",
-  category: "فئة واحدة",
+  category: "فئات محددة",
   notSent: "لم تصلهم الدعوة بعد",
   noAnswer: "لم يردّوا بعد",
   confirmed: "أكّدوا الحضور",

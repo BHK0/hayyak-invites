@@ -1,6 +1,15 @@
 // Pure audience selection for campaigns.
 export type AudienceKind = "all" | "category" | "notSent" | "noAnswer" | "confirmed" | "declined" | "test" | "failed";
-export type Audience = { kind: AudienceKind; category?: string; campaignId?: string };
+export type Audience = {
+  kind: AudienceKind;
+  /** kind "category", older campaigns: the one category */
+  category?: string;
+  /** kind "category": the chosen categories (one or more) */
+  categories?: string[];
+  /** kind "category": leave out the guests who answered that they will not come */
+  excludeDeclined?: boolean;
+  campaignId?: string;
+};
 export type AudienceGuest = {
   category: string;
   rsvp: "none" | "confirmed" | "declined";
@@ -8,12 +17,18 @@ export type AudienceGuest = {
   isTest: boolean;
 };
 
+/** The categories of a "category" audience, whichever way it was stored. */
+export function audienceCategories(a: Pick<Audience, "category" | "categories">): string[] {
+  if (a.categories?.length) return [...new Set(a.categories)];
+  return a.category ? [a.category] : [];
+}
+
 export function matchesAudience(g: AudienceGuest, a: Audience): boolean {
   switch (a.kind) {
     case "all":
       return true;
     case "category":
-      return g.category === a.category;
+      return audienceCategories(a).includes(g.category) && !(a.excludeDeclined && g.rsvp === "declined");
     case "notSent":
       return g.invitationSentAt === undefined;
     case "noAnswer":

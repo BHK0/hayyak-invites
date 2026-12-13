@@ -208,6 +208,36 @@ describe("the failed-to-send group", () => {
   });
 });
 
+describe("several categories in one campaign", () => {
+  it("takes the chosen categories and, when asked, leaves out the guests who declined", async () => {
+    const t = newT();
+    await settingsRow(t, false);
+    const { as: admin } = await signIn(t, ADMIN);
+    const tpl = await approvedTemplate(t, "rsvp");
+    const a1 = await guest(t, 1, { category: "المدعوين الرئيسيين" });
+    await guest(t, 2, { category: "المدعوين الرئيسيين", rsvp: "declined" });
+    const b1 = await guest(t, 3, { category: "الروائع", rsvp: "confirmed" });
+    await guest(t, 4, { category: "الروائع", rsvp: "declined" });
+    await guest(t, 5, { category: "العصف" }); // not chosen
+    const categories = ["المدعوين الرئيسيين", "الروائع"];
+
+    const withDeclined = await admin.query(api.campaigns.preview, { templateId: tpl, audience: { kind: "category", categories } });
+    expect(withDeclined).toMatchObject({ count: 4, audienceCount: 4 });
+
+    const audience = { kind: "category" as const, categories, excludeDeclined: true };
+    const p = await admin.query(api.campaigns.preview, { templateId: tpl, audience });
+    expect(p).toMatchObject({ count: 2, audienceCount: 2 });
+    const id = await admin.mutation(api.campaigns.start, { templateId: tpl, audience, previewToken: p.previewToken });
+    const rows = await admin.query(api.campaigns.recipients, { campaignId: id });
+    expect(rows.map((r) => r.guestId).sort()).toEqual([a1, b1].sort());
+
+    // an older campaign's single category still works; an empty or unknown choice is refused
+    expect((await admin.query(api.campaigns.preview, { templateId: tpl, audience: { kind: "category", category: "العصف" } })).audienceCount).toBe(1);
+    await expect(admin.query(api.campaigns.preview, { templateId: tpl, audience: { kind: "category", categories: [] } })).rejects.toThrow("اختر فئة");
+    await expect(admin.query(api.campaigns.preview, { templateId: tpl, audience: { kind: "category", categories: ["غير موجودة"] } })).rejects.toThrow("اختر فئة");
+  });
+});
+
 describe("an invitation WhatsApp reports as failed", () => {
   const status = (id: string, st: string, at: number) => ({
     object: "whatsapp_business_account",

@@ -14,6 +14,7 @@ import { SIGNED_OUT_TEXT } from "../lib/errors";
 import { CATEGORIES } from "../lib/categories";
 import { renderBody, toLocalPhone, windowOpen } from "../lib/format";
 import { classifyUpload } from "../../convex/lib/media";
+import { audienceCategories } from "../../convex/lib/audience";
 import { quoteOf } from "../components/MessageActions";
 import type { Audience, Conversation, CountSet, Guest, InboxFilter, Me, Recipient, Rsvp } from "../lib/types";
 import { buildFixtures, MOCK_NOW } from "./fixtures";
@@ -152,7 +153,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
       case "all":
         return gs;
       case "category":
-        return gs.filter((g) => g.category === a.category);
+        return gs.filter((g) => audienceCategories(a).includes(g.category) && !(a.excludeDeclined && g.rsvp === "declined"));
       case "notSent":
         return gs.filter((g) => !g.invitationSentAt);
       case "noAnswer":

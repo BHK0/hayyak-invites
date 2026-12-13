@@ -4,7 +4,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { requireAdmin, requireStaff } from "./lib/access";
-import { matchesAudience } from "./lib/audience";
+import { audienceCategories, matchesAudience } from "./lib/audience";
 import { isCategory } from "./lib/categories";
 import { userError } from "./lib/errors";
 import { stableHash } from "./lib/hash";
@@ -81,8 +81,9 @@ async function failedGuestIds(ctx: QueryCtx, campaignId: Id<"campaigns"> | undef
 }
 
 async function selectRecipients(ctx: QueryCtx, template: Doc<"templates">, audience: Doc<"campaigns">["audience"]) {
-  if (audience.kind === "category" && (!audience.category || !isCategory(audience.category))) {
-    throw userError("اختر الفئة");
+  if (audience.kind === "category") {
+    const chosen = audienceCategories(audience);
+    if (chosen.length === 0 || !chosen.every(isCategory)) throw userError("اختر فئة واحدة على الأقل");
   }
   const settings = await ctx.db.query("settings").first();
   const testMode = isTestModeOn(settings?.testMode);
