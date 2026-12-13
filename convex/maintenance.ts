@@ -3,6 +3,7 @@ import { v } from "convex/values";
 import { internalMutation } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { refreshInvitationMark } from "./lib/invitationMark";
+import { refreshSentMarks } from "./lib/sentMarks";
 import { markMirrorDirty } from "./lib/store";
 
 /**
@@ -79,5 +80,21 @@ export const refreshInvitationMarks = internalMutation({
     }
     if (!dryRun && cleared + set > 0) await markMirrorDirty(ctx);
     return { dryRun, cleared, set };
+  },
+});
+
+/**
+ * Bring every guest's marks for the two later message types («تم إرسال التأكيد», «تم إرسال التذكير»)
+ * in line with what WhatsApp reported. The sheet follows through the mirror.
+ *   npx convex run maintenance:refreshSentMarksAll
+ */
+export const refreshSentMarksAll = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    let changed = 0;
+    for (const g of await ctx.db.query("guests").collect()) if (await refreshSentMarks(ctx, g, now)) changed++;
+    if (changed > 0) await markMirrorDirty(ctx);
+    return { changed };
   },
 });

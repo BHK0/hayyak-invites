@@ -25,6 +25,7 @@ import { buildReactionSendPayload, buildTemplateSendPayload, buildTextSendPayloa
 import { ensureConversation, markMirrorDirty, preview, reactionPreview, recountCampaign, restorePreview, windowOpen } from "../lib/store";
 import { nextStatus, normalizeWebhookStatus } from "../lib/status";
 import { sendEligibility, waiverFor } from "../lib/eligibility";
+import { isSentPurpose, markAccepted } from "../lib/sentMarks";
 import { conversationInScope, grantForEmail } from "../lib/access";
 import { assigneeForEmail } from "../lib/assignees";
 import { errorArabic } from "../lib/metaErrors";
@@ -594,14 +595,17 @@ export const record = internalMutation({
     // campaign row / test send / test mode at prepare time). Campaign sends use the row's guestId.
     if (a.outcome === "accepted" && !msg.isTest && !a.isTestSend && msg.templateId) {
       const t = await ctx.db.get(msg.templateId);
-      if (t?.purpose === "invitation") {
+      if (t?.purpose === "invitation" || isSentPurpose(t?.purpose)) {
         const guest = r
           ? await ctx.db.get(r.guestId)
           : await ctx.db
               .query("guests")
               .withIndex("by_phone", (q) => q.eq("phone", msg.phone))
               .unique();
-        if (guest && guest.invitationSentAt === undefined) {
+        if (isSentPurpose(t?.purpose)) {
+          // The two later message types have their own marks (sheet columns of their own).
+          if (guest && (await markAccepted(ctx, guest, t.purpose, now)) && !guest.isTest) await markMirrorDirty(ctx);
+        } else if (guest && guest.invitationSentAt === undefined) {
           await ctx.db.patch(guest._id, { invitationSentAt: now, updatedAt: now });
           if (!guest.isTest) await markMirrorDirty(ctx);
         }

@@ -38,6 +38,7 @@ import type * as lib_people from "../lib/people.js";
 import type * as lib_phone from "../lib/phone.js";
 import type * as lib_sendGuard from "../lib/sendGuard.js";
 import type * as lib_sendOutcome from "../lib/sendOutcome.js";
+import type * as lib_sentMarks from "../lib/sentMarks.js";
 import type * as lib_sheetImport from "../lib/sheetImport.js";
 import type * as lib_signature from "../lib/signature.js";
 import type * as lib_status from "../lib/status.js";
@@ -94,6 +95,7 @@ declare const fullApi: ApiFromModules<{
   "lib/phone": typeof lib_phone;
   "lib/sendGuard": typeof lib_sendGuard;
   "lib/sendOutcome": typeof lib_sendOutcome;
+  "lib/sentMarks": typeof lib_sentMarks;
   "lib/sheetImport": typeof lib_sheetImport;
   "lib/signature": typeof lib_signature;
   "lib/status": typeof lib_status;

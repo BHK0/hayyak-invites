@@ -1,13 +1,28 @@
-// Google Sheet import and mirror. Columns A, F and I hold array formulas and are
-// never written or cleared: every write targets B:E, G:H or J:K only.
+// Google Sheet import and mirror. Columns A, H and K hold array formulas and are
+// never written or cleared: every write targets B:G, I:J or L:M only (layout: lib/mirror.ts).
 import { v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { ActionCtx } from "./_generated/server";
 import { requireAdmin, requireStaff } from "./lib/access";
 import { userError } from "./lib/errors";
-import { a1, appendRows, clearRanges, readValues, sheetsConfigured, tabProperties, writeValuesRaw } from "./lib/google";
-import { blocks, buildMirrorRows, categoriesAreBlocks, diffCells, FIRST_DATA_ROW, lastUsedRow, SHEET_TAB, type MirrorRow } from "./lib/mirror";
+import { a1, appendRows, batchUpdate, clearRanges, gridData, readValues, sheetsConfigured, tabProperties, writeValuesRaw } from "./lib/google";
+import {
+  blocks,
+  buildMirrorRows,
+  categoriesAreBlocks,
+  COL,
+  diffCells,
+  FIRST_DATA_ROW,
+  LAST_COLUMN,
+  lastUsedRow,
+  planTicks,
+  SHEET_TAB,
+  withTickPlan,
+  type MirrorGuest,
+  type MirrorRow,
+} from "./lib/mirror";
+import { MARK, refreshSentMarks, SENT_PURPOSES } from "./lib/sentMarks";
 import { parseImportRows } from "./lib/sheetImport";
 import { ownerAssigner } from "./lib/assignees";
 import { blockQueuedRows } from "./guests";
@@ -18,6 +33,28 @@ function sheetId(): string {
   const id = process.env.SHEET_ID;
   if (!id) throw userError("معرّف الجدول غير مضبوط في الخادم");
   return id;
+}
+
+/** Every range of guest rows we read: B..M from the first data row. */
+const DATA_RANGE = `B${FIRST_DATA_ROW}:${LAST_COLUMN}`;
+
+export const LAYOUT_MISMATCH = "أعمدة الجدول لا تطابق الترتيب المتوقع (عمودا «تم إرسال التأكيد» و«تم إرسال التذكير» بعد «تم الإرسال»)؛ لم يُقرأ ولم يُكتب شيء";
+
+/**
+ * Which arrangement of columns a tab has, told from where row 2 holds its array formulas (so a renamed
+ * header changes nothing): "new" = A, H, K (with the two later "sent" columns), "old" = A, F, I.
+ */
+async function tabLayout(id: string, tab: string = SHEET_TAB): Promise<"new" | "old" | "unknown"> {
+  const row2 = (await readValues(id, a1(tab, "A2:M2"), "FORMULA"))[0] ?? [];
+  const f = (i: number) => typeof row2[i] === "string" && (row2[i] as string).startsWith("=");
+  if (f(0) && f(7) && f(10) && !f(5) && !f(8)) return "new";
+  if (f(0) && f(5) && f(8) && !f(7) && !f(10)) return "old";
+  return "unknown";
+}
+
+/** Nothing is read into the app or written to the sheet unless the columns are where the code expects them. */
+async function requireLayout(id: string) {
+  if ((await tabLayout(id)) !== "new") throw new Error(LAYOUT_MISMATCH);
 }
 
 export const status = query({
@@ -70,6 +107,7 @@ export const beginMirror = internalMutation({
     return {
       enabled: s.mirrorEnabled,
       guests: guests.map((g) => ({
+        id: g._id,
         name: g.name,
         phone: g.phone,
         category: g.category,
@@ -77,6 +115,12 @@ export const beginMirror = internalMutation({
         notes: g.notes,
         rsvp: g.rsvp,
         invitationSentAt: g.invitationSentAt,
+        rsvpSentAt: g.rsvpSentAt,
+        rsvpSentManually: g.rsvpSentManually,
+        rsvpSheetUntick: g.rsvpSheetUntick,
+        reminderSentAt: g.reminderSentAt,
+        reminderSentManually: g.reminderSentManually,
+        reminderSheetUntick: g.reminderSheetUntick,
         order: g.order,
         isTest: g.isTest,
       })),
@@ -102,34 +146,92 @@ async function mirrorCore(ctx: ActionCtx, opts: { dryRun: boolean; requireEnable
   const snap = await ctx.runMutation(internal.sheet.beginMirror, { dryRun: opts.dryRun });
   if (opts.requireEnabled && !snap.enabled) return { changedCells: 0, rows: 0, written: false, skipped: "disabled" };
   const id = sheetId();
-  const desired: MirrorRow[] = buildMirrorRows(snap.guests);
-  const current = await readValues(id, a1(SHEET_TAB, `B${FIRST_DATA_ROW}:K`));
+  await requireLayout(id);
+  const current = await readValues(id, a1(SHEET_TAB, DATA_RANGE));
+  // The two later "sent" columns can be ticked by hand: those ticks are taken over before anything is written.
+  const plan = planTicks(current, snap.guests);
+  let guests: MirrorGuest[] = withTickPlan(snap.guests, plan);
+  if (!opts.dryRun && plan.adopt.length + plan.release.length > 0) {
+    await ctx.runMutation(internal.sheet.applySheetTicks, plan);
+    guests = (await ctx.runMutation(internal.sheet.beginMirror, { dryRun: true })).guests;
+  }
+  const desired: MirrorRow[] = buildMirrorRows(guests);
   const changedCells = diffCells(current, desired);
-  if (opts.dryRun || changedCells === 0) {
-    return { changedCells, rows: desired.length, written: false };
-  }
   const n = desired.length;
-  const lastNeededRow = FIRST_DATA_ROW + Math.max(n, 1) - 1;
-  const props = await tabProperties(id, SHEET_TAB);
-  if (props.rowCount < lastNeededRow) await appendRows(id, props.sheetId, lastNeededRow - props.rowCount);
-  if (n > 0) {
-    const b = blocks(desired);
-    const end = FIRST_DATA_ROW + n - 1;
-    await writeValuesRaw(id, [
-      { range: a1(SHEET_TAB, `B${FIRST_DATA_ROW}:E${end}`), values: b.BE },
-      { range: a1(SHEET_TAB, `G${FIRST_DATA_ROW}:H${end}`), values: b.GH },
-      { range: a1(SHEET_TAB, `J${FIRST_DATA_ROW}:K${end}`), values: b.JK },
-    ]);
+  if (opts.dryRun) return { changedCells, rows: n, written: false };
+  if (changedCells > 0) {
+    const lastNeededRow = FIRST_DATA_ROW + Math.max(n, 1) - 1;
+    const props = await tabProperties(id, SHEET_TAB);
+    if (props.rowCount < lastNeededRow) await appendRows(id, props.sheetId, lastNeededRow - props.rowCount);
+    if (n > 0) {
+      const b = blocks(desired);
+      const end = FIRST_DATA_ROW + n - 1;
+      await writeValuesRaw(id, [
+        { range: a1(SHEET_TAB, `B${FIRST_DATA_ROW}:G${end}`), values: b.BG },
+        { range: a1(SHEET_TAB, `I${FIRST_DATA_ROW}:J${end}`), values: b.IJ },
+        { range: a1(SHEET_TAB, `L${FIRST_DATA_ROW}:M${end}`), values: b.LM },
+      ]);
+    }
+    // Clear leftovers below, in our columns only.
+    const lastUsed = lastUsedRow(current); // 0-based within data
+    if (lastUsed >= n) {
+      const from = FIRST_DATA_ROW + n;
+      const to = FIRST_DATA_ROW + lastUsed;
+      await clearRanges(id, [a1(SHEET_TAB, `B${from}:G${to}`), a1(SHEET_TAB, `I${from}:J${to}`), a1(SHEET_TAB, `L${from}:M${to}`)]);
+    }
   }
-  // Clear leftovers below, in our columns only.
-  const lastUsed = lastUsedRow(current); // 0-based within data
-  if (lastUsed >= n) {
-    const from = FIRST_DATA_ROW + n;
-    const to = FIRST_DATA_ROW + lastUsed;
-    await clearRanges(id, [a1(SHEET_TAB, `B${from}:E${to}`), a1(SHEET_TAB, `G${from}:H${to}`), a1(SHEET_TAB, `J${from}:K${to}`)]);
-  }
-  return { changedCells, rows: n, written: true };
+  // The ticks the app withdrew (a message WhatsApp reported as failed) are out of the sheet now.
+  const withdrawn = snap.guests.filter((g) => g.rsvpSheetUntick || g.reminderSheetUntick).map((g) => g.id);
+  if (withdrawn.length > 0) await ctx.runMutation(internal.sheet.clearSheetUnticks, { ids: withdrawn });
+  return { changedCells, rows: n, written: changedCells > 0 };
 }
+
+const vTick = v.object({ phone: v.string(), purpose: v.union(v.literal("rsvp"), v.literal("reminder")) });
+const TICK_NAME = { rsvp: "رسالة التأكيد", reminder: "رسالة التذكير" } as const;
+
+/** Take over the ticks a person changed in the sheet's two later "sent" columns (lib/mirror.ts planTicks). */
+export const applySheetTicks = internalMutation({
+  args: { adopt: v.array(vTick), release: v.array(vTick) },
+  handler: async (ctx, { adopt, release }) => {
+    const now = Date.now();
+    const byPhone = (phone: string) => ctx.db.query("guests").withIndex("by_phone", (q) => q.eq("phone", phone)).unique();
+    const adopted = { rsvp: 0, reminder: 0 };
+    const released = { rsvp: 0, reminder: 0 };
+    for (const { phone, purpose } of adopt) {
+      const g = await byPhone(phone);
+      const f = MARK[purpose];
+      if (!g || g.isTest || g[f.at] !== undefined || g[f.untick]) continue;
+      await ctx.db.patch(g._id, { [f.at]: now, [f.manual]: true, updatedAt: now });
+      adopted[purpose]++;
+    }
+    for (const { phone, purpose } of release) {
+      const g = await byPhone(phone);
+      const f = MARK[purpose];
+      if (!g || !g[f.manual]) continue;
+      await ctx.db.patch(g._id, { [f.at]: undefined, [f.manual]: undefined, updatedAt: now });
+      // A message of the app's own that reached the guest keeps the mark (and the tick comes back).
+      const fresh = await ctx.db.get(g._id);
+      if (fresh) await refreshSentMarks(ctx, fresh, now);
+      released[purpose]++;
+    }
+    for (const p of SENT_PURPOSES) {
+      if (adopted[p]) await audit(ctx, "system", "guest.manualSend", `سُجّل إرسال ${TICK_NAME[p]} يدويًا لـ ${adopted[p]} ضيفاً (من الجدول)`);
+      if (released[p]) await audit(ctx, "system", "guest.manualSend", `أُزيلت علامة إرسال ${TICK_NAME[p]} يدويًا عن ${released[p]} ضيفاً (من الجدول)`);
+    }
+    return { adopted, released };
+  },
+});
+
+export const clearSheetUnticks = internalMutation({
+  args: { ids: v.array(v.id("guests")) },
+  handler: async (ctx, { ids }) => {
+    for (const id of ids) {
+      const g = await ctx.db.get(id);
+      if (g && (g.rsvpSheetUntick || g.reminderSheetUntick)) await ctx.db.patch(id, { rsvpSheetUntick: undefined, reminderSheetUntick: undefined });
+    }
+    return null;
+  },
+});
 
 function errText(e: unknown): string {
   return (e instanceof Error ? e.message : "خطأ غير معروف").slice(0, 300);
@@ -187,42 +289,51 @@ export const mirrorEnabledInternal = internalQuery({
 
 /**
  * Dev/lead check, read-only: reads the sheet and compares it with the database
- * (cells, category blocks, phone text, formulas in A2/F2/I2). Run: npx convex run sheet:verifyMirror
+ * (cells, category blocks, phone text, formulas in A2/H2/K2). Run: npx convex run sheet:verifyMirror
  */
 export const verifyMirror = internalAction({
   args: {},
   handler: async (ctx) => {
-    const snap = await ctx.runMutation(internal.sheet.beginMirror, { dryRun: true });
     const id = sheetId();
-    const desired = buildMirrorRows(snap.guests);
-    const current = await readValues(id, a1(SHEET_TAB, `B${FIRST_DATA_ROW}:K`));
-    const formulas = await readValues(id, a1(SHEET_TAB, "A2:K2"), "FORMULA");
+    const layout = await tabLayout(id);
+    if (layout !== "new") return { layout };
+    const snap = await ctx.runMutation(internal.sheet.beginMirror, { dryRun: true });
+    const current = await readValues(id, a1(SHEET_TAB, DATA_RANGE));
+    const plan = planTicks(current, snap.guests);
+    const desired = buildMirrorRows(withTickPlan(snap.guests, plan));
+    const formulas = await readValues(id, a1(SHEET_TAB, `A2:${LAST_COLUMN}2`), "FORMULA");
     const row2 = formulas[0] ?? [];
     const isFormula = (x: unknown) => typeof x === "string" && x.startsWith("=");
-    const categories = current.slice(0, desired.length).map((r) => String(r[6] ?? ""));
-    const gIsText = current.slice(0, desired.length).every((r) => typeof r[5] === "string" && /^05\d{8}$/.test(String(r[5])));
-    const booleansAreReal = current.slice(0, desired.length).every((r) => [r[1], r[2], r[3]].every((x) => typeof x === "boolean"));
-    const computed = await readValues(id, a1(SHEET_TAB, `A${FIRST_DATA_ROW}:I${FIRST_DATA_ROW + Math.max(desired.length, 1) - 1}`), "FORMATTED_VALUE");
+    const rows = current.slice(0, desired.length);
+    const categories = rows.map((r) => String(r[COL.J] ?? ""));
+    const phonesAreText05 = rows.every((r) => typeof r[COL.I] === "string" && /^05\d{8}$/.test(String(r[COL.I])));
+    const booleansAreReal = rows.every((r) => [r[COL.C], r[COL.D], r[COL.E], r[COL.F], r[COL.G]].every((x) => typeof x === "boolean"));
+    // A..K as shown: the three formula columns (A = 0, H = 7, K = 10) must have filled every guest row.
+    const computed = await readValues(id, a1(SHEET_TAB, `A${FIRST_DATA_ROW}:K${FIRST_DATA_ROW + Math.max(desired.length, 1) - 1}`), "FORMATTED_VALUE");
     const formulaColumnsFilled =
-      desired.length === 0 || computed.slice(0, desired.length).every((r) => String(r[0] ?? "") !== "" && String(r[5] ?? "") !== "" && String(r[8] ?? "") !== "");
+      desired.length === 0 || computed.slice(0, desired.length).every((r) => String(r[0] ?? "") !== "" && String(r[7] ?? "") !== "" && String(r[10] ?? "") !== "");
     const props = await tabProperties(id, SHEET_TAB);
     return {
+      layout,
       desiredRows: desired.length,
       sheetRowsWithData: lastUsedRow(current) + 1,
       differingCells: diffCells(current, desired),
+      ticksToAdopt: plan.adopt.length,
+      ticksToRelease: plan.release.length,
       categoriesAreBlocks: categoriesAreBlocks(categories),
-      phonesAreText05: gIsText,
+      phonesAreText05,
       booleansAreReal,
       formulaColumnsFilled,
       gridRowCount: props.rowCount,
+      gridColumnCount: props.columnCount,
       formulaA2: isFormula(row2[0]),
-      formulaF2: isFormula(row2[5]),
-      formulaI2: isFormula(row2[8]),
+      formulaH2: isFormula(row2[7]),
+      formulaK2: isFormula(row2[10]),
     };
   },
 });
 
-/** Dev/lead helper: run a real mirror now even when the switch is off (writes only B:E, G:H, J:K). */
+/** Dev/lead helper: run a real mirror now even when the switch is off (writes only B:G, I:J, L:M). */
 export const mirrorOnceInternal = internalAction({
   args: {},
   handler: async (ctx) => {
@@ -247,6 +358,8 @@ export const applyImport = internalMutation({
         greetingName: v.optional(v.string()),
         notes: v.optional(v.string()),
         invitationSent: v.boolean(),
+        rsvpSent: v.optional(v.boolean()),
+        reminderSent: v.optional(v.boolean()),
         rsvp: v.union(v.literal("none"), v.literal("confirmed"), v.literal("declined")),
         order: v.number(),
       }),
@@ -300,6 +413,9 @@ export const applyImport = internalMutation({
         patch.rsvpSource = g.rsvp !== "none" ? "import" : undefined;
       }
       if (g.invitationSent && old.invitationSentAt === undefined) patch.invitationSentAt = now; // never cleared by an import
+      // The two later message types: a tick the sheet has and the app does not was made by hand.
+      if (g.rsvpSent && old.rsvpSentAt === undefined && !old.rsvpSheetUntick) Object.assign(patch, { rsvpSentAt: now, rsvpSentManually: true });
+      if (g.reminderSent && old.reminderSentAt === undefined && !old.reminderSheetUntick) Object.assign(patch, { reminderSentAt: now, reminderSentManually: true });
       if (!old.assigneeId) patch.assigneeId = await assign.next(g.category);
       await ctx.db.patch(old._id, patch);
       updated++;
@@ -330,6 +446,8 @@ export const applyImport = internalMutation({
         rsvpAt: g.rsvp !== "none" ? now : undefined,
         rsvpSource: g.rsvp !== "none" ? "import" : undefined,
         invitationSentAt: g.invitationSent ? now : undefined,
+        ...(g.rsvpSent ? { rsvpSentAt: now, rsvpSentManually: true } : {}),
+        ...(g.reminderSent ? { reminderSentAt: now, reminderSentManually: true } : {}),
         order: g.order,
         isTest: false,
         assigneeId: await assign.next(g.category),
@@ -361,7 +479,8 @@ type ImportResult = {
 };
 
 async function importCore(ctx: ActionCtx, replace: boolean, actorEmail: string): Promise<ImportResult> {
-  const rows = await readValues(sheetId(), a1(SHEET_TAB, `B${FIRST_DATA_ROW}:K`));
+  await requireLayout(sheetId());
+  const rows = await readValues(sheetId(), a1(SHEET_TAB, DATA_RANGE));
   const parsed = parseImportRows(rows);
   const r = await ctx.runMutation(internal.sheet.applyImport, { replace, actorEmail, guests: parsed.guests });
   const skipped = [...parsed.skipped, ...r.skippedRows.map((row: number) => ({ row, reason: "testNumber" }))].sort((a, b) => a.row - b.row);
@@ -447,7 +566,8 @@ export const markSentManually = internalMutation({
 export const adoptManualSends = internalAction({
   args: { apply: v.boolean() },
   handler: async (ctx, { apply }) => {
-    const rows = await readValues(sheetId(), a1(SHEET_TAB, `B${FIRST_DATA_ROW}:K`));
+    await requireLayout(sheetId());
+    const rows = await readValues(sheetId(), a1(SHEET_TAB, DATA_RANGE));
     const parsed = parseImportRows(rows);
     const db: { phone: string; sent: boolean; rsvp: string; name: string; greetingName: string; notes: string; category: string }[] = await ctx.runQuery(internal.sheet.guestsForCompare, {});
     const byPhone = new Map(db.map((g) => [g.phone, g]));
@@ -475,5 +595,107 @@ export const adoptManualSends = internalAction({
     for (const g of db) if (!seen.has(g.phone)) diff.onlyInApp++;
     const marked: number = apply && toMark.length ? await ctx.runMutation(internal.sheet.markSentManually, { phones: toMark }) : 0;
     return { ...diff, apply, marked };
+  },
+});
+
+// ---------------- layout ----------------
+
+/** Read-only: a tab's rows 1-2 in full, and of the first guest rows only the kind of each cell (never a name or a number). */
+async function describeTab(id: string, tab: string) {
+  const json = await gridData(id, a1(tab, "A1:Z4"));
+  const sheet = (json.sheets ?? []).find((s: any) => s.properties?.title === tab); // eslint-disable-line @typescript-eslint/no-explicit-any
+  const data = sheet?.data?.[0] ?? {};
+  const rows = (data.rowData ?? []).map((r: any, i: number) => // eslint-disable-line @typescript-eslint/no-explicit-any
+    (r.values ?? []).map((c: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+      const v = c.userEnteredValue ?? {};
+      const kind = v.formulaValue !== undefined ? "formula" : v.boolValue !== undefined ? "bool" : v.numberValue !== undefined ? "number" : v.stringValue !== undefined ? "text" : "";
+      return {
+        kind,
+        value: i < 2 || kind === "formula" ? (v.formulaValue ?? v.stringValue ?? v.numberValue ?? v.boolValue) : undefined,
+        shown: i < 2 ? c.formattedValue : undefined,
+        validation: c.dataValidation?.condition?.type,
+        format: c.userEnteredFormat,
+      };
+    }),
+  );
+  return {
+    properties: sheet?.properties,
+    merges: sheet?.merges,
+    protectedRanges: sheet?.protectedRanges,
+    conditionalFormats: sheet?.conditionalFormats,
+    basicFilter: sheet?.basicFilter,
+    columns: data.columnMetadata,
+    rows,
+  };
+}
+
+/** Dev/lead check, read-only. Run: npx convex run sheet:layoutInternal */
+export const layoutInternal = internalAction({
+  args: {},
+  handler: async () => ({ layout: await tabLayout(sheetId()), ...(await describeTab(sheetId(), SHEET_TAB)) }),
+});
+
+export const SENT_HEADERS = { rsvp: "تم إرسال التأكيد", reminder: "تم إرسال التذكير" } as const;
+
+/**
+ * The one-time change from the old column order to the new one: two tick columns right after
+ * «تم الإرسال» (C), which itself is not touched. Inserting inside the grid lets Google move every
+ * formula, filter, protection and colour rule along; only the new columns' own header, counter,
+ * tick boxes and width are set here.
+ */
+function sentColumnRequests(tabId: number, rowCount: number): unknown[] {
+  const columns = { sheetId: tabId, startColumnIndex: 3, endColumnIndex: 5 }; // D:E
+  const counter = (col: string) => ({ userEnteredValue: { formulaValue: `=COUNTIFS(B3:B,"<>",${col}3:${col},TRUE)` } });
+  const header = (text: string) => ({ userEnteredValue: { stringValue: text } });
+  return [
+    { insertDimension: { range: { sheetId: tabId, dimension: "COLUMNS", startIndex: 3, endIndex: 5 }, inheritFromBefore: true } },
+    {
+      updateCells: {
+        range: { ...columns, startRowIndex: 0, endRowIndex: 2 },
+        rows: [{ values: [counter("D"), counter("E")] }, { values: [header(SENT_HEADERS.rsvp), header(SENT_HEADERS.reminder)] }],
+        fields: "userEnteredValue",
+      },
+    },
+    { setDataValidation: { range: { ...columns, startRowIndex: FIRST_DATA_ROW - 1, endRowIndex: rowCount }, rule: { condition: { type: "BOOLEAN" }, strict: true } } },
+    { updateDimensionProperties: { range: { sheetId: tabId, dimension: "COLUMNS", startIndex: 3, endIndex: 5 }, properties: { pixelSize: 96 }, fields: "pixelSize" } },
+  ];
+}
+
+/** Real FALSE values in the new tick boxes of every guest row, so a filter on "not ticked" finds them all. */
+async function fillNewTicks(id: string, tab: string): Promise<number> {
+  const names = await readValues(id, a1(tab, `B${FIRST_DATA_ROW}:B`));
+  if (names.length === 0) return 0;
+  await writeValuesRaw(id, [{ range: a1(tab, `D${FIRST_DATA_ROW}:E${FIRST_DATA_ROW + names.length - 1}`), values: names.map(() => [false, false]) }]);
+  return names.length;
+}
+
+/**
+ * Add the two later "sent" columns to the sheet. With apply=false the change is rehearsed on a
+ * temporary copy of the tab (made, changed, described, deleted) and the real tab is not touched.
+ *   npx convex run sheet:addSentColumnsInternal '{"apply":false}'
+ */
+export const addSentColumnsInternal = internalAction({
+  args: { apply: v.boolean() },
+  handler: async (_ctx, { apply }) => {
+    const id = sheetId();
+    const before = await tabLayout(id);
+    if (before === "new") return { layout: before, changed: false };
+    if (before !== "old") throw new Error("sheet: the tab has neither the old nor the new column order; nothing was changed");
+    const props = await tabProperties(id, SHEET_TAB);
+    if (apply) {
+      await batchUpdate(id, sentColumnRequests(props.sheetId, props.rowCount));
+      const rows = await fillNewTicks(id, SHEET_TAB);
+      return { layout: await tabLayout(id), changed: true, rows, after: await describeTab(id, SHEET_TAB) };
+    }
+    const copyName = `${SHEET_TAB} (تجربة الأعمدة)`;
+    const replies = await batchUpdate(id, [{ duplicateSheet: { sourceSheetId: props.sheetId, newSheetName: copyName } }]);
+    const copyId: number = replies[0]?.duplicateSheet?.properties?.sheetId;
+    try {
+      await batchUpdate(id, sentColumnRequests(copyId, props.rowCount));
+      const rows = await fillNewTicks(id, copyName);
+      return { layout: before, changed: false, rehearsal: { layout: await tabLayout(id, copyName), rows, after: await describeTab(id, copyName) } };
+    } finally {
+      await batchUpdate(id, [{ deleteSheet: { sheetId: copyId } }]);
+    }
   },
 });

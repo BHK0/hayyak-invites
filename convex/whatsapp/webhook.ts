@@ -11,6 +11,7 @@ import { mapMetaTemplateStatus } from "../lib/templates";
 import { audit, ensureSettings, markMirrorDirty, preview, reactionPreview, recountCampaign, restorePreview } from "../lib/store";
 import { isTestModeOn, testRecipientSet } from "../lib/sendGuard";
 import { refreshInvitationMark } from "../lib/invitationMark";
+import { refreshSentMarks } from "../lib/sentMarks";
 import { applyTemplateStatus, blockForVerification } from "../lib/templateContent";
 
 export const ingest = internalMutation({
@@ -272,8 +273,8 @@ async function handleStatus(ctx: MutationCtx, s: StatusEvent, touched: Set<Id<"c
     if (s.pricingCategory) patch.pricingCategory = s.pricingCategory;
     if (s.billable !== undefined) patch.billable = s.billable;
     if (Object.keys(patch).length) await ctx.db.patch(msg._id, patch);
-    // A real invitation that failed (or one that turned out delivered after all): the guest's
-    // "invitation sent" mark and the sheet follow.
+    // A real template message that failed (or one that turned out delivered after all): the guest's
+    // "sent" mark for that message type and the sheet follow.
     if (ns && msg.direction === "out" && msg.templateId && !msg.isTest && (ns === "failed" || msg.status === "failed")) {
       const guest = msg.guestId
         ? await ctx.db.get(msg.guestId)
@@ -281,7 +282,11 @@ async function handleStatus(ctx: MutationCtx, s: StatusEvent, touched: Set<Id<"c
             .query("guests")
             .withIndex("by_phone", (q) => q.eq("phone", msg.phone))
             .unique();
-      if (guest && (await refreshInvitationMark(ctx, guest, now))) await markMirrorDirty(ctx);
+      if (guest) {
+        const invitation = await refreshInvitationMark(ctx, guest, now);
+        const later = await refreshSentMarks(ctx, guest, now);
+        if (invitation || later) await markMirrorDirty(ctx);
+      }
     }
   }
 

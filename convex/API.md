@@ -519,3 +519,18 @@ invitation to that phone was a test send; run without `dryRun` to apply; reports
 There is deliberately **no** internal function that changes test mode.
 
 Webhook URL: `<VITE_CONVEX_SITE_URL>/whatsapp/webhook` (GET verify + POST events).
+
+## Sheet columns and the three "sent" ticks
+
+Tab «المدعوون», data from row 3: A م · B الاسم · C تم الإرسال (invitation) · D تم إرسال التأكيد (templates of
+purpose `rsvp`) · E تم إرسال التذكير (purpose `reminder`) · F أكّد الحضور · G اعتذر · H واتساب · I رقم الجوال ·
+J الفئة · K الحالة · L الاسم في الرسالة · M ملاحظات. A, H and K are array formulas; the app writes B:G, I:J, L:M.
+
+- C keeps its earlier rules (`guests.invitationSentAt`, `lib/invitationMark.ts`).
+- D and E (`guests.rsvpSentAt` / `reminderSentAt`, `lib/sentMarks.ts`) are ticked when WhatsApp accepts a
+  message of that type and unticked when WhatsApp later reports it failed and nothing else of the type
+  reached the guest. A box ticked by hand in the sheet is taken over at the next mirror run as "sent by
+  hand" (`…SentManually`) and is then only removed by unticking it in the sheet.
+- The mirror, the import and `sheet:adoptManualSends` refuse to run unless the tab has this column order.
+- `npx convex run sheet:addSentColumnsInternal '{"apply":false}'` rehearses the one-time insertion of D:E
+  on a temporary copy of the tab; `{"apply":true}` does it. `sheet:layoutInternal` describes the tab.

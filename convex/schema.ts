@@ -203,6 +203,13 @@ export default defineSchema({
     invitationSentAt: v.optional(v.number()),
     /** The invitation was sent by hand outside the app (ticked in the sheet): the mark is kept whatever the app's own sends did. */
     invitationSentManually: v.optional(v.boolean()),
+    /** The two later message types (template purposes "rsvp" and "reminder"): see lib/sentMarks.ts. */
+    rsvpSentAt: v.optional(v.number()),
+    rsvpSentManually: v.optional(v.boolean()),
+    rsvpSheetUntick: v.optional(v.boolean()),
+    reminderSentAt: v.optional(v.number()),
+    reminderSentManually: v.optional(v.boolean()),
+    reminderSheetUntick: v.optional(v.boolean()),
     order: v.number(),
     isTest: v.boolean(),
     source: v.optional(vGuestSource),

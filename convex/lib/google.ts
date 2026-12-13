@@ -124,3 +124,19 @@ export async function appendRows(spreadsheetId: string, sheetId: number, length:
     body: JSON.stringify({ requests: [{ appendDimension: { sheetId, dimension: "ROWS", length } }] }),
   });
 }
+
+/** Read-only: one range with its cell values, validation and format, plus the tab's own settings. */
+export async function gridData(spreadsheetId: string, range: string): Promise<any> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const q = new URLSearchParams({
+    ranges: range,
+    fields:
+      "sheets(properties,merges,protectedRanges(range,description,warningOnly),conditionalFormats,basicFilter,data(startRow,startColumn,columnMetadata(pixelSize,hiddenByUser),rowData(values(userEnteredValue,formattedValue,dataValidation,userEnteredFormat(numberFormat,horizontalAlignment,backgroundColor,textFormat(bold,fontSize))))))",
+  });
+  return await call(`${spreadsheetId}?${q}`);
+}
+
+/** Structural changes (insert columns, validation, copy or delete a tab). Returns the replies in order. */
+export async function batchUpdate(spreadsheetId: string, requests: unknown[]): Promise<any[]> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const json = await call(`${spreadsheetId}:batchUpdate`, { method: "POST", body: JSON.stringify({ requests }) });
+  return (json.replies as any[]) ?? []; // eslint-disable-line @typescript-eslint/no-explicit-any
+}

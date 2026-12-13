@@ -90,7 +90,7 @@ export async function settingsRow(t: T, testMode: boolean, extra: Record<string,
   });
 }
 
-export async function approvedTemplate(t: T, purpose: "invitation" | "rsvp" = "rsvp", name = "demo_tpl") {
+export async function approvedTemplate(t: T, purpose: "invitation" | "rsvp" | "reminder" = "rsvp", name = "demo_tpl") {
   return await t.run(async (ctx) =>
     ctx.db.insert("templates", {
       name,
