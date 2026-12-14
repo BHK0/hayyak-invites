@@ -231,6 +231,10 @@ describe("several categories in one campaign", () => {
     const rows = await admin.query(api.campaigns.recipients, { campaignId: id });
     expect(rows.map((r) => r.guestId).sort()).toEqual([a1, b1].sort());
 
+    // only those who have not answered: the confirmed guest is left out too
+    const waiting = await admin.query(api.campaigns.preview, { templateId: await approvedTemplate(t, "rsvp", "third"), audience: { ...audience, onlyNoAnswer: true } });
+    expect(waiting).toMatchObject({ count: 1, audienceCount: 1 });
+
     // an older campaign's single category still works; an empty or unknown choice is refused
     expect((await admin.query(api.campaigns.preview, { templateId: tpl, audience: { kind: "category", category: "العصف" } })).audienceCount).toBe(1);
     await expect(admin.query(api.campaigns.preview, { templateId: tpl, audience: { kind: "category", categories: [] } })).rejects.toThrow("اختر فئة");

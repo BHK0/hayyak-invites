@@ -153,7 +153,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
       case "all":
         return gs;
       case "category":
-        return gs.filter((g) => audienceCategories(a).includes(g.category) && !(a.excludeDeclined && g.rsvp === "declined"));
+        return gs.filter((g) => audienceCategories(a).includes(g.category) && !(a.excludeDeclined && g.rsvp === "declined") && !(a.onlyNoAnswer && g.rsvp !== "none"));
       case "notSent":
         return gs.filter((g) => !g.invitationSentAt);
       case "noAnswer":

@@ -8,6 +8,8 @@ export type Audience = {
   categories?: string[];
   /** kind "category": leave out the guests who answered that they will not come */
   excludeDeclined?: boolean;
+  /** kind "category": only the guests who have not answered yet (neither confirmed nor declined) */
+  onlyNoAnswer?: boolean;
   campaignId?: string;
 };
 export type AudienceGuest = {
@@ -28,7 +30,11 @@ export function matchesAudience(g: AudienceGuest, a: Audience): boolean {
     case "all":
       return true;
     case "category":
-      return audienceCategories(a).includes(g.category) && !(a.excludeDeclined && g.rsvp === "declined");
+      return (
+        audienceCategories(a).includes(g.category) &&
+        !(a.excludeDeclined && g.rsvp === "declined") &&
+        !(a.onlyNoAnswer && g.rsvp !== "none")
+      );
     case "notSent":
       return g.invitationSentAt === undefined;
     case "noAnswer":

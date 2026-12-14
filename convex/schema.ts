@@ -40,6 +40,8 @@ export const vAudience = v.object({
   categories: v.optional(v.array(v.string())),
   // kind "category": leave out the guests who answered that they will not come
   excludeDeclined: v.optional(v.boolean()),
+  // kind "category": only the guests who have not answered yet
+  onlyNoAnswer: v.optional(v.boolean()),
   campaignId: v.optional(v.id("campaigns")),
 });
 export const vCampaignStatus = v.union(

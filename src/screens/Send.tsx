@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Check, ChevronDown, ChevronLeft, FileText, FlaskConical, Info, Send as SendIcon, Users } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
-import { Badge, Button, ConfirmSheet, EmptyState, Field, ListSkeleton, PageHeader, Panel, Sheet, Spinner, Switch } from "../components/ui";
+import { Badge, Button, ConfirmSheet, EmptyState, Field, ListSkeleton, PageHeader, Panel, Segmented, Sheet, Spinner } from "../components/ui";
 import { useRun, useToast } from "../components/toast";
 import { ChatBackdrop, WaBubble } from "../components/WaBubble";
 import { CATEGORIES } from "../lib/categories";
@@ -20,7 +20,7 @@ export function audienceText(a: Audience, campaigns?: Campaign[]): string {
     const cats = audienceCategories(a);
     if (cats.length) {
       const base = cats.length === 1 ? `فئة ${cats[0]}` : cats.length === CATEGORIES.length ? "كل الفئات" : `الفئات: ${cats.join("، ")}`;
-      return a.excludeDeclined ? `${base} (دون المعتذرين)` : base;
+      return a.onlyNoAnswer ? `${base} (من لم يردّ بعد)` : a.excludeDeclined ? `${base} (دون المعتذرين)` : base;
     }
   }
   if (a.kind === "failed") {
@@ -104,7 +104,7 @@ function audienceCount(d: Dashboard | undefined, a: Audience): number | undefine
     case "category": {
       const cats = audienceCategories(a);
       if (cats.length === 0) return undefined;
-      return d.byCategory.filter((c) => cats.includes(c.category)).reduce((n, c) => n + c.total - (a.excludeDeclined ? c.declined : 0), 0);
+      return d.byCategory.filter((c) => cats.includes(c.category)).reduce((n, c) => n + reachIn(c, whoOf(a)), 0);
     }
     case "notSent":
       return d.totals.total - d.totals.sent;
@@ -134,8 +134,8 @@ function Wizard() {
   const [picked, setAudience] = useState<Audience>({ kind: "notSent" });
   // the "categories" group keeps its choices while the organiser looks at the other groups
   const [cats, setCats] = useState<string[]>([]);
-  const [noDeclined, setNoDeclined] = useState(true);
-  const audience: Audience = picked.kind === "category" ? { kind: "category", categories: cats, excludeDeclined: noDeclined } : picked;
+  const [who, setWho] = useState<Who>("notDeclined");
+  const audience: Audience = picked.kind === "category" ? categoryAudience(cats, who) : picked;
   const needsCategory = audience.kind === "category" && cats.length === 0;
   const [preview, setPreview] = useState<CampaignPreview | null>(null);
   const [checked, setChecked] = useState(false);
@@ -283,7 +283,7 @@ function Wizard() {
             )}
             {(Object.keys(AUDIENCE_LABEL) as AudienceKind[]).filter((k) => k !== "test" && !testMode).map((k) => {
               const a: Audience =
-                k === "category" ? { kind: k, categories: cats, excludeDeclined: noDeclined } : k === "failed" ? { kind: k, campaignId: audience.campaignId } : { kind: k };
+                k === "category" ? categoryAudience(cats, who) : k === "failed" ? { kind: k, campaignId: audience.campaignId } : { kind: k };
               const n = audienceCount(dash, a);
               const sel = audience.kind === k;
               return (
@@ -326,7 +326,7 @@ function Wizard() {
                     </div>
                   )}
                   {k === "category" && sel && (
-                    <CategoryPicker dash={dash} chosen={cats} onChosen={setCats} noDeclined={noDeclined} onNoDeclined={setNoDeclined} />
+                    <CategoryPicker dash={dash} chosen={cats} onChosen={setCats} who={who} onWho={setWho} />
                   )}
                 </div>
               );
@@ -386,9 +386,17 @@ function Wizard() {
                     <strong className="text-ink">{guestsText(preview.count)}</strong>
                   </p>
                 )}
-                {!preview.testModeLimited && audience.kind === "category" && audience.excludeDeclined && declinedIn(dash, cats) > 0 && (
+                {!preview.testModeLimited && audience.kind === "category" && whoOf(audience) !== "all" && leftOutIn(dash, cats, whoOf(audience)) > 0 && (
                   <p className="text-[14px] text-muted">
-                    استثنينا <span className="num">{declinedIn(dash, cats)}</span> من المعتذرين في هذه الفئات.
+                    {whoOf(audience) === "noAnswer" ? (
+                      <>
+                        استثنينا <span className="num">{leftOutIn(dash, cats, "noAnswer")}</span> ممن ردّوا من قبل (أكّدوا أو اعتذروا).
+                      </>
+                    ) : (
+                      <>
+                        استثنينا <span className="num">{leftOutIn(dash, cats, "notDeclined")}</span> من المعتذرين في هذه الفئات.
+                      </>
+                    )}
                   </p>
                 )}
                 {preview.alreadySent > 0 && (
@@ -501,27 +509,47 @@ function Wizard() {
   );
 }
 
-/** How many guests of these categories answered that they will not come. */
-function declinedIn(d: Dashboard | undefined, cats: string[]): number {
-  return (d?.byCategory ?? []).filter((c) => cats.includes(c.category)).reduce((n, c) => n + c.declined, 0);
+/** Who in the chosen categories gets the message. */
+type Who = "notDeclined" | "noAnswer" | "all";
+const WHO_OPTIONS: Array<{ value: Who; label: string }> = [
+  { value: "notDeclined", label: "غير المعتذرين" },
+  { value: "noAnswer", label: "لم يردّوا" },
+  { value: "all", label: "الجميع" },
+];
+
+function categoryAudience(categories: string[], who: Who): Audience {
+  return { kind: "category", categories, excludeDeclined: who !== "all", onlyNoAnswer: who === "noAnswer" };
+}
+function whoOf(a: Audience): Who {
+  return a.onlyNoAnswer ? "noAnswer" : a.excludeDeclined ? "notDeclined" : "all";
+}
+type CategoryCounts = { total: number; declined: number; noAnswer: number };
+/** How many guests of one category the message reaches. */
+function reachIn(c: CategoryCounts, who: Who): number {
+  return who === "noAnswer" ? c.noAnswer : who === "notDeclined" ? c.total - c.declined : c.total;
+}
+/** How many guests of these categories are left out by the choice. */
+function leftOutIn(d: Dashboard | undefined, cats: string[], who: Who): number {
+  return (d?.byCategory ?? []).filter((c) => cats.includes(c.category)).reduce((n, c) => n + c.total - reachIn(c, who), 0);
 }
 
-/** The "categories" group: any number of categories, and whether the guests who declined stay out. */
+/** The "categories" group: any number of categories, and who in them gets the message. */
 function CategoryPicker({
   dash,
   chosen,
   onChosen,
-  noDeclined,
-  onNoDeclined,
+  who,
+  onWho,
 }: {
   dash: Dashboard | undefined;
   chosen: string[];
   onChosen: (v: string[]) => void;
-  noDeclined: boolean;
-  onNoDeclined: (v: boolean) => void;
+  who: Who;
+  onWho: (v: Who) => void;
 }) {
   const all = chosen.length === CATEGORIES.length;
-  const declined = declinedIn(dash, chosen);
+  const rows = (dash?.byCategory ?? []).filter((c) => chosen.includes(c.category));
+  const sum = (f: (c: CategoryCounts) => number) => rows.reduce((n, c) => n + f(c), 0);
   // kept in the fixed order whatever the order of the taps
   const toggle = (c: string) => onChosen(CATEGORIES.filter((x) => (x === c ? !chosen.includes(x) : chosen.includes(x))));
   return (
@@ -548,7 +576,7 @@ function CategoryPicker({
         {CATEGORIES.map((c) => {
           const on = chosen.includes(c);
           const row = dash?.byCategory.find((x) => x.category === c);
-          const n = row && row.total - (noDeclined ? row.declined : 0);
+          const n = row && reachIn(row, who);
           return (
             <button
               key={c}
@@ -568,25 +596,34 @@ function CategoryPicker({
           );
         })}
       </div>
-      <div className="flex items-center gap-3 rounded-lg border border-line bg-surface px-3 py-1.5">
-        <div className="min-w-0 flex-1 py-1">
-          <p id="no-declined-label" className="text-[15px] font-medium">
-            استثناء من اعتذروا عن الحضور
-          </p>
-          <p className="text-[13px] leading-5 text-muted">
-            {chosen.length === 0 || !dash ? (
-              "من ردّ بالاعتذار لا تصله هذه الرسالة."
-            ) : declined === 0 ? (
-              "لم يعتذر أحد في الفئات المختارة."
-            ) : (
-              <>
-                المعتذرون في اختيارك: <span className="num font-semibold text-ink-2">{declined}</span>.{" "}
-                {noDeclined ? "لن تصلهم الرسالة." : "ستصلهم الرسالة أيضًا."}
-              </>
-            )}
-          </p>
-        </div>
-        <Switch checked={noDeclined} onChange={onNoDeclined} label="استثناء من اعتذروا عن الحضور" />
+      <div className="space-y-2 rounded-lg border border-line bg-surface p-3">
+        <p className="text-[15px] font-medium">من يصله في هذه الفئات</p>
+        <Segmented<Who> label="من يصله في هذه الفئات" value={who} onChange={onWho} options={WHO_OPTIONS} />
+        <p className="text-[13px] leading-5 text-muted">
+          {who === "noAnswer" ? (
+            <>
+              من لم يضغط تأكيدًا ولا اعتذارًا بعد.
+              {chosen.length > 0 && dash && (
+                <>
+                  {" "}
+                  لن تصل إلى <span className="num font-semibold text-ink-2">{sum((c) => c.total - c.noAnswer)}</span> ممن ردّوا.
+                </>
+              )}
+            </>
+          ) : who === "notDeclined" ? (
+            <>
+              كل من في الفئات ما عدا من اعتذر عن الحضور.
+              {chosen.length > 0 && dash && (
+                <>
+                  {" "}
+                  المعتذرون في اختيارك: <span className="num font-semibold text-ink-2">{sum((c) => c.declined)}</span>.
+                </>
+              )}
+            </>
+          ) : (
+            "كل من في الفئات المختارة، ومنهم من اعتذر."
+          )}
+        </p>
       </div>
     </div>
   );

@@ -146,6 +146,8 @@ export interface Audience {
   categories?: string[];
   /** kind "category": leave out the guests who answered that they will not come */
   excludeDeclined?: boolean;
+  /** kind "category": only the guests who have not answered yet (neither confirmed nor declined) */
+  onlyNoAnswer?: boolean;
   /** kind "failed": only the guests whose send failed in this campaign (all campaigns when absent) */
   campaignId?: string;
 }

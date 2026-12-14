@@ -122,7 +122,7 @@ function toAccountEvent(e: ServerAccountEvent): AccountEvent {
 
 const aud = (a: Audience) => ({
   kind: a.kind,
-  ...(a.kind === "category" ? { categories: audienceCategories(a), excludeDeclined: a.excludeDeclined || undefined } : {}),
+  ...(a.kind === "category" ? { categories: audienceCategories(a), excludeDeclined: a.excludeDeclined || undefined, onlyNoAnswer: a.onlyNoAnswer || undefined } : {}),
   campaignId: a.kind === "failed" ? (a.campaignId as Id<"campaigns"> | undefined) : undefined,
 });
 

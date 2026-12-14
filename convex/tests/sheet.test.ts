@@ -150,6 +150,12 @@ describe("audience", () => {
     expect(matchesAudience({ ...g, rsvp: "declined" }, { ...two, excludeDeclined: true })).toBe(false);
     expect(matchesAudience({ ...g, rsvp: "confirmed" }, { ...two, excludeDeclined: true })).toBe(true);
     expect(matchesAudience(g, { ...two, excludeDeclined: true })).toBe(true);
+    // only those who have not answered yet
+    const waiting = { ...two, excludeDeclined: true, onlyNoAnswer: true };
+    expect(matchesAudience(g, waiting)).toBe(true);
+    expect(matchesAudience({ ...g, rsvp: "confirmed" }, waiting)).toBe(false);
+    expect(matchesAudience({ ...g, rsvp: "declined" }, waiting)).toBe(false);
+    expect(matchesAudience({ ...g, category: CATEGORIES[1] }, waiting)).toBe(false);
     // an empty choice matches nobody
     expect(matchesAudience(g, { kind: "category", categories: [] })).toBe(false);
   });
