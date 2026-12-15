@@ -24,10 +24,10 @@ export function sizeText(bytes?: number): string {
 /** WhatsApp's default picture: a grey circle with a white figure. */
 export function WaAvatar({ className }: { className?: string }) {
   return (
-    <span className={cx("inline-block shrink-0 overflow-hidden rounded-full bg-[#dfe5e7]", className ?? "size-12")} aria-hidden>
+    <span className={cx("inline-block shrink-0 overflow-hidden rounded-full bg-wa-avatar text-wa-avatar-fg", className ?? "size-12")} aria-hidden>
       <svg viewBox="0 0 48 48" className="size-full">
-        <circle cx="24" cy="18.5" r="8.5" fill="#fff" />
-        <path d="M6.5 45c1.2-9.5 8.4-14.5 17.5-14.5S40.3 35.5 41.5 45z" fill="#fff" />
+        <circle cx="24" cy="18.5" r="8.5" fill="currentColor" />
+        <path d="M6.5 45c1.2-9.5 8.4-14.5 17.5-14.5S40.3 35.5 41.5 45z" fill="currentColor" />
       </svg>
     </span>
   );
@@ -83,7 +83,7 @@ export function MessageMedia({
           href={`https://www.google.com/maps?q=${m.location.latitude},${m.location.longitude}`}
           target="_blank"
           rel="noreferrer"
-          className="block w-[260px] max-w-full overflow-hidden rounded-md bg-[#111b21]/[0.06] text-start"
+          className="block w-[260px] max-w-full overflow-hidden rounded-md bg-wa-tint text-start"
         >
           {/* no map tiles here: a drawn stand-in, like the thumbnail WhatsApp shows */}
           <span
@@ -113,7 +113,7 @@ export function MessageMedia({
             <a
               key={p}
               href={`tel:${p.replace(/[^\d+]/g, "")}`}
-              className="flex min-h-10 items-center justify-center border-t border-[#111b21]/10 text-[15px] font-medium text-wa-link"
+              className="flex min-h-10 items-center justify-center border-t border-wa-rule text-[15px] font-medium text-wa-link"
             >
               <span className="num">{p}</span>
             </a>
@@ -141,7 +141,7 @@ function MediaCard({ media, onRetry }: { media: NonNullable<Message["media"]>; o
   const label = TYPE_LABEL[media.type] ?? "مرفق";
   if (media.state === "pending") {
     return (
-      <span className="flex min-h-[72px] w-[240px] max-w-full items-center justify-center gap-2 rounded-md bg-[#111b21]/[0.06] px-3 text-[14px] text-wa-2">
+      <span className="flex min-h-[72px] w-[240px] max-w-full items-center justify-center gap-2 rounded-md bg-wa-tint px-3 text-[14px] text-wa-2">
         <Spinner className="size-4 text-wa-2" />
         جارٍ تحميل {label}…
       </span>
@@ -149,12 +149,12 @@ function MediaCard({ media, onRetry }: { media: NonNullable<Message["media"]>; o
   }
   if (media.state !== "done" || !media.url) {
     return (
-      <span className="flex min-h-[72px] w-[260px] max-w-full flex-col items-center justify-center gap-1 rounded-md bg-[#111b21]/[0.06] px-3 py-2.5 text-center text-[14px] leading-6 text-wa-2">
+      <span className="flex min-h-[72px] w-[260px] max-w-full flex-col items-center justify-center gap-1 rounded-md bg-wa-tint px-3 py-2.5 text-center text-[14px] leading-6 text-wa-2">
         <span>
           {label}: {media.state === "too_large" ? `أكبر من أن يُعرض هنا${media.size ? ` (${sizeText(media.size)})` : ""}. افتحه من واتساب.` : "تعذّر تحميله."}
         </span>
         {media.canRetry && onRetry && (
-          <button type="button" onClick={onRetry} className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-white px-3.5 font-medium text-wa-deep shadow-sm">
+          <button type="button" onClick={onRetry} className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-wa-panel px-3.5 font-medium text-wa-deep shadow-sm">
             <RefreshCw className="size-4" aria-hidden />
             إعادة المحاولة
           </button>
@@ -175,16 +175,16 @@ function MediaCard({ media, onRetry }: { media: NonNullable<Message["media"]>; o
       target="_blank"
       rel="noreferrer"
       download={media.filename}
-      className="flex w-[280px] max-w-full items-center gap-2.5 rounded-md bg-[#111b21]/[0.06] px-2.5 py-3 text-start"
+      className="flex w-[280px] max-w-full items-center gap-2.5 rounded-md bg-wa-tint px-2.5 py-3 text-start"
     >
-      <FileText className="size-8 shrink-0 text-[#79909b]" strokeWidth={1.4} aria-hidden />
+      <FileText className="size-8 shrink-0 text-wa-3" strokeWidth={1.4} aria-hidden />
       <span className="min-w-0 flex-1">
         <span dir="auto" className="block truncate text-[15px] leading-5">
           {media.filename ?? label}
         </span>
         <span className="mt-0.5 block text-[12px] leading-4 text-wa-2">{[ext ?? label, sizeText(media.size)].filter(Boolean).join(" · ")}</span>
       </span>
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-full border border-[#111b21]/20 text-wa-2">
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-full border border-wa-rule-strong text-wa-2">
         <Download className="size-[18px]" aria-hidden />
       </span>
     </a>
@@ -324,7 +324,7 @@ function AudioPlayer({ src, mime, voice, label }: { src: string; mime?: string; 
           <button
             type="button"
             onClick={toggle}
-            className="flex size-10 shrink-0 items-center justify-center rounded-full text-wa-2 hover:bg-black/5"
+            className="flex size-10 shrink-0 items-center justify-center rounded-full text-wa-2 hover:bg-wa-tint"
             aria-label={playing ? `إيقاف ${label}` : `تشغيل ${label}`}
           >
             {busy ? (

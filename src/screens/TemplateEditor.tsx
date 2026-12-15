@@ -240,7 +240,7 @@ function ButtonsSheet({ t, open, onClose }: { t: Template; open: boolean; onClos
                   onClick={() => setActions((xs) => xs.map((x, j) => (j === i ? a : x)))}
                   className={cx(
                     "min-h-11 rounded-lg border px-2 text-[14px]",
-                    actions[i] === a ? "border-pine bg-pine font-semibold text-white" : "border-line-strong bg-surface text-ink-2",
+                    actions[i] === a ? "border-pine bg-pine font-semibold text-on-pine" : "border-line-strong bg-surface text-ink-2",
                   )}
                 >
                   {a === "confirm" ? "تأكيد الحضور" : a === "decline" ? "اعتذار" : "بدون"}
@@ -321,7 +321,7 @@ function ReadOnlyTemplate({ t }: { t: Template }) {
                   const target = buttonTarget(x);
                   return (
                     <li key={i} className="flex min-w-0 items-center gap-2 text-[15px]">
-                      <Icon className="size-4 shrink-0 text-[#027eb5]" aria-hidden />
+                      <Icon className="size-4 shrink-0 text-wa-link" aria-hidden />
                       <span className="shrink-0 font-medium">{kind === "COPY_CODE" ? x.text || COPY_CODE_LABEL : x.text}</span>
                       {x.action !== "none" && <span className="text-[13px] text-muted">يسجّل {BUTTON_ACTION_LABEL[x.action]}</span>}
                       {kind !== "QUICK_REPLY" && <span className="shrink-0 text-[13px] text-muted">{BUTTON_TYPE_LABEL[kind]}</span>}

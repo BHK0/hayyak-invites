@@ -76,9 +76,9 @@ export function Quote({
   const { Icon, text } = quoteLine(q);
   const inner = (
     <>
-      <span className={cx("w-1 shrink-0", own ? "bg-[#06cf9c]" : "bg-[#53bdeb]")} aria-hidden />
+      <span className={cx("w-1 shrink-0", own ? "bg-wa-quote-own" : "bg-wa-quote-in")} aria-hidden />
       <span className="min-w-0 flex-1 px-2.5 py-1.5">
-        <span className={cx("block truncate text-[12.5px] leading-[18px] font-medium", own ? "text-[#04866a]" : "text-[#1a7fb0]")}>{own ? "أنت" : name}</span>
+        <span className={cx("block truncate text-[12.5px] leading-[18px] font-medium", own ? "text-wa-quote-own-ink" : "text-wa-quote-in-ink")}>{own ? "أنت" : name}</span>
         <span className="flex items-start gap-1 text-[13.5px] leading-[19px] text-wa-2">
           {Icon && <Icon className="mt-[2.5px] size-3.5 shrink-0" aria-hidden />}
           <span dir="auto" className={cx("min-w-0 [overflow-wrap:anywhere]", tone === "bar" ? "line-clamp-1" : "line-clamp-2")}>
@@ -89,7 +89,7 @@ export function Quote({
       {q.thumbUrl && <img src={q.thumbUrl} alt="" className={cx("shrink-0 object-cover", tone === "bar" ? "size-[50px]" : "size-[56px]")} />}
     </>
   );
-  const box = cx("flex w-full items-stretch overflow-hidden text-start", tone === "bar" ? "rounded-[14px] bg-wa-field" : "rounded-md bg-[#111b21]/[0.06]", className);
+  const box = cx("flex w-full items-stretch overflow-hidden text-start", tone === "bar" ? "rounded-[14px] bg-wa-field" : "rounded-md bg-wa-tint", className);
   return onClick ? (
     <button type="button" onClick={onClick} className={box} title="الانتقال إلى الرسالة">
       {inner}
@@ -104,7 +104,7 @@ export function ReplyBar({ q, name, onCancel }: { q: QuotedMessage; name: string
   return (
     <div className="anim-pop flex items-center gap-0.5 ps-1.5 pt-1.5">
       <Quote q={q} name={name} tone="bar" className="min-w-0 flex-1" />
-      <button type="button" onClick={onCancel} className="inline-flex size-10 shrink-0 items-center justify-center rounded-full text-[#54656f] hover:text-wa-ink" aria-label="إلغاء الرد">
+      <button type="button" onClick={onCancel} className="inline-flex size-10 shrink-0 items-center justify-center rounded-full text-wa-icon hover:text-wa-ink" aria-label="إلغاء الرد">
         <X className="size-5" />
       </button>
     </div>
@@ -132,7 +132,7 @@ export function ReactionPill({
         onClick();
       }}
       className={cx(
-        "anim-pop absolute -bottom-[20px] z-[1] flex h-[26px] items-center gap-0.5 rounded-full border border-[#e9edef] bg-white px-[7px] text-[15px] leading-none shadow-[0_1px_1px_rgba(11,20,26,0.1)]",
+        "anim-pop absolute -bottom-[20px] z-[1] flex h-[26px] items-center gap-0.5 rounded-full border border-wa-line bg-wa-menu px-[7px] text-[15px] leading-none shadow-[0_1px_1px_rgba(11,20,26,0.1)]",
         side === "in" ? "right-2" : "left-2",
       )}
       aria-label={`التفاعلات: ${all.join(" ")}`}
@@ -257,7 +257,7 @@ export function MessageActions({
         aria-hidden
       />
       {reactions && (
-        <div ref={bar} role="toolbar" aria-label="تفاعل برمز" className={cx("fixed flex items-center gap-0.5 rounded-full bg-white p-1.5", shadow, pos && "anim-pop")} style={place(pos?.bar)}>
+        <div ref={bar} role="toolbar" aria-label="تفاعل برمز" className={cx("fixed flex items-center gap-0.5 rounded-full bg-wa-menu p-1.5", shadow, pos && "anim-pop")} style={place(pos?.bar)}>
           {QUICK_REACTIONS.map((e) => (
             <button
               key={e}
@@ -266,7 +266,7 @@ export function MessageActions({
               aria-pressed={reactions.current === e}
               className={cx(
                 "flex size-10 items-center justify-center rounded-full text-[26px] leading-none transition-transform hover:scale-125 active:scale-110",
-                reactions.current === e && "bg-[#e9edef]",
+                reactions.current === e && "bg-wa-field",
               )}
             >
               {e}
@@ -275,7 +275,7 @@ export function MessageActions({
           <button
             type="button"
             onClick={reactions.onMore}
-            className="ms-0.5 flex size-9 items-center justify-center rounded-full bg-[#e9edef] text-[#54656f] hover:bg-[#d1d7db]"
+            className="ms-0.5 flex size-9 items-center justify-center rounded-full bg-wa-field text-wa-icon hover:bg-wa-field-hover"
             aria-label="رموز أخرى"
           >
             <Plus className="size-5" />
@@ -283,7 +283,7 @@ export function MessageActions({
         </div>
       )}
       {items.length > 0 && (
-        <div ref={menu} role="menu" className={cx("fixed min-w-[212px] rounded-2xl bg-white py-1.5", shadow, pos && "anim-pop")} style={place(pos?.menu)}>
+        <div ref={menu} role="menu" className={cx("fixed min-w-[212px] rounded-2xl bg-wa-menu py-1.5", shadow, pos && "anim-pop")} style={place(pos?.menu)}>
           {items.map((it) => (
             <button
               key={it.key}
@@ -294,11 +294,11 @@ export function MessageActions({
               className={cx(
                 "flex min-h-11 w-full items-center justify-between gap-6 px-4 text-start text-[15.5px] hover:bg-wa-hover disabled:opacity-45",
                 it.divider && "mt-1.5 border-t border-wa-line pt-0.5",
-                it.tone === "ok" ? "text-[#0f7a4d]" : it.tone === "no" ? "text-[#c4002c]" : "text-wa-ink",
+                it.tone === "ok" ? "text-wa-ok" : it.tone === "no" ? "text-wa-danger" : "text-wa-ink",
               )}
             >
               <span>{it.label}</span>
-              <span className={it.tone ? "" : "text-[#54656f]"}>{it.icon}</span>
+              <span className={it.tone ? "" : "text-wa-icon"}>{it.icon}</span>
             </button>
           ))}
         </div>

@@ -83,7 +83,7 @@ function Steps({ step, onJump }: { step: number; onJump: (i: number) => void }) 
             <span
               className={cx(
                 "num flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold",
-                i < step ? "bg-pine-soft text-pine-deep" : i === step ? "bg-pine text-white" : "bg-surface text-muted",
+                i < step ? "bg-pine-soft text-pine-ink" : i === step ? "bg-pine text-on-pine" : "bg-surface text-muted",
               )}
             >
               {i < step ? <Check className="size-4" /> : i + 1}
@@ -487,7 +487,7 @@ function Wizard() {
                 <strong className="text-ink">{preview.testModeLimited ? "أرقام التجربة" : guestsText(preview.count)}</strong> على دفعات.
                 يمكنك إيقافها مؤقتًا في أي وقت، لكن ما وصل إلى واتساب لا يُسترجع.
               </p>
-              {preview.testModeLimited && <p className="mt-2 font-medium text-[#5e430f]">وضع التجربة مفعّل: تذهب إلى أرقام التجربة فقط.</p>}
+              {preview.testModeLimited && <p className="mt-2 font-medium text-brass-ink">وضع التجربة مفعّل: تذهب إلى أرقام التجربة فقط.</p>}
             </>
           }
           onConfirm={async () => {
@@ -636,7 +636,7 @@ function CategoryPicker({
 function Tick({ on }: { on: boolean }) {
   return (
     <span
-      className={cx("flex size-5 shrink-0 items-center justify-center rounded-md border-2", on ? "border-pine bg-pine text-white" : "border-line-strong")}
+      className={cx("flex size-5 shrink-0 items-center justify-center rounded-md border-2", on ? "border-pine bg-pine text-on-pine" : "border-line-strong")}
       aria-hidden
     >
       {on && <Check className="size-3.5" strokeWidth={3} />}

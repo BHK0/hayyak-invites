@@ -25,7 +25,7 @@ export function BodyWithName({ body, name }: { body: string; name?: string }) {
 
 export function NameChip() {
   return (
-    <span className="mx-px inline-flex items-center rounded bg-brass-soft px-0.5 leading-6 whitespace-nowrap text-[#6b4e12] ring-1 ring-brass/50">
+    <span className="mx-px inline-flex items-center rounded bg-brass-soft px-0.5 leading-6 whitespace-nowrap text-brass-ink ring-1 ring-brass/50">
       «اسم الضيف»
     </span>
   );
@@ -81,7 +81,7 @@ export const COPY_CODE_LABEL = "نسخ الرمز";
 export function BubbleButtons({ buttons, types, muted }: { buttons: string[]; types?: ButtonType[]; muted?: boolean }) {
   const rows = buttons.map((text, i) => ({ text, type: types?.[i] ?? "QUICK_REPLY" }));
   const shown = rows.length > 3 ? rows.slice(0, 2) : rows;
-  const row = "flex min-h-10 items-center justify-center gap-1.5 border-t border-[#111b21]/10 px-3 text-[15px] font-medium text-wa-link select-none";
+  const row = "flex min-h-10 items-center justify-center gap-1.5 border-t border-wa-rule px-3 text-[15px] font-medium text-wa-link select-none";
   return (
     <span className={cx("clear-both -mx-[9px] -mb-2 block pt-2", muted && "opacity-50 grayscale")}>
       {shown.map((b, i) => {
@@ -109,7 +109,7 @@ export type BubbleHeader = TemplateHeader & { url?: string | null };
 /** A place as WhatsApp previews it: a drawn map stand-in, the name and the address. */
 export function MapStandIn({ name, address, className }: { name?: string; address?: string; className?: string }) {
   return (
-    <span className={cx("block overflow-hidden rounded-md bg-[#111b21]/[0.06]", className)}>
+    <span className={cx("block overflow-hidden rounded-md bg-wa-tint", className)}>
       <span
         className="relative block h-[104px]"
         style={{
@@ -141,9 +141,9 @@ function HeaderPart({ h, name }: { h: BubbleHeader; name?: string }) {
   const box = "-mx-1.5 -mt-0.5 mb-1.5 block overflow-hidden rounded-md";
   if (h.format === "IMAGE") {
     return h.url ? (
-      <img src={h.url} alt="صورة العنوان" className={cx(box, "max-h-[260px] w-[calc(100%+12px)] bg-black/5 object-cover")} />
+      <img src={h.url} alt="صورة العنوان" className={cx(box, "max-h-[260px] w-[calc(100%+12px)] bg-wa-tint object-cover")} />
     ) : (
-      <span className={cx(box, "flex h-36 items-center justify-center bg-[#111b21]/[0.07] text-wa-2")}>
+      <span className={cx(box, "flex h-36 items-center justify-center bg-wa-tint text-wa-2")}>
         <ImageIcon className="size-9" strokeWidth={1.5} aria-label="صورة" />
       </span>
     );
@@ -160,7 +160,7 @@ function HeaderPart({ h, name }: { h: BubbleHeader; name?: string }) {
   }
   if (h.format === "DOCUMENT") {
     return (
-      <span className={cx(box, "flex items-center gap-2.5 bg-[#111b21]/[0.06] px-3 py-3")}>
+      <span className={cx(box, "flex items-center gap-2.5 bg-wa-tint px-3 py-3")}>
         <span className="flex h-10 w-8 shrink-0 items-center justify-center rounded bg-[#e2533f] text-[10px] font-bold text-white">PDF</span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[14.5px] leading-5 text-wa-ink" dir="auto">

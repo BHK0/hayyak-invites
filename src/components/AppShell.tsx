@@ -5,6 +5,7 @@ import { useBackend, useSession } from "../backend/context";
 import { cx } from "../lib/format";
 import { EmptyState } from "./ui";
 import { ErrorBoundary, QuietBoundary } from "./boundary";
+import { ThemeIconButton, ThemeRailButton } from "./ThemeToggle";
 
 const NAV = [
   { to: "/", label: "الرئيسية", icon: Home, end: true },
@@ -43,7 +44,7 @@ export function TestModeStrip({ on, settling = 0 }: { on: boolean; settling?: nu
   return (
     <div
       role="status"
-      className="sticky top-0 z-30 border-b-2 border-brass/60 bg-brass-soft text-[#5e430f]"
+      className="sticky top-0 z-30 border-b-2 border-brass/60 bg-brass-soft text-brass-ink"
     >
       <div className="mx-auto flex max-w-5xl items-center gap-2.5 px-4 py-2.5 text-[14px] leading-6 font-medium lg:px-8">
         {settling > 0 ? (
@@ -70,7 +71,7 @@ export function TestModeStrip({ on, settling = 0 }: { on: boolean; settling?: nu
 function UnreadBadge({ className }: { className: string }) {
   const unread = useBackend().useUnreadCount() ?? 0;
   if (unread <= 0) return null;
-  return <span className={cx("num font-semibold text-white", className)}>{unread}</span>;
+  return <span className={cx("num font-semibold text-on-pine", className)}>{unread}</span>;
 }
 
 /** The test-mode strip of the inbox-only shell, fed from the inbox data (it may not read settings). */
@@ -141,6 +142,7 @@ export function AppShell() {
           <p className="mb-1 truncate px-2 text-start text-xs" dir="ltr" title={email}>
             {email}
           </p>
+          <ThemeRailButton />
           <button
             type="button"
             onClick={() => void signOut()}
@@ -205,7 +207,7 @@ export function AppShell() {
                   <span className="whitespace-nowrap">{label}</span>
                   {to === "/inbox" && (
                     <QuietBoundary>
-                      <UnreadBadge className="absolute top-1 start-[calc(50%+4px)] min-w-5 rounded-full border border-white bg-pine px-1 text-center text-[10px] leading-4" />
+                      <UnreadBadge className="absolute top-1 start-[calc(50%+4px)] min-w-5 rounded-full border border-surface bg-pine px-1 text-center text-[10px] leading-4" />
                     </QuietBoundary>
                   )}
                 </>
@@ -235,6 +237,7 @@ export function InboxOnlyHeader({ className }: { className?: string }) {
           <p className="text-[13px] leading-5 text-muted">محادثات فقط</p>
           <p className="truncate text-[15px] leading-5 font-semibold text-ink">{assignee ? `ضيوف ${assignee.name}` : "لم يُربط بمسؤول"}</p>
         </div>
+        <ThemeIconButton />
         <button
           type="button"
           onClick={() => void signOut()}

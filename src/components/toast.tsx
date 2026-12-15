@@ -39,7 +39,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             role={t.kind === "error" ? "alert" : "status"}
             className={cx(
               "anim-sheet pointer-events-auto flex w-full max-w-md items-start gap-3 rounded-2xl px-4 py-3 text-[15px] shadow-lg",
-              t.kind === "ok" ? "bg-ink text-white" : "bg-no text-white",
+              t.kind === "ok" ? "bg-toast text-white" : "bg-no-solid text-white",
             )}
           >
             {t.kind === "ok" ? (

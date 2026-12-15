@@ -14,17 +14,17 @@ export function StateIcon({ state, className }: { state: DeliveryState; classNam
     case "queued":
     case "sending":
     case "dispatching":
-      return <Clock className={cx(c, "text-[#667781]")} aria-hidden />;
+      return <Clock className={cx(c, "text-wa-2")} aria-hidden />;
     case "sent":
-      return <Check className={cx(c, "text-[#667781]")} aria-hidden />;
+      return <Check className={cx(c, "text-wa-2")} aria-hidden />;
     case "delivered":
-      return <CheckCheck className={cx(c, "text-[#667781]")} aria-hidden />;
+      return <CheckCheck className={cx(c, "text-wa-2")} aria-hidden />;
     case "read":
-      return <CheckCheck className={cx(c, "text-[#1a8fd6]")} aria-hidden />;
+      return <CheckCheck className={cx(c, "text-wa-read")} aria-hidden />;
     case "failed":
       return <XCircle className={cx(c, "text-no")} aria-hidden />;
     case "blocked":
-      return <Ban className={cx(c, "text-[#56605b]")} aria-hidden />;
+      return <Ban className={cx(c, "text-blocked-ink")} aria-hidden />;
     case "uncertain":
       return <HelpCircle className={cx(c, "text-warn")} aria-hidden />;
   }
@@ -36,11 +36,11 @@ export const STATE_PILL: Record<DeliveryState, string> = {
   queued: "bg-wait-soft text-wait",
   sending: "bg-wait-soft text-wait",
   dispatching: "bg-wait-soft text-wait",
-  sent: "bg-[#eceeec] text-ink-2",
-  delivered: "bg-[#e4eef8] text-[#2d5b8a]",
-  read: "bg-[#cfe5f7] text-[#0b5c94] font-semibold",
+  sent: "bg-wait-soft text-ink-2",
+  delivered: "bg-info-soft text-info",
+  read: "bg-read-soft text-read-ink font-semibold",
   failed: "bg-no-soft text-no",
-  blocked: "bg-[#e3e6e4] text-[#4c5551]",
+  blocked: "bg-blocked-soft text-blocked-ink",
   uncertain: "bg-warn-soft text-warn",
 };
 

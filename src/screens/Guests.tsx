@@ -125,7 +125,7 @@ export function GuestsScreen() {
             onClick={() => setPickCategory(true)}
             className={cx(
               "inline-flex min-h-11 min-w-0 items-center justify-between gap-1 rounded-full border px-3.5 text-sm font-medium md:hidden",
-              category ? "border-transparent bg-pine-soft text-pine-deep" : "border-line-strong bg-surface text-ink",
+              category ? "border-transparent bg-pine-soft text-pine-ink" : "border-line-strong bg-surface text-ink",
             )}
             aria-haspopup="dialog"
           >
@@ -148,7 +148,7 @@ export function GuestsScreen() {
             aria-haspopup="dialog"
             className={cx(
               "inline-flex min-h-11 min-w-0 items-center justify-between gap-1 rounded-full border px-3.5 text-sm font-medium md:col-start-2 md:row-start-2 md:max-w-48",
-              owner ? "border-transparent bg-pine-soft text-pine-deep" : "border-line-strong bg-surface text-ink",
+              owner ? "border-transparent bg-pine-soft text-pine-ink" : "border-line-strong bg-surface text-ink",
             )}
           >
             <span className="truncate">{ownerName ?? "المسؤول"}</span>

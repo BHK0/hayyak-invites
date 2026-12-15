@@ -36,7 +36,7 @@ function EventHeader() {
         <span className="rounded-full bg-white/10 px-3 py-0.5 font-medium text-white">{countdownText(daysLeft())}</span>
       </div>
       <div className="mt-4 flex flex-wrap gap-2">
-        <Link to="/inbox" className="inline-flex min-h-11 items-center gap-2 rounded-full bg-pine-soft px-4 text-sm font-semibold text-rail hover:bg-white">
+        <Link to="/inbox" className="inline-flex min-h-11 items-center gap-2 rounded-full bg-[#dff2e9] px-4 text-sm font-semibold text-[#102d25] hover:bg-white">
           <MessagesSquare className="size-4" aria-hidden />
           المحادثات
         </Link>
@@ -287,7 +287,7 @@ export function DashboardScreen() {
             <Panel className="divide-y divide-line overflow-hidden">
               <StatusRow
                 to="/inbox"
-                tone={d.unreadConversations ? "bg-pine text-white" : "bg-pine-soft text-pine"}
+                tone={d.unreadConversations ? "bg-pine text-on-pine" : "bg-pine-soft text-pine"}
                 icon={<MessagesSquare className="size-5" />}
                 title={
                   d.unreadConversations ? (

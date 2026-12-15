@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AlertTriangle, ChevronDown, ClipboardList, FlaskConical, Info, Link2, LogOut, MessageCircleReply, MessagesSquare, OctagonAlert, Pencil, Plus, RefreshCw, ShieldCheck, Table2, Trash2, UserRound, Users } from "lucide-react";
+import { AlertTriangle, ChevronDown, ClipboardList, FlaskConical, Info, Link2, LogOut, MessageCircleReply, MessagesSquare, OctagonAlert, Palette, Pencil, Plus, RefreshCw, ShieldCheck, Table2, Trash2, UserRound, Users } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import { Avatar, Badge, Button, ConfirmSheet, EmailText, Field, IconButton, PageHeader, Panel, Sheet, Spinner, Switch } from "../components/ui";
 import { useRun, useToast } from "../components/toast";
+import { ThemeChoice } from "../components/ThemeToggle";
 import { cx, formatAgo, formatDateTime } from "../lib/format";
 import type { AccountEvent, AllowedEmail, Assignee, AuditEntry, DryRunResult, Role, Settings, TestRecipient } from "../lib/types";
 import { campaignsText, guestsText, messagesText } from "../lib/arabic";
@@ -20,6 +21,7 @@ const SECTIONS = {
   reply: { label: "الرد التلقائي", icon: MessageCircleReply, admin: true },
   sheet: { label: "جدول البيانات", icon: Table2, admin: true },
   audit: { label: "سجل العمليات", icon: ClipboardList, admin: true },
+  appearance: { label: "المظهر", icon: Palette, admin: false },
   profile: { label: "حسابك", icon: UserRound, admin: false },
 } as const;
 
@@ -84,6 +86,11 @@ export function SettingsScreen() {
           {isAdmin && <AutoReplySection />}
           {isAdmin && <SheetSection />}
           {isAdmin && <AuditSection />}
+          <Section id="appearance" sub="على هذا الجهاز فقط">
+            <Panel className="p-4">
+              <ThemeChoice />
+            </Panel>
+          </Section>
           <Section id="profile">
             <Panel className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
               <div className="min-w-0 flex-1">

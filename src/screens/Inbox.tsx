@@ -74,7 +74,7 @@ function WaChip({ active, onClick, count, children }: { active: boolean; onClick
       aria-pressed={active}
       className={cx(
         "inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[14.5px] whitespace-nowrap transition-colors",
-        active ? "bg-wa-chip font-medium text-wa-chip-ink" : "bg-wa-field text-[#54656f] hover:bg-[#e7eaed]",
+        active ? "bg-wa-chip font-medium text-wa-chip-ink" : "bg-wa-field text-wa-icon hover:bg-wa-field-hover",
       )}
     >
       {children}
@@ -101,8 +101,8 @@ export function InboxScreen() {
   const filtered = !!search.trim() || filter.kind !== "all";
 
   return (
-    <div className="wa h-full bg-white lg:grid lg:grid-cols-[minmax(340px,400px)_minmax(0,1fr)] xl:grid-cols-[440px_minmax(0,1fr)]">
-      <div className={cx("flex h-full min-h-0 flex-col bg-white lg:border-e lg:border-wa-line", id && "hidden lg:flex")}>
+    <div className="wa h-full bg-wa-panel lg:grid lg:grid-cols-[minmax(340px,400px)_minmax(0,1fr)] xl:grid-cols-[440px_minmax(0,1fr)]">
+      <div className={cx("flex h-full min-h-0 flex-col bg-wa-panel lg:border-e lg:border-wa-line", id && "hidden lg:flex")}>
         <header className="flex min-h-14 shrink-0 items-center px-4 pt-2 lg:min-h-[60px] lg:pt-0">
           <h1 className="text-[26px] leading-9 font-bold lg:text-[22px]">المحادثات</h1>
         </header>
@@ -112,7 +112,7 @@ export function InboxScreen() {
               <Search className="pointer-events-none absolute start-3.5 top-1/2 size-[18px] -translate-y-1/2 text-wa-2" aria-hidden />
               <input
                 type="search"
-                className="h-10 w-full rounded-full bg-wa-field ps-11 pe-4 text-[16px] text-wa-ink outline-none placeholder:text-wa-2 focus:bg-white focus:ring-2 focus:ring-wa lg:text-[15px]"
+                className="h-10 w-full rounded-full bg-wa-field ps-11 pe-4 text-[16px] text-wa-ink outline-none placeholder:text-wa-2 focus:bg-wa-panel focus:ring-2 focus:ring-wa lg:text-[15px]"
                 placeholder="ابحث بالاسم أو الرقم"
                 aria-label="بحث في المحادثات"
                 value={search}
@@ -192,7 +192,7 @@ export function InboxScreen() {
           ) : current ? (
             <ChatView key={current._id} c={current} onDelete={isAdmin ? () => setToDelete(current) : undefined} />
           ) : (
-            <div className="flex h-full flex-col bg-[#f7f5f3] lg:items-center lg:justify-center">
+            <div className="flex h-full flex-col bg-wa-backdrop lg:items-center lg:justify-center">
               {/* on phones the chat route hides the inbox-only header; this screen keeps it */}
               {isInbox && <InboxOnlyHeader className="lg:hidden" />}
               <div className="flex flex-1 items-center justify-center">
@@ -209,11 +209,11 @@ export function InboxScreen() {
             </div>
           )
         ) : (
-          <div className="flex h-full flex-col items-center justify-center bg-[#f7f5f3] px-8 text-center">
-            <span className="flex size-24 items-center justify-center rounded-full bg-white text-wa shadow-sm">
+          <div className="flex h-full flex-col items-center justify-center bg-wa-backdrop px-8 text-center">
+            <span className="flex size-24 items-center justify-center rounded-full bg-wa-panel text-wa shadow-sm">
               <MessagesSquare className="size-11" strokeWidth={1.4} aria-hidden />
             </span>
-            <p className="mt-6 text-[28px] leading-10 font-light text-[#41525d]">محادثات الضيوف</p>
+            <p className="mt-6 text-[28px] leading-10 font-light text-wa-ink-2">محادثات الضيوف</p>
             <p className="mt-2 max-w-md text-[15px] leading-6 text-wa-2">اختر محادثة من القائمة لقراءة رسائلها والرد عليها.</p>
           </div>
         )}
@@ -284,7 +284,7 @@ function SwipeToDelete({ children, onDelete }: { children: React.ReactNode; onDe
         حذف
       </button>
       <div
-        className={cx("relative bg-white", !dragging && "transition-transform duration-200")}
+        className={cx("relative bg-wa-panel", !dragging && "transition-transform duration-200")}
         style={{ transform: `translateX(${dx}px)`, touchAction: "pan-y" }}
         onTouchStart={(e) => {
           const t = e.touches[0];
@@ -336,8 +336,8 @@ const isOutState = (s: Message["status"] | undefined): s is OutState => !!s && s
 function Ticks({ state, className, onDark }: { state: OutState; className?: string; onDark?: boolean }) {
   const grey = onDark ? "text-white" : "text-wa-3";
   if (state === "queued" || state === "dispatching") return <Clock className={cx("size-[13px] shrink-0", grey, className)} aria-label={STATE_LABEL[state]} />;
-  if (state === "failed") return <CircleAlert className={cx("size-[14px] shrink-0 text-[#ea0038]", className)} aria-label={STATE_LABEL.failed} />;
-  if (state === "blocked") return <Ban className={cx("size-[13px] shrink-0 text-[#56605b]", className)} aria-label={STATE_LABEL.blocked} />;
+  if (state === "failed") return <CircleAlert className={cx("size-[14px] shrink-0 text-wa-danger", className)} aria-label={STATE_LABEL.failed} />;
+  if (state === "blocked") return <Ban className={cx("size-[13px] shrink-0 text-wa-3", className)} aria-label={STATE_LABEL.blocked} />;
   if (state === "uncertain") return <CircleHelp className={cx("size-[14px] shrink-0 text-warn", className)} aria-label={STATE_LABEL.uncertain} />;
   return (
     <svg
@@ -402,22 +402,22 @@ function ConversationRow({ c, active, showOwner }: { c: Conversation; active: bo
         <span className="flex items-baseline gap-2">
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
             <span className={cx("min-w-0 truncate text-[17px] leading-6 lg:text-[16px]", unread && "font-semibold")}>{titleOf(c)}</span>
-            {!c.guestId && <span className="shrink-0 rounded bg-wa-field px-1.5 text-[11px] leading-[18px] text-[#54656f]">ليس ضيفًا</span>}
-            {c.guestIsTest && <span className="shrink-0 rounded bg-brass-soft px-1.5 text-[11px] leading-[18px] text-[#6b4e12]">تجربة</span>}
+            {!c.guestId && <span className="shrink-0 rounded bg-wa-field px-1.5 text-[11px] leading-[18px] text-wa-icon">ليس ضيفًا</span>}
+            {c.guestIsTest && <span className="shrink-0 rounded bg-brass-soft px-1.5 text-[11px] leading-[18px] text-brass-ink">تجربة</span>}
           </span>
           <span className={cx("shrink-0 text-[12px] leading-4", unread ? "font-medium text-wa" : "text-wa-2")}>
             {c.lastMessageAt ? formatStamp(c.lastMessageAt) : ""}
           </span>
         </span>
         <span className="mt-0.5 flex items-center gap-2">
-          <span className={cx("flex min-w-0 flex-1 items-center gap-1 text-[14.5px] leading-5", unread ? "text-[#3b4a54]" : "text-wa-2")}>
+          <span className={cx("flex min-w-0 flex-1 items-center gap-1 text-[14.5px] leading-5", unread ? "text-wa-ink-2" : "text-wa-2")}>
             {c.lastDirection === "out" && isOutState(c.lastStatus) && <Ticks state={c.lastStatus} />}
             {Icon && <Icon className="size-4 shrink-0" aria-hidden />}
             <span className="truncate">{text || " "}</span>
           </span>
           {unread && (
             <span
-              className="min-w-5 shrink-0 rounded-full bg-wa px-1.5 text-center text-[12px] leading-5 font-semibold text-white tabular-nums"
+              className="min-w-5 shrink-0 rounded-full bg-wa px-1.5 text-center text-[12px] leading-5 font-semibold text-on-wa tabular-nums"
               aria-label={`${c.unreadCount} غير مقروءة`}
             >
               {c.unreadCount}
@@ -459,7 +459,7 @@ function senderName(m: Message): string | undefined {
   return undefined;
 }
 /** Each sender keeps one colour, as names do in a WhatsApp group. */
-const NAME_COLOURS = ["#0b7a5c", "#1f6fb2", "#a3408f", "#b05a12", "#6a4fb3", "#b23b55"];
+const NAME_COLOURS = [0, 1, 2, 3, 4, 5].map((i) => `var(--color-wa-name-${i})`);
 function nameColour(name: string): string {
   let h = 0;
   for (const ch of name) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
@@ -517,7 +517,7 @@ function Bubble({
           <Ticks state={m.status} onDark={where === "overlay"} />
           {/* a state WhatsApp has no tick for is also said in words */}
           {bad && (
-            <span className={cx("font-semibold", m.status === "failed" ? "text-[#c4002c]" : m.status === "uncertain" ? "text-warn" : "text-ink-2")}>
+            <span className={cx("font-semibold", m.status === "failed" ? "text-wa-danger" : m.status === "uncertain" ? "text-warn" : "text-ink-2")}>
               {STATE_LABEL[m.status]}
             </span>
           )}
@@ -538,7 +538,7 @@ function Bubble({
           {tools}
           {pill}
         </div>
-        <span className="mt-0.5 rounded-full bg-white/90 px-2 py-0.5 shadow-sm">{meta("row")}</span>
+        <span className="mt-0.5 rounded-full bg-wa-pill/90 px-2 py-0.5 shadow-sm">{meta("row")}</span>
       </div>
     );
   }
@@ -553,11 +553,11 @@ function Bubble({
           !out
             ? "bg-bubble-in shadow-[0_1px_0.5px_rgba(11,20,26,0.13)]"
             : blocked
-              ? "border border-dashed border-[#9aa39e] bg-[#eef0ee]"
+              ? "border border-dashed border-wa-held-line bg-wa-held"
               : "bg-bubble-out shadow-[0_1px_0.5px_rgba(11,20,26,0.13)]",
           first && !blocked && (out ? "rounded-tl-none" : "rounded-tr-none"),
           visual ? "w-[330px] p-[3px]" : rich ? "p-1.5" : "px-[9px] pt-1.5 pb-2",
-          m.status === "failed" && "ring-1 ring-[#ea0038]/45",
+          m.status === "failed" && "ring-1 ring-wa-danger/45",
           m.status === "uncertain" && "ring-1 ring-st-uncertain/70",
         )}
       >
@@ -565,7 +565,7 @@ function Bubble({
         {name && (
           <span
             className={cx("block text-[12.5px] leading-[18px] font-medium", rich && "px-1.5 pb-0.5")}
-            style={{ color: name === "رد تلقائي" ? "#667781" : nameColour(name) }}
+            style={{ color: name === "رد تلقائي" ? "var(--color-wa-2)" : nameColour(name) }}
           >
             {name}
           </span>
@@ -690,7 +690,7 @@ function MessageRow({
         it.first ? "pt-3" : "pt-0.5",
         marked && "pb-[22px]",
         flash && "wa-flash",
-        selected && "bg-[#008069]/[0.14]",
+        selected && "bg-wa-deep/14",
       )}
       style={{ touchAction: "pan-y" }}
       {...handlers}
@@ -708,7 +708,7 @@ function MessageRow({
       {canReply && dx !== 0 && (
         <span
           className={cx(
-            "pointer-events-none absolute top-1/2 flex size-8 items-center justify-center rounded-full bg-white/90 text-[#54656f] shadow-sm",
+            "pointer-events-none absolute top-1/2 flex size-8 items-center justify-center rounded-full bg-wa-pill/90 text-wa-icon shadow-sm",
             dx > 0 ? "left-3" : "right-3",
           )}
           style={{ opacity: Math.min(1, Math.abs(dx) / 50), transform: `translateY(-50%) scale(${0.6 + Math.min(0.4, Math.abs(dx) / 125)})` }}
@@ -1169,12 +1169,12 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
       : canTemplate
         ? "نافذة الرد مغلقة · قالب فقط"
         : "نافذة الرد مغلقة";
-  const iconButton = "inline-flex size-[46px] shrink-0 items-center justify-center rounded-full text-[#54656f] hover:text-wa-ink disabled:opacity-35";
+  const iconButton = "inline-flex size-[46px] shrink-0 items-center justify-center rounded-full text-wa-icon hover:text-wa-ink disabled:opacity-35";
   const shadow = "shadow-[0_1px_0.5px_rgba(11,20,26,0.13)]";
 
   return (
     <div className="wa-wallpaper flex h-full flex-col">
-      <header className="relative z-20 flex min-h-[58px] shrink-0 items-center gap-1 border-b border-wa-line bg-white ps-1 pe-1 lg:min-h-[60px] lg:ps-4">
+      <header className="relative z-20 flex min-h-[58px] shrink-0 items-center gap-1 border-b border-wa-line bg-wa-header ps-1 pe-1 lg:min-h-[60px] lg:ps-4">
         <button
           type="button"
           onClick={() => nav("/inbox")}
@@ -1189,9 +1189,9 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
             <span className="flex min-w-0 items-center gap-1.5">
               {/* a long name wraps to a second line: the family name at its end is what tells guests apart */}
               <span className="line-clamp-2 text-[16.5px] leading-[21px] font-medium [overflow-wrap:anywhere]">{titleOf(c)}</span>
-              {c.guestIsTest && <span className="shrink-0 rounded bg-brass-soft px-1.5 text-[11px] leading-[18px] text-[#6b4e12]">تجربة</span>}
-              {rsvp === "confirmed" && <span className="shrink-0 rounded bg-[#d9fdd3] px-1.5 text-[11px] leading-[18px] font-medium text-[#15603e]">أكّد</span>}
-              {rsvp === "declined" && <span className="shrink-0 rounded bg-[#fde8ea] px-1.5 text-[11px] leading-[18px] font-medium text-[#b3261e]">اعتذر</span>}
+              {c.guestIsTest && <span className="shrink-0 rounded bg-brass-soft px-1.5 text-[11px] leading-[18px] text-brass-ink">تجربة</span>}
+              {rsvp === "confirmed" && <span className="shrink-0 rounded bg-wa-chip px-1.5 text-[11px] leading-[18px] font-medium text-wa-chip-ink">أكّد</span>}
+              {rsvp === "declined" && <span className="shrink-0 rounded bg-wa-danger-soft px-1.5 text-[11px] leading-[18px] font-medium text-wa-danger">اعتذر</span>}
             </span>
             <span className="block truncate text-[12.5px] leading-[18px] text-wa-2">
               <span className={cx(open && !testBlocked && "text-wa-deep")}>{windowText}</span>
@@ -1215,7 +1215,7 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
             <button type="button" className="fixed inset-0 z-30 cursor-default" aria-label="إغلاق القائمة" onClick={() => setMenuOpen(false)} />
             <div
               role="menu"
-              className="anim-pop absolute end-2 top-[52px] z-40 min-w-52 origin-top-left rounded-xl bg-white py-2 shadow-[0_2px_5px_rgba(11,20,26,0.26),0_2px_10px_rgba(11,20,26,0.16)]"
+              className="anim-pop absolute end-2 top-[52px] z-40 min-w-52 origin-top-left rounded-xl bg-wa-menu py-2 shadow-[0_2px_5px_rgba(11,20,26,0.26),0_2px_10px_rgba(11,20,26,0.16)]"
             >
               <MenuItem
                 icon={<Info className="size-5" />}
@@ -1295,18 +1295,18 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
               <Spinner className="size-6 text-wa-2" />
             </div>
           ) : messages.length === 0 ? (
-            <p className={cx("mx-auto mt-10 w-fit rounded-lg bg-white/95 px-3 py-1.5 text-center text-[13px] text-wa-2", shadow)}>لا رسائل في هذه المحادثة بعد.</p>
+            <p className={cx("mx-auto mt-10 w-fit rounded-lg bg-wa-pill/95 px-3 py-1.5 text-center text-[13px] text-wa-2", shadow)}>لا رسائل في هذه المحادثة بعد.</p>
           ) : (
             <div ref={content} className="px-[18px] pt-1 pb-2 lg:px-[6%]">
               {days.map((d) => (
                 <section key={d.key}>
-                  <p className={cx("sticky top-1.5 z-10 mx-auto my-3 w-fit rounded-lg bg-white/95 px-3 py-[5px] text-[12.5px] leading-[17px] text-[#54656f]", shadow)}>
+                  <p className={cx("sticky top-1.5 z-10 mx-auto my-3 w-fit rounded-lg bg-wa-pill/95 px-3 py-[5px] text-[12.5px] leading-[17px] text-wa-icon", shadow)}>
                     {d.label}
                   </p>
                   {d.rows.map((it) =>
                     it.kind === "unread" ? (
-                      <div key={it.key} ref={unreadMark} className="-mx-[18px] my-3 bg-white/55 py-1.5 text-center lg:-mx-[6.82%]">
-                        <span className={cx("inline-block rounded-full bg-white px-4 py-1 text-[12.5px] leading-[17px] text-[#54656f]", shadow)}>{unreadText(it.count)}</span>
+                      <div key={it.key} ref={unreadMark} className="-mx-[18px] my-3 bg-wa-pill/55 py-1.5 text-center lg:-mx-[6.82%]">
+                        <span className={cx("inline-block rounded-full bg-wa-pill px-4 py-1 text-[12.5px] leading-[17px] text-wa-icon", shadow)}>{unreadText(it.count)}</span>
                       </div>
                     ) : (
                       <MessageRow
@@ -1335,7 +1335,7 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
           <button
             type="button"
             onClick={() => toEnd(true)}
-            className="absolute bottom-3 left-3 flex size-10 items-center justify-center rounded-full bg-white text-[#54656f] shadow-[0_1px_1px_rgba(11,20,26,0.06),0_2px_5px_rgba(11,20,26,0.2)] lg:left-5"
+            className="absolute bottom-3 left-3 flex size-10 items-center justify-center rounded-full bg-wa-menu text-wa-icon shadow-[0_1px_1px_rgba(11,20,26,0.06),0_2px_5px_rgba(11,20,26,0.2)] lg:left-5"
             aria-label="الانتقال إلى آخر رسالة"
           >
             <ChevronDown className="size-6" />
@@ -1347,19 +1347,19 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
         {emojiBox && open && (
           <>
             <button type="button" className="fixed inset-0 z-30 cursor-default" aria-label="إغلاق الرموز" onClick={() => setEmojiBox(false)} />
-            <div className="anim-pop absolute start-4 bottom-full z-40 mb-2 max-h-[340px] w-[372px] overflow-y-auto rounded-2xl bg-white p-3 shadow-[0_2px_5px_rgba(11,20,26,0.26),0_2px_10px_rgba(11,20,26,0.16)]">
+            <div className="anim-pop absolute start-4 bottom-full z-40 mb-2 max-h-[340px] w-[372px] overflow-y-auto rounded-2xl bg-wa-menu p-3 shadow-[0_2px_5px_rgba(11,20,26,0.26),0_2px_10px_rgba(11,20,26,0.16)]">
               <EmojiGrid onPick={insertEmoji} />
             </div>
           </>
         )}
         {testBlocked && open && (
-          <p role="status" className="mx-2 mb-1.5 flex items-start gap-2 rounded-xl bg-brass-soft px-3 py-2 text-[13px] leading-5 font-medium text-[#5e430f] shadow-sm lg:mx-4">
+          <p role="status" className="mx-2 mb-1.5 flex items-start gap-2 rounded-xl bg-brass-soft px-3 py-2 text-[13px] leading-5 font-medium text-brass-ink shadow-sm lg:mx-4">
             <FlaskConical className="mt-0.5 size-4 shrink-0 text-brass" aria-hidden />
             وضع التجربة مفعّل: الإرسال إلى هذا الرقم متوقف.
           </p>
         )}
         {open && file && (
-          <div className={cx("mx-1.5 mb-1.5 flex items-center gap-2.5 rounded-2xl bg-white py-2 ps-2.5 pe-1 lg:mx-4", shadow)}>
+          <div className={cx("mx-1.5 mb-1.5 flex items-center gap-2.5 rounded-2xl bg-wa-composer py-2 ps-2.5 pe-1 lg:mx-4", shadow)}>
             {thumb ? (
               <img src={thumb} alt="" className="size-11 shrink-0 rounded-lg object-cover" />
             ) : (
@@ -1393,14 +1393,14 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
                 e.target.value = "";
               }}
             />
-            <div className={cx("min-w-0 flex-1 rounded-[23px] bg-white", shadow)}>
+            <div className={cx("min-w-0 flex-1 rounded-[23px] bg-wa-composer", shadow)}>
               {replyTo && <ReplyBar q={quoteOf(replyTo)} name={guestName} onCancel={() => setReplyTo(null)} />}
               <div className="flex min-h-[46px] items-end">
               <button
                 type="button"
                 disabled={testBlocked}
                 onClick={() => setEmojiBox((v) => !v)}
-                className="hidden size-[46px] shrink-0 items-center justify-center rounded-full text-[#54656f] hover:text-wa-ink disabled:opacity-35 lg:inline-flex"
+                className="hidden size-[46px] shrink-0 items-center justify-center rounded-full text-wa-icon hover:text-wa-ink disabled:opacity-35 lg:inline-flex"
                 aria-label="رموز تعبيرية"
                 aria-expanded={emojiBox}
                 title="رموز تعبيرية"
@@ -1468,9 +1468,9 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
               }}
               disabled={testBlocked || (!text.trim() && !file)}
               className={cx(
-                "inline-flex size-[46px] shrink-0 items-center justify-center rounded-full text-white",
+                "inline-flex size-[46px] shrink-0 items-center justify-center rounded-full",
                 shadow,
-                testBlocked ? "bg-[#a9b4ba]" : "bg-wa",
+                testBlocked ? "bg-wa-disabled text-white" : "bg-wa text-on-wa",
               )}
               aria-label="إرسال"
             >
@@ -1479,7 +1479,7 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
           </div>
         ) : testBlocked ? (
           // window closed AND test mode: one notice, no template offer beside a button that would not work
-          <p role="status" className="mx-2 mb-2 flex items-start gap-2 rounded-xl bg-brass-soft px-3 py-2.5 text-[14px] leading-6 text-[#5e430f] shadow-sm lg:mx-4">
+          <p role="status" className="mx-2 mb-2 flex items-start gap-2 rounded-xl bg-brass-soft px-3 py-2.5 text-[14px] leading-6 text-brass-ink shadow-sm lg:mx-4">
             <FlaskConical className="mt-1 size-4 shrink-0 text-brass" aria-hidden />
             <span>
               <span className="block font-medium">وضع التجربة مفعّل: الإرسال إلى هذا الرقم متوقف.</span>
@@ -1492,7 +1492,7 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
           </p>
         ) : (
           // where WhatsApp says "you can't send messages here": why, and the one thing that works
-          <div className="border-t border-wa-line bg-white px-4 py-3 text-center">
+          <div className="border-t border-wa-line bg-wa-header px-4 py-3 text-center">
             <p className="mx-auto max-w-lg text-[13.5px] leading-[21px] text-wa-2">
               <Lock className="me-1 mb-0.5 inline size-3.5" aria-hidden />
               {(c.lastInboundAt
@@ -1503,7 +1503,7 @@ function ChatView({ c, onDelete }: { c: Conversation; onDelete?: () => void }) {
               <button
                 type="button"
                 onClick={() => setTplOpen(true)}
-                className="mt-2.5 inline-flex min-h-10 items-center gap-2 rounded-full bg-wa px-5 text-[15px] font-medium text-white hover:bg-[#189a57]"
+                className="mt-2.5 inline-flex min-h-10 items-center gap-2 rounded-full bg-wa px-5 text-[15px] font-medium text-on-wa hover:bg-wa/90"
               >
                 <FileText className="size-[18px]" aria-hidden />
                 إرسال قالب
@@ -1615,10 +1615,10 @@ function MenuItem({
       onClick={onClick}
       className={cx(
         "flex min-h-11 w-full items-center gap-3 px-4 text-start text-[15px] hover:bg-wa-hover disabled:opacity-40",
-        danger ? "text-[#c4002c]" : "text-wa-ink",
+        danger ? "text-wa-danger" : "text-wa-ink",
       )}
     >
-      <span className={danger ? "" : "text-[#54656f]"}>{icon}</span>
+      <span className={danger ? "" : "text-wa-icon"}>{icon}</span>
       {children}
     </button>
   );
@@ -1655,16 +1655,16 @@ function ChatInfoSheet({
           <p className="num text-[16px] leading-6 text-wa-2">{toLocalPhone(c.phone)}</p>
           {(c.guestIsTest || !c.guestId) && (
             <p className="mt-1.5 flex flex-wrap justify-center gap-1.5">
-              {c.guestIsTest && <span className="rounded bg-brass-soft px-2 text-[12px] leading-6 text-[#6b4e12]">تجربة</span>}
-              {!c.guestId && <span className="rounded bg-wa-field px-2 text-[12px] leading-6 text-[#54656f]">ليس في قائمة الضيوف</span>}
+              {c.guestIsTest && <span className="rounded bg-brass-soft px-2 text-[12px] leading-6 text-brass-ink">تجربة</span>}
+              {!c.guestId && <span className="rounded bg-wa-field px-2 text-[12px] leading-6 text-wa-icon">ليس في قائمة الضيوف</span>}
             </p>
           )}
         </div>
         {c.guestId && (
           <div className="mb-4 rounded-2xl bg-wa-field p-3.5">
-            <p className="mb-2.5 flex items-baseline justify-between gap-3 text-[14.5px] font-medium text-[#3b4a54]">
+            <p className="mb-2.5 flex items-baseline justify-between gap-3 text-[14.5px] font-medium text-wa-ink-2">
               <span>رد الضيف</span>
-              <span className={cx("text-[13.5px]", rsvp === "confirmed" ? "text-[#0f7a4d]" : rsvp === "declined" ? "text-[#b3261e]" : "font-normal text-wa-2")}>
+              <span className={cx("text-[13.5px]", rsvp === "confirmed" ? "text-wa-ok" : rsvp === "declined" ? "text-wa-danger" : "font-normal text-wa-2")}>
                 {rsvp === "confirmed" ? "أكّد الحضور" : rsvp === "declined" ? "اعتذر" : "لم يردّ بعد"}
               </span>
             </p>
@@ -1687,7 +1687,7 @@ function ChatInfoSheet({
               onClose();
               onDelete();
             }}
-            className="mt-2 flex min-h-12 w-full items-center gap-3 rounded-lg px-1 text-[15.5px] text-[#c4002c] hover:bg-[#fdecef]"
+            className="mt-2 flex min-h-12 w-full items-center gap-3 rounded-lg px-1 text-[15.5px] text-wa-danger hover:bg-wa-danger-soft"
           >
             <Trash2 className="size-5" aria-hidden />
             حذف المحادثة

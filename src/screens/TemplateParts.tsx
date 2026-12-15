@@ -114,7 +114,7 @@ export function HeaderEditor({
               onClick={() => pick(f)}
               className={cx(
                 "flex min-h-11 items-center justify-center gap-1.5 rounded-lg border px-2 text-[14px] transition-colors",
-                on ? "border-pine bg-pine font-semibold text-white" : "border-line-strong bg-surface text-ink-2 hover:bg-sunk",
+                on ? "border-pine bg-pine font-semibold text-on-pine" : "border-line-strong bg-surface text-ink-2 hover:bg-sunk",
               )}
             >
               <Icon className="size-4 shrink-0" aria-hidden />
@@ -366,7 +366,7 @@ export function ButtonsEditor({
           <div key={i} className="rounded-xl border border-line p-3">
             <div className="mb-2 flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink-2">
-                <Icon className="size-4 text-[#027eb5]" aria-hidden />
+                <Icon className="size-4 text-wa-link" aria-hidden />
                 {BUTTON_TYPE_LABEL[kind]}
               </span>
               <IconButton label="حذف الزر" className="-my-2 -me-2" onClick={() => onChange(buttons.filter((_, j) => j !== i))}>
@@ -475,7 +475,7 @@ export function HeaderSummary({ header }: { header: TemplateHeader }): ReactNode
   const l = header.location;
   return (
     <span className="flex items-start gap-2 text-[15px]">
-      <Icon className="mt-1 size-4 shrink-0 text-[#027eb5]" aria-hidden />
+      <Icon className="mt-1 size-4 shrink-0 text-wa-link" aria-hidden />
       <span className="min-w-0">
         <span className="font-medium">{HEADER_LABEL[header.format]}</span>
         {header.format === "TEXT" && header.text && (

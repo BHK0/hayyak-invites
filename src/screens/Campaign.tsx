@@ -272,7 +272,7 @@ export function CampaignScreen() {
               </div>
             )}
             {isAdmin && lockedByTestMode && (c.status === "paused" || retryable > 0) && (
-              <p className="mt-4 rounded-lg bg-brass-soft px-3 py-2.5 text-[14px] leading-6 text-[#5e430f]">
+              <p className="mt-4 rounded-lg bg-brass-soft px-3 py-2.5 text-[14px] leading-6 text-brass-ink">
                 وضع التجربة مفعّل، فلا يمكن استئناف هذه الحملة الحقيقية ولا إعادة إرسال رسائلها. أوقف وضع التجربة أولًا من الإعدادات.
               </p>
             )}

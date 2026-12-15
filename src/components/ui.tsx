@@ -18,13 +18,13 @@ import { TONE_CLASS, TONE_DOT, type Tone } from "../lib/labels";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger" | "dangerSolid" | "quiet";
 const VARIANT: Record<Variant, string> = {
-  primary: "bg-pine text-white hover:bg-pine-deep active:bg-pine-deep disabled:bg-pine/45",
+  primary: "bg-pine text-on-pine hover:bg-pine-deep active:bg-pine-deep disabled:bg-pine/45",
   secondary:
     "bg-surface text-ink border border-line-strong hover:border-pine/50 hover:bg-pine-soft/40 disabled:text-muted",
   ghost: "text-pine hover:bg-pine-soft disabled:text-muted",
   quiet: "text-ink-2 hover:bg-sunk disabled:text-muted",
   danger: "bg-surface text-no border border-no/35 hover:bg-no-soft disabled:opacity-50",
-  dangerSolid: "bg-no text-white hover:bg-[#8d3632] disabled:bg-no/40",
+  dangerSolid: "bg-no-solid text-white hover:bg-no-solid-deep disabled:bg-no-solid/40",
 };
 
 export function Button({
@@ -122,13 +122,13 @@ export function Chip({
       className={cx(
         "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-4 text-[14px] whitespace-nowrap transition-colors",
         active
-          ? "border-pine bg-pine text-white"
+          ? "border-pine bg-pine text-on-pine"
           : "border-line-strong bg-surface text-ink-2 hover:border-pine/50",
       )}
     >
       {children}
       {count !== undefined && (
-        <span className={cx("num text-[12px]", active ? "text-white/80" : "text-muted")}>{count}</span>
+        <span className={cx("num text-[12px]", active ? "text-on-pine/80" : "text-muted")}>{count}</span>
       )}
     </button>
   );
@@ -400,7 +400,7 @@ export function Sheet({
   if (!open) return null;
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-end justify-center md:items-center md:p-6">
-      <div className="anim-fade absolute inset-0 bg-ink/40" onClick={onClose} aria-hidden />
+      <div className="anim-fade absolute inset-0 bg-scrim" onClick={onClose} aria-hidden />
       <div
         ref={panel}
         tabIndex={-1}
