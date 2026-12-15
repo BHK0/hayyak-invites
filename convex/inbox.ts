@@ -27,6 +27,7 @@ import { inFlightLive } from "./settings";
 import { TEMPLATE_UNCONFIRMED } from "./lib/templateContent";
 import { classifyUpload, MAX_CAPTION } from "./lib/media";
 import { conversationTick, syncPhoneTicks } from "./lib/ticks";
+import { filterChats } from "./lib/listFilters";
 
 const vScope = v.union(v.literal("all"), v.literal("none"), v.object({ assigneeId: v.id("assignees") }));
 const vFilter = v.union(
@@ -100,34 +101,22 @@ async function visibleConversations(ctx: QueryCtx, scope: InboxScope): Promise<R
   return out;
 }
 
+/** The chat-list rows with their ticks (stored on the conversation by lib/ticks.ts: no message history is read). */
+async function withTicks(ctx: QueryCtx, rows: Row[]) {
+  return await Promise.all(
+    rows.map(async ({ conv, ...c }) => {
+      const tick = await conversationTick(ctx, conv);
+      return { ...c, lastDirection: tick.direction, lastStatus: tick.status };
+    }),
+  );
+}
+
 export const conversations = query({
   args: { search: v.optional(v.string()), filter: v.optional(vFilter) },
   handler: async (ctx, { search, filter }) => {
     const me = await requireInboxAccess(ctx);
-    let out = await visibleConversations(ctx, me.scope);
-    if (filter?.kind === "unread") out = out.filter((c) => c.unreadCount > 0);
-    if (filter?.kind === "category") out = out.filter((c) => c.guestCategory === filter.category);
-    if (filter?.kind === "mine") out = me.assignee ? out.filter((c) => c.assigneeId === me.assignee!.id) : [];
-    if (filter?.kind === "assignee") out = out.filter((c) => c.assigneeId === filter.assigneeId);
-    const s = (search ?? "").trim();
-    if (s) {
-      const digits = s.replace(/\D/g, "");
-      out = out.filter(
-        (c) =>
-          (c.guestName ?? "").includes(s) ||
-          (c.profileName ?? "").includes(s) ||
-          c.lastPreview.includes(s) ||
-          (digits.length >= 3 && (c.phone.includes(digits) || ("0" + c.phone.slice(3)).includes(digits))),
-      );
-    }
-    // The list shows the latest message the way WhatsApp does: ticks before a message we sent (stored on
-    // the conversation by lib/ticks.ts, so this live query never reads message history).
-    return await Promise.all(
-      out.map(async ({ conv, ...c }) => {
-        const tick = await conversationTick(ctx, conv);
-        return { ...c, lastDirection: tick.direction, lastStatus: tick.status };
-      }),
-    );
+    const rows = await visibleConversations(ctx, me.scope);
+    return await withTicks(ctx, filterChats(rows, search, filter, me.assignee?.id ?? null));
   },
 });
 
@@ -135,39 +124,78 @@ export const conversations = query({
  * WhatsApp-style chips: all, unread, [mine — staff linked to an owner], each category with at least one
  * conversation (fixed order), [admin: every OTHER owner]. Inbox accounts get all, unread and categories.
  */
+/**
+ * The chip row and the test-mode banner of the inbox, from the rows the caller may see.
+ */
+async function inboxChips(ctx: QueryCtx, me: Awaited<ReturnType<typeof requireInboxAccess>>, rows: Row[]) {
+  const chips: {
+    kind: "all" | "unread" | "mine" | "category" | "assignee";
+    category?: string;
+    assigneeId?: Id<"assignees">;
+    name?: string;
+    count: number;
+  }[] = [
+    { kind: "all", count: rows.length },
+    { kind: "unread", count: rows.filter((c) => c.unreadCount > 0).length },
+  ];
+  const staff = me.role !== "inbox";
+  if (staff && me.assignee) {
+    chips.push({ kind: "mine", assigneeId: me.assignee.id, name: me.assignee.name, count: rows.filter((c) => c.assigneeId === me.assignee!.id).length });
+  }
+  for (const category of CATEGORIES) {
+    const n = rows.filter((c) => c.guestCategory === category).length;
+    if (n > 0) chips.push({ kind: "category", category, count: n });
+  }
+  if (me.role === "admin") {
+    for (const a of await listAssignees(ctx)) {
+      if (me.assignee && a._id === me.assignee.id) continue;
+      chips.push({ kind: "assignee", assigneeId: a._id, name: a.name, count: rows.filter((c) => c.assigneeId === a._id).length });
+    }
+  }
+  // Inbox-only accounts cannot call settings.get: the test-mode banner data comes with the chips.
+  const settings = await ctx.db.query("settings").first();
+  const testMode = isTestModeOn(settings?.testMode);
+  return { chips, testMode, testModeSettling: testMode ? await inFlightLive(ctx) : 0 };
+}
+
 export const filters = query({
   args: {},
   handler: async (ctx) => {
     const me = await requireInboxAccess(ctx);
+    return await inboxChips(ctx, me, await visibleConversations(ctx, me.scope));
+  },
+});
+
+/**
+ * Everything the inbox shows, in ONE live query: every visible chat (unfiltered; the app filters and
+ * searches them itself with lib/listFilters.ts), the chips and the test-mode banner. One read per change
+ * instead of one per open list, chip row and keystroke.
+ */
+export const overview = query({
+  args: {},
+  handler: async (ctx) => {
+    const me = await requireInboxAccess(ctx);
     const rows = await visibleConversations(ctx, me.scope);
-    const chips: {
-      kind: "all" | "unread" | "mine" | "category" | "assignee";
-      category?: string;
-      assigneeId?: Id<"assignees">;
-      name?: string;
-      count: number;
-    }[] = [
-      { kind: "all", count: rows.length },
-      { kind: "unread", count: rows.filter((c) => c.unreadCount > 0).length },
-    ];
-    const staff = me.role !== "inbox";
-    if (staff && me.assignee) {
-      chips.push({ kind: "mine", assigneeId: me.assignee.id, name: me.assignee.name, count: rows.filter((c) => c.assigneeId === me.assignee!.id).length });
-    }
-    for (const category of CATEGORIES) {
-      const n = rows.filter((c) => c.guestCategory === category).length;
-      if (n > 0) chips.push({ kind: "category", category, count: n });
-    }
-    if (me.role === "admin") {
-      for (const a of await listAssignees(ctx)) {
-        if (me.assignee && a._id === me.assignee.id) continue;
-        chips.push({ kind: "assignee", assigneeId: a._id, name: a.name, count: rows.filter((c) => c.assigneeId === a._id).length });
-      }
-    }
-    // Inbox-only accounts cannot call settings.get: the test-mode banner data comes with the chips.
-    const settings = await ctx.db.query("settings").first();
-    const testMode = isTestModeOn(settings?.testMode);
-    return { chips, testMode, testModeSettling: testMode ? await inFlightLive(ctx) : 0 };
+    const [conversations, chips] = await Promise.all([withTicks(ctx, rows), inboxChips(ctx, me, rows)]);
+    return { conversations, ...chips, mine: me.assignee?.id ?? null };
+  },
+});
+
+/**
+ * The unread badge of the tab bar (shown on every page). Reads only the chats that have unread messages
+ * (index by_unread), never the whole inbox.
+ */
+export const unread = query({
+  args: {},
+  handler: async (ctx) => {
+    const me = await requireInboxAccess(ctx);
+    const rows = await ctx.db
+      .query("conversations")
+      .withIndex("by_unread", (q) => q.gt("unreadCount", 0))
+      .collect();
+    let n = 0;
+    for (const c of rows) if (await conversationInScope(ctx, c, me.scope)) n++;
+    return n;
   },
 });
 

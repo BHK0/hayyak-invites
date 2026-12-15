@@ -170,7 +170,7 @@ async function handleInbound(ctx: MutationCtx, m: InboundMessage, opts: ApplyOpt
   // Meta keeps the file only for a while: copy it into our storage now (reading from Meta, nothing is sent).
   if (m.media?.waMediaId && !opts.noSend) await ctx.scheduler.runAfter(0, internal.whatsapp.media.fetchInbound, { messageId });
   if (quiet) await restorePreview(ctx, conv._id);
-  await syncPhoneTicks(ctx, m.phone);
+  await syncPhoneTicks(ctx, m.phone, { guests: false }); // an incoming message is never an invitation
 
   if ((m.kind === "button" || m.kind === "interactive") && guest) {
     await handleRsvpPress(ctx, guest, m, opts);
@@ -273,7 +273,7 @@ async function handleStatus(ctx: MutationCtx, s: StatusEvent) {
     if (s.pricingCategory) patch.pricingCategory = s.pricingCategory;
     if (s.billable !== undefined) patch.billable = s.billable;
     if (Object.keys(patch).length) await ctx.db.patch(msg._id, patch);
-    if (ns) await syncPhoneTicks(ctx, msg.phone);
+    if (ns) await syncPhoneTicks(ctx, msg.phone, { guests: msg.direction === "out" && !!msg.templateId });
     // A real template message that failed (or one that turned out delivered after all): the guest's
     // "sent" mark for that message type and the sheet follow.
     if (ns && msg.direction === "out" && msg.templateId && !msg.isTest && (ns === "failed" || msg.status === "failed")) {

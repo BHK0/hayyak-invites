@@ -221,6 +221,8 @@ export function createMockBackend(params: URLSearchParams): Backend {
         };
       }, []),
 
+    useUnreadCount: () => useDerived(() => db.conversations.filter((c) => c.unreadCount > 0).length, []),
+
     useGuests: (f) =>
       useDerived(() => {
         const q = f.search?.trim();

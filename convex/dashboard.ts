@@ -53,14 +53,20 @@ export const get = query({
         else s.noAnswer++;
       }
     }
-    const conversations = await ctx.db.query("conversations").collect();
+    // Only the chats with unread messages are read (index by_unread), not the whole inbox.
+    const unreadConversations = (
+      await ctx.db
+        .query("conversations")
+        .withIndex("by_unread", (q) => q.gt("unreadCount", 0))
+        .collect()
+    ).length;
     const settings = await ctx.db.query("settings").first();
     return {
       totals,
       byCategory: [...byCat.entries()].map(([category, c]) => ({ category, ...c })),
       byAssignee: owners.map((a) => ({ assigneeId: a._id, name: a.name, ...byOwner.get(a._id)! })),
       unassigned,
-      unreadConversations: conversations.filter((c) => c.unreadCount > 0).length,
+      unreadConversations,
       testMode: isTestModeOn(settings?.testMode),
       account: await accountState(ctx),
     };

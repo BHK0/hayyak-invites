@@ -98,6 +98,8 @@ describe("every public function checks access", () => {
   const INBOX_ALLOWED = [
     "inbox.ts:conversations",
     "inbox.ts:filters",
+    "inbox.ts:overview",
+    "inbox.ts:unread",
     "inbox.ts:conversation",
     "inbox.ts:messages",
     "inbox.ts:messageEvents",

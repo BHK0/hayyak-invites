@@ -94,13 +94,28 @@ export async function conversationTick(ctx: QueryCtx, c: Doc<"conversations">): 
 
 const sameTick = (a: object | undefined, b: object) => JSON.stringify(a ?? null) === JSON.stringify(b);
 
-/** Recompute and store the ticks of one number's conversation and guest(s). Call after a message write. */
-export async function syncPhoneTicks(ctx: MutationCtx, phone: string, invitation?: Set<string>) {
-  const rows = await latestMessages(ctx, phone, HISTORY);
+/**
+ * Recompute and store the ticks of one number's conversation and guest(s). Call after a message write.
+ * `guests: false` (a message that is not an outgoing template: an incoming message, a chat text, a file,
+ * a reaction) only updates the chat line: such a message cannot change the invitation tick.
+ */
+export async function syncPhoneTicks(ctx: MutationCtx, phone: string, opts: { guests?: boolean; invitation?: Set<string> } = {}) {
   const conv = await ctx.db
     .query("conversations")
     .withIndex("by_phone", (q) => q.eq("phone", phone))
     .unique();
+  if (opts.guests === false) {
+    if (!conv) return;
+    const rows = await ctx.db
+      .query("messages")
+      .withIndex("by_conversation", (q) => q.eq("conversationId", conv._id))
+      .order("desc")
+      .take(CHAT_LINE);
+    const tick = conversationTickFrom(rows);
+    if (!sameTick(conv.tick, tick)) await ctx.db.patch(conv._id, { tick });
+    return;
+  }
+  const rows = await latestMessages(ctx, phone, HISTORY);
   if (conv) {
     const tick = conversationTickFrom(rows.filter((m) => m.conversationId === conv._id));
     if (!sameTick(conv.tick, tick)) await ctx.db.patch(conv._id, { tick });
@@ -110,6 +125,6 @@ export async function syncPhoneTicks(ctx: MutationCtx, phone: string, invitation
     .withIndex("by_phone", (q) => q.eq("phone", phone))
     .collect();
   if (guests.length === 0) return;
-  const tick = inviteTickFrom(phone, rows, invitation ?? (await invitationTemplateIds(ctx)));
+  const tick = inviteTickFrom(phone, rows, opts.invitation ?? (await invitationTemplateIds(ctx)));
   for (const g of guests) if (!sameTick(g.inviteTick, tick)) await ctx.db.patch(g._id, { inviteTick: tick });
 }

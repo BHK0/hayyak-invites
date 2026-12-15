@@ -9,6 +9,7 @@ import { NOT_FOUND } from "../inbox";
 import { NOT_FOR_INBOX } from "../lib/access";
 import { CATEGORIES } from "../lib/categories";
 import { INITIAL_ASSIGNEES } from "../lib/assignees";
+import { filterChats, filterGuests } from "../lib/listFilters";
 
 const INBOX = "inbox@example.invalid";
 const CAT_A = "المدعوين الرئيسيين";
@@ -51,6 +52,53 @@ async function world(t: T) {
   });
   return { admin, inbox, owners: { o1, o2, o3, o4 }, guests: { g1, g2, g3 }, ids };
 }
+
+describe("one live inbox query (overview) and the light unread badge", () => {
+  it("overview gives what conversations and filters give; the app's filtering gives what the server's does", async () => {
+    const t = newT();
+    const w = await world(t);
+    await t.run(async (ctx) => ctx.db.patch(w.ids.g2.c, { unreadCount: 0 }));
+    for (const who of [w.admin, w.inbox]) {
+      const o = await who.query(api.inbox.overview, {});
+      expect(o.conversations).toEqual(await who.query(api.inbox.conversations, {}));
+      const f = await who.query(api.inbox.filters, {});
+      expect({ chips: o.chips, testMode: o.testMode, testModeSettling: o.testModeSettling }).toEqual(f);
+      const cases = [
+        { search: undefined, filter: { kind: "unread" as const } },
+        { search: undefined, filter: { kind: "category" as const, category: CAT_B } },
+        { search: undefined, filter: { kind: "mine" as const } },
+        { search: undefined, filter: { kind: "assignee" as const, assigneeId: w.owners.o2 } },
+        { search: "0500000003", filter: undefined },
+        { search: "مرحبا", filter: { kind: "all" as const } },
+        { search: "لا يوجد", filter: undefined },
+      ];
+      for (const c of cases) {
+        expect(filterChats(o.conversations, c.search, c.filter, o.mine)).toEqual(await who.query(api.inbox.conversations, c));
+      }
+      // the badge: unread chats in the caller's scope only
+      expect(await who.query(api.inbox.unread, {})).toBe(f.chips.find((x) => x.kind === "unread")!.count);
+    }
+    expect(await w.admin.query(api.inbox.unread, {})).toBe(3); // g1, g3, the stranger (g2 was read)
+    expect(await w.inbox.query(api.inbox.unread, {})).toBe(2); // g1, g3
+  });
+
+  it("the app's guest filtering gives what guests.list gives", async () => {
+    const t = newT();
+    const w = await world(t);
+    await t.run(async (ctx) => ctx.db.patch(w.guests.g2, { rsvp: "confirmed", notes: "صديق العائلة" }));
+    const all = await w.admin.query(api.guests.list, {});
+    const cases = [
+      { category: CAT_A },
+      { rsvp: "confirmed" as const },
+      { assigneeId: w.owners.o1 },
+      { assigneeId: "none" as const },
+      { search: "العائلة" },
+      { search: "0500000002" },
+      { search: "ضيف", category: CAT_B },
+    ];
+    for (const c of cases) expect(filterGuests(all, c)).toEqual(await w.admin.query(api.guests.list, c));
+  });
+});
 
 describe("owners and the inbox role", () => {
   it("each conversation in the list carries its latest message's direction and state (for the ticks)", async () => {

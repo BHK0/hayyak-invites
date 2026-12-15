@@ -18,6 +18,7 @@ import { BackendContext } from "./context";
 import { errorText } from "../lib/errors";
 import { clearSigningOut, markSigningOut } from "./authIntent";
 import { audienceCategories } from "../../convex/lib/audience";
+import { filterChats, filterGuests } from "../../convex/lib/listFilters";
 import type { AccountEvent, Audience, Campaign, Me, MessageEvent, Recipient, SendOutcome, Template } from "../lib/types";
 
 const convex = new ConvexReactClient(import.meta.env.VITE_CONVEX_URL as string);
@@ -232,17 +233,39 @@ const backend: Backend = {
     );
   },
 
+  useUnreadCount() {
+    return useAuthedQuery(api.inbox.unread, {});
+  },
+
+  // ONE live subscription to the whole guest list (shared by every caller); search and filters run here,
+  // so typing never re-reads the guests on the server.
   useGuests(f) {
-    const list = useAuthedQuery(api.guests.list, {
-      search: f.search,
-      category: f.category,
-      rsvp: f.rsvp,
-      assigneeId: f.assigneeId as Id<"assignees"> | undefined,
-    });
-    return useMemo(() => list?.map((g) => ({ ...g, delivery: g.invitationDelivery })), [list]);
+    const list = useAuthedQuery(api.guests.list, {});
+    const { search, category, rsvp, assigneeId } = f;
+    return useMemo(
+      () => list && filterGuests(list, { search, category, rsvp, assigneeId }).map((g) => ({ ...g, delivery: g.invitationDelivery })),
+      [list, search, category, rsvp, assigneeId],
+    );
   },
   useGuestCounts(f) {
-    return useAuthedQuery(api.guests.counts, { search: f.search, rsvp: f.rsvp });
+    const all = useAuthedQuery(api.guests.counts, {});
+    const searching = !!(f.search?.trim() || f.rsvp);
+    const list = useAuthedQuery(api.guests.list, searching ? {} : "skip");
+    const { search, rsvp } = f;
+    return useMemo(() => {
+      if (!searching) return all;
+      if (!all || !list) return undefined;
+      // The same counts as guests.counts, for the rows the search and answer filter leave.
+      const rows = filterGuests(list, { search, rsvp });
+      const real = rows.filter((g) => !g.isTest);
+      return {
+        total: real.length,
+        byCategory: all.byCategory.map((c) => ({ category: c.category, count: real.filter((g) => g.category === c.category).length })),
+        byAssignee: all.byAssignee.map((a) => ({ ...a, count: real.filter((g) => g.assigneeId === a.assigneeId).length })),
+        unassigned: real.filter((g) => !g.assigneeId).length,
+        testGuests: rows.length - real.length,
+      };
+    }, [searching, all, list, search, rsvp]);
   },
   useAssignees(enabled = true) {
     return useAuthedQuery(api.settings.assignees, enabled ? {} : "skip");
@@ -355,13 +378,14 @@ const backend: Backend = {
     );
   },
 
+  // ONE live subscription to the whole inbox (chats, chips, banner), shared by the list, the chip row and
+  // the shell; search and chip filters run here, so typing never re-reads the chats on the server.
   useConversations(search, filter) {
-    const f =
-      filter?.kind === "assignee" ? { kind: "assignee" as const, assigneeId: filter.assigneeId as Id<"assignees"> } : filter;
-    return useAuthedQuery(api.inbox.conversations, { search, filter: f });
+    const res = useAuthedQuery(api.inbox.overview, {});
+    return useMemo(() => res && filterChats(res.conversations, search, filter, res.mine), [res, search, filter]);
   },
   useInboxFilters() {
-    const res = useAuthedQuery(api.inbox.filters, {});
+    const res = useAuthedQuery(api.inbox.overview, {});
     return useMemo(() => {
       if (!res) return undefined;
       const list = res.chips;
