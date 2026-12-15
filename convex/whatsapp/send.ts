@@ -14,6 +14,7 @@
 //                  no fetch.
 //   record         stores Meta's answer: accepted -> sent; definite 4xx rejection -> failed;
 //                  anything unclear (network, timeout, 5xx, 2xx without id) -> uncertain.
+import { syncPhoneTicks } from "../lib/ticks";
 import { v } from "convex/values";
 import { internalAction, internalMutation } from "../_generated/server";
 import { internal } from "../_generated/api";
@@ -22,7 +23,7 @@ import type { MutationCtx } from "../_generated/server";
 import { checkRecipient, GUARD_REASONS, normalizeTestRecipient, testRecipientSet } from "../lib/sendGuard";
 import { digitsOnly, maskPhone } from "../lib/phone";
 import { buildReactionSendPayload, buildTemplateSendPayload, buildTextSendPayload, renderBody, RATE_LIMIT_CODES } from "../lib/templates";
-import { ensureConversation, markMirrorDirty, preview, reactionPreview, recountCampaign, restorePreview, windowOpen } from "../lib/store";
+import { adjustCampaignCounts, ensureConversation, markMirrorDirty, preview, reactionPreview, recountCampaign, restorePreview, windowOpen } from "../lib/store";
 import { nextStatus, normalizeWebhookStatus } from "../lib/status";
 import { sendEligibility, waiverFor } from "../lib/eligibility";
 import { isSentPurpose, markAccepted } from "../lib/sentMarks";
@@ -364,6 +365,7 @@ export const prepare = internalMutation({
       else await restorePreview(ctx, conversation._id);
     }
     await addEvent(ctx, messageId, status, "local", { errorCode, errorMessage });
+    await syncPhoneTicks(ctx, convPhone);
 
     if (recipient) {
       if (status === "queued") {
@@ -411,6 +413,7 @@ export const beginDispatch = internalMutation({
     ): Promise<{ ok: false; code: string; message: string }> => {
       await ctx.db.patch(messageId, { status: "blocked", errorCode: code, errorMessage: reason, statusAt: now });
       await addEvent(ctx, messageId, "blocked", "local", { errorCode: code, errorMessage: reason });
+      await syncPhoneTicks(ctx, msg.phone);
       if (recipient && recipientTo !== "untouched" && claimHolds(recipient, msg.attemptId, messageId)) {
         if (recipientTo === "queued") {
           await requeueClaim(ctx, recipient);
@@ -523,6 +526,7 @@ export const beginDispatch = internalMutation({
       await ctx.db.patch(recipient._id, { resendWaiverAttempt: msg.attemptId });
     }
     await addEvent(ctx, messageId, "dispatching", "local");
+    await syncPhoneTicks(ctx, msg.phone);
     // Build the payload NOW, from the template as it is in this transaction (body parameter, ordered buttons
     // and their confirmed actions). Nothing prepared earlier is trusted for it.
     const payload =
@@ -577,6 +581,7 @@ export const record = internalMutation({
 
     // The recipient row follows only if it is still this attempt's claim.
     const r = msg.recipientId ? await ctx.db.get(msg.recipientId) : null;
+    const recipientStatusBefore = r?.status;
     // A resend approval covered exactly this attempt: it is used up now, whatever the outcome.
     if (r && r.resendWaiverAttempt && r.resendWaiverAttempt === msg.attemptId) {
       await ctx.db.patch(r._id, { resendWaiver: undefined, resendWaiverAttempt: undefined });
@@ -633,7 +638,14 @@ export const record = internalMutation({
       }
     }
 
-    if (msg.campaignId) await recountCampaign(ctx, msg.campaignId);
+    await syncPhoneTicks(ctx, msg.phone);
+    // The campaign's counts move with this one row (re-reading every row per send was the cost).
+    if (r && recipientStatusBefore) {
+      const after = (await ctx.db.get(r._id))?.status;
+      if (after) await adjustCampaignCounts(ctx, r.campaignId, recipientStatusBefore, after);
+    } else if (msg.campaignId) {
+      await recountCampaign(ctx, msg.campaignId);
+    }
   },
 });
 

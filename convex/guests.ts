@@ -11,45 +11,19 @@ import { sortForSheet } from "./lib/mirror";
 import { audit, ensureConversation, markMirrorDirty, recountCampaign } from "./lib/store";
 import { guestGreeting, withTitle } from "./lib/greeting";
 import { vRsvp } from "./schema";
+import { guestInviteTick, invitationTemplateIds } from "./lib/ticks";
 
-export type InvitationDelivery = "none" | "sending" | "sent" | "delivered" | "read" | "failed" | "uncertain";
+export { deliveryOf, type InvitationDelivery } from "./lib/ticks";
 
-/** Map a message status to the guest list's invitation delivery state. Pure. */
-export function deliveryOf(status: Doc<"messages">["status"] | undefined): InvitationDelivery {
-  switch (status) {
-    case undefined:
-    case "blocked":
-    case "received":
-      return "none";
-    case "queued":
-    case "dispatching":
-      return "sending";
-    default:
-      return status;
-  }
-}
-
-async function withConversation(ctx: QueryCtx, g: Doc<"guests">, invitationTemplates: Set<string>) {
+async function withConversation(ctx: QueryCtx, g: Doc<"guests">, invitation: () => Promise<Set<string>>) {
   const conv = await ctx.db
     .query("conversations")
     .withIndex("by_phone", (q) => q.eq("phone", g.phone))
     .unique();
-  let invitationDelivery: InvitationDelivery = "none";
-  if (conv && invitationTemplates.size > 0) {
-    const msgs = await ctx.db
-      .query("messages")
-      .withIndex("by_conversation", (q) => q.eq("conversationId", conv._id))
-      .order("desc")
-      .take(50);
-    const latest = msgs.find((m) => m.direction === "out" && m.templateId && invitationTemplates.has(m.templateId) && m.status !== "blocked");
-    invitationDelivery = deliveryOf(latest?.status);
-  }
+  const invitationDelivery = conv ? (await guestInviteTick(ctx, g, invitation)).delivery : "none";
   const owner = g.assigneeId ? await ctx.db.get(g.assigneeId) : null;
-  return { ...g, conversationId: conv?._id, invitationDelivery, assigneeName: owner?.name };
-}
-
-async function invitationTemplateIds(ctx: QueryCtx) {
-  return new Set<string>((await ctx.db.query("templates").collect()).filter((t) => t.purpose === "invitation").map((t) => t._id));
+  const { inviteTick: _tick, ...guest } = g;
+  return { ...guest, conversationId: conv?._id, invitationDelivery, assigneeName: owner?.name };
 }
 
 function matchesSearch(g: Doc<"guests">, search: string | undefined) {
@@ -102,8 +76,9 @@ export const list = query({
     guests = guests.filter((g) => matchesSearch(g, search));
     // Test guests first (badge), then the sheet order.
     const sorted = [...guests.filter((g) => g.isTest), ...sortForSheet(guests.filter((g) => !g.isTest))];
-    const inv = await invitationTemplateIds(ctx);
-    return await Promise.all(sorted.map((g) => withConversation(ctx, g, inv)));
+    let inv: Promise<Set<string>> | undefined;
+    const invitation = () => (inv ??= invitationTemplateIds(ctx));
+    return await Promise.all(sorted.map((g) => withConversation(ctx, g, invitation)));
   },
 });
 
@@ -112,7 +87,7 @@ export const get = query({
   handler: async (ctx, { id }) => {
     await requireStaff(ctx);
     const g = await ctx.db.get(id);
-    return g ? await withConversation(ctx, g, await invitationTemplateIds(ctx)) : null;
+    return g ? await withConversation(ctx, g, () => invitationTemplateIds(ctx)) : null;
   },
 });
 

@@ -8,7 +8,8 @@ import type { MutationCtx } from "../_generated/server";
 import { parseWebhook, rsvpFromButton, type InboundMessage, type StatusEvent, type TemplateEvent } from "../lib/webhookParse";
 import { nextStatus, normalizeWebhookStatus } from "../lib/status";
 import { mapMetaTemplateStatus } from "../lib/templates";
-import { audit, ensureSettings, markMirrorDirty, preview, reactionPreview, recountCampaign, restorePreview } from "../lib/store";
+import { adjustCampaignCounts, audit, ensureSettings, markMirrorDirty, preview, reactionPreview, restorePreview } from "../lib/store";
+import { syncPhoneTicks } from "../lib/ticks";
 import { isTestModeOn, testRecipientSet } from "../lib/sendGuard";
 import { refreshInvitationMark } from "../lib/invitationMark";
 import { refreshSentMarks } from "../lib/sentMarks";
@@ -70,9 +71,7 @@ export async function applyWebhook(ctx: MutationCtx, json: unknown, opts: ApplyO
     displayPhoneNumber: settings?.metaPhone?.displayPhoneNumber,
   });
   for (const m of parsed.messages) await handleInbound(ctx, m, opts);
-  const touchedCampaigns = new Set<Id<"campaigns">>();
-  for (const s of parsed.statuses) await handleStatus(ctx, s, touchedCampaigns);
-  for (const c of touchedCampaigns) await recountCampaign(ctx, c);
+  for (const s of parsed.statuses) await handleStatus(ctx, s);
   for (const t of parsed.templateEvents) await handleTemplateEvent(ctx, t);
   for (const e of parsed.accountEvents) await insertAccountEvent(ctx, e);
   return {
@@ -171,6 +170,7 @@ async function handleInbound(ctx: MutationCtx, m: InboundMessage, opts: ApplyOpt
   // Meta keeps the file only for a while: copy it into our storage now (reading from Meta, nothing is sent).
   if (m.media?.waMediaId && !opts.noSend) await ctx.scheduler.runAfter(0, internal.whatsapp.media.fetchInbound, { messageId });
   if (quiet) await restorePreview(ctx, conv._id);
+  await syncPhoneTicks(ctx, m.phone);
 
   if ((m.kind === "button" || m.kind === "interactive") && guest) {
     await handleRsvpPress(ctx, guest, m, opts);
@@ -233,7 +233,7 @@ async function handleRsvpPress(ctx: MutationCtx, guest: Doc<"guests">, m: Inboun
   }
 }
 
-async function handleStatus(ctx: MutationCtx, s: StatusEvent, touched: Set<Id<"campaigns">>) {
+async function handleStatus(ctx: MutationCtx, s: StatusEvent) {
   const now = Date.now();
   const msg = await ctx.db
     .query("messages")
@@ -273,6 +273,7 @@ async function handleStatus(ctx: MutationCtx, s: StatusEvent, touched: Set<Id<"c
     if (s.pricingCategory) patch.pricingCategory = s.pricingCategory;
     if (s.billable !== undefined) patch.billable = s.billable;
     if (Object.keys(patch).length) await ctx.db.patch(msg._id, patch);
+    if (ns) await syncPhoneTicks(ctx, msg.phone);
     // A real template message that failed (or one that turned out delivered after all): the guest's
     // "sent" mark for that message type and the sheet follow.
     if (ns && msg.direction === "out" && msg.templateId && !msg.isTest && (ns === "failed" || msg.status === "failed")) {
@@ -306,7 +307,8 @@ async function handleStatus(ctx: MutationCtx, s: StatusEvent, touched: Set<Id<"c
         patch.errorMessage = s.errorDetails ?? s.errorMessage ?? s.errorTitle;
       }
       await ctx.db.patch(rec._id, patch);
-      touched.add(rec.campaignId);
+      // The campaign's counts move with this one row (re-reading every row per status was the cost).
+      await adjustCampaignCounts(ctx, rec.campaignId, rec.status, rs);
     }
   }
 }

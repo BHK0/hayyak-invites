@@ -128,3 +128,22 @@ export async function recountCampaign(ctx: MutationCtx, campaignId: Id<"campaign
   await ctx.db.patch(campaignId, { counts });
   return counts;
 }
+
+/**
+ * Move one recipient between two statuses in its campaign's counts, without re-reading every row.
+ * Exact as long as the counts were exact before (they are recounted on the rare paths).
+ */
+export async function adjustCampaignCounts(
+  ctx: MutationCtx,
+  campaignId: Id<"campaigns">,
+  from: Doc<"campaignRecipients">["status"],
+  to: Doc<"campaignRecipients">["status"],
+) {
+  if (from === to) return;
+  const c = await ctx.db.get(campaignId);
+  if (!c) return;
+  const counts = { ...c.counts };
+  counts[from] = Math.max(0, (counts[from] ?? 0) - 1);
+  counts[to] = (counts[to] ?? 0) + 1;
+  await ctx.db.patch(campaignId, { counts });
+}

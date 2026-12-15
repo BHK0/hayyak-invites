@@ -11,7 +11,8 @@ import { stableHash } from "./lib/hash";
 import { errorArabic } from "./lib/metaErrors";
 import { isTestModeOn, testRecipientSet } from "./lib/sendGuard";
 import { sendEligibility } from "./lib/eligibility";
-import { audit, recountCampaign } from "./lib/store";
+import { adjustCampaignCounts, audit, recountCampaign } from "./lib/store";
+import { syncPhoneTicks } from "./lib/ticks";
 import { renderBody } from "./lib/templates";
 import { vAudience, vRecipientStatus } from "./schema";
 import type { SendResult } from "./whatsapp/send";
@@ -346,7 +347,7 @@ async function afterRequeue(ctx: MutationCtx, c: Doc<"campaigns">, n: number) {
 }
 
 /** Schedule a worker for a running campaign unless one is already pending or running. */
-export async function ensureWorker(ctx: MutationCtx, campaignId: Id<"campaigns">) {
+export async function ensureWorker(ctx: MutationCtx, campaignId: Id<"campaigns">): Promise<boolean> {
   const jobs = await ctx.db.system.query("_scheduled_functions").collect();
   const active = jobs.some(
     (j) =>
@@ -355,7 +356,9 @@ export async function ensureWorker(ctx: MutationCtx, campaignId: Id<"campaigns">
       (j.state.kind === "pending" || j.state.kind === "inProgress") &&
       (j.args[0] as { campaignId?: string } | undefined)?.campaignId === campaignId,
   );
-  if (!active) await ctx.scheduler.runAfter(0, internal.campaigns.work, { campaignId });
+  if (active) return false;
+  await ctx.scheduler.runAfter(0, internal.campaigns.work, { campaignId });
+  return true;
 }
 
 async function getCampaignOrThrow(ctx: QueryCtx, id: Id<"campaigns">) {
@@ -624,7 +627,7 @@ export const claimOne = internalMutation({
     const now = Date.now();
     const attemptId = `${r._id}:${now}:${Math.random().toString(36).slice(2, 10)}`;
     await ctx.db.patch(r._id, { status: "sending", attemptId, attemptAt: now, messageId: undefined, updatedAt: now });
-    await recountCampaign(ctx, campaignId);
+    await adjustCampaignCounts(ctx, campaignId, "queued", "sending");
     return { templateId: c.templateId, createdBy: c.createdBy, recipientId: r._id, attemptId, phone: r.phone, greetingName: r.renderedName };
   },
 });
@@ -698,6 +701,7 @@ export const sweepStaleClaims = internalMutation({
       .withIndex("by_status_attemptAt", (q) => q.eq("status", "sending").lt("attemptAt", cutoff))
       .collect();
     const touched = new Set<Id<"campaigns">>();
+    const phones = new Set<string>();
     let uncertain = 0;
     let notSent = 0;
     for (const r of stale) {
@@ -710,10 +714,12 @@ export const sweepStaleClaims = internalMutation({
         notSent++;
       } else if (!msg || msg.status === "queued") {
         if (msg) await ctx.db.patch(msg._id, { status: "failed", errorCode: "stale_claim", errorMessage: "لم تُرسل: توقّف العامل قبل الإرسال", statusAt: now });
+        if (msg) phones.add(msg.phone);
         await ctx.db.patch(r._id, { status: "failed", errorCode: "stale_claim", errorMessage: "لم تُرسل: توقّف العامل قبل الإرسال", failedAt: now, updatedAt: now });
         notSent++;
       } else {
         if (msg.status === "dispatching") await ctx.db.patch(msg._id, { status: "uncertain", errorCode: "stale_claim", errorMessage: errorArabic("stale_claim"), statusAt: now });
+        if (msg.status === "dispatching") phones.add(msg.phone);
         await ctx.db.patch(r._id, { status: "uncertain", errorCode: "stale_claim", errorMessage: errorArabic("stale_claim"), updatedAt: now });
         uncertain++;
       }
@@ -734,8 +740,10 @@ export const sweepStaleClaims = internalMutation({
           errorMessage: status === "queued" ? "لم تُرسل: توقّف الإرسال قبل تسليمها لواتساب" : errorArabic("stale_claim"),
           statusAt: now,
         });
+        phones.add(m.phone);
       }
     }
+    for (const phone of phones) await syncPhoneTicks(ctx, phone);
     for (const c of touched) await maybeFinish(ctx, c);
     // Worker recovery: a running campaign with queued rows and no worker gets one.
     let workersStarted = 0;
@@ -746,9 +754,7 @@ export const sweepStaleClaims = internalMutation({
         .withIndex("by_campaign_status", (x) => x.eq("campaignId", c._id).eq("status", "queued"))
         .first();
       if (!q) continue;
-      const before = (await ctx.db.system.query("_scheduled_functions").collect()).length;
-      await ensureWorker(ctx, c._id);
-      if ((await ctx.db.system.query("_scheduled_functions").collect()).length > before) workersStarted++;
+      if (await ensureWorker(ctx, c._id)) workersStarted++;
     }
     return { uncertain, notSent, workersStarted };
   },

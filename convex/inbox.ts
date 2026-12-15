@@ -26,6 +26,7 @@ import { isTestModeOn, testRecipientSet } from "./lib/sendGuard";
 import { inFlightLive } from "./settings";
 import { TEMPLATE_UNCONFIRMED } from "./lib/templateContent";
 import { classifyUpload, MAX_CAPTION } from "./lib/media";
+import { conversationTick, syncPhoneTicks } from "./lib/ticks";
 
 const vScope = v.union(v.literal("all"), v.literal("none"), v.object({ assigneeId: v.id("assignees") }));
 const vFilter = v.union(
@@ -59,6 +60,8 @@ type Row = {
   lastPreview: string;
   unreadCount: number;
   windowOpen: boolean;
+  /** The conversation row, for its stored tick (not sent to the client). */
+  conv: Doc<"conversations">;
 };
 
 /** Conversations visible in this scope, latest first. */
@@ -91,6 +94,7 @@ async function visibleConversations(ctx: QueryCtx, scope: InboxScope): Promise<R
       lastPreview: c.lastPreview,
       unreadCount: c.unreadCount,
       windowOpen: windowOpen(c.lastInboundAt, now),
+      conv: c,
     });
   }
   return out;
@@ -116,20 +120,12 @@ export const conversations = query({
           (digits.length >= 3 && (c.phone.includes(digits) || ("0" + c.phone.slice(3)).includes(digits))),
       );
     }
-    // The list shows the latest message the way WhatsApp does: ticks before a message we sent.
-    // A line that says "reacted with…" carries no ticks; a reaction that was taken off or did not go
-    // out is skipped, since the line shows the message before it.
+    // The list shows the latest message the way WhatsApp does: ticks before a message we sent (stored on
+    // the conversation by lib/ticks.ts, so this live query never reads message history).
     return await Promise.all(
-      out.map(async (c) => {
-        const rows = await ctx.db
-          .query("messages")
-          .withIndex("by_conversation", (q) => q.eq("conversationId", c._id))
-          .order("desc")
-          .take(8);
-        const newest = rows[0];
-        const reacted = newest?.kind === "reaction" && newest.body !== "" && newest.status !== "failed" && newest.status !== "blocked";
-        const last = reacted ? undefined : rows.find((m) => m.kind !== "reaction");
-        return { ...c, lastDirection: last?.direction, lastStatus: last?.status };
+      out.map(async ({ conv, ...c }) => {
+        const tick = await conversationTick(ctx, conv);
+        return { ...c, lastDirection: tick.direction, lastStatus: tick.status };
       }),
     );
   },
@@ -395,6 +391,8 @@ async function removeConversation(ctx: MutationCtx, conv: Doc<"conversations">, 
     n += 1 + events.length;
   }
   await ctx.db.delete(conv._id);
+  // The guest on this number no longer has these messages.
+  await syncPhoneTicks(ctx, conv.phone);
   return n;
 }
 
