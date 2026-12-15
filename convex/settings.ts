@@ -1,3 +1,4 @@
+import { syncPhoneTicks } from "./lib/ticks";
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -155,6 +156,7 @@ async function stopLiveSends(ctx: MutationCtx) {
   for (const m of queued) {
     if (m.direction !== "out" || test.includes(m.phone)) continue;
     await ctx.db.patch(m._id, { status: "blocked", errorCode: "test_mode_on", errorMessage: TEST_MODE_ON_REASON, statusAt: now });
+    await syncPhoneTicks(ctx, m.phone);
     await ctx.db.insert("messageEvents", {
       messageId: m._id,
       status: "blocked",

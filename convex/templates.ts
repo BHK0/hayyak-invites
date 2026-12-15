@@ -130,6 +130,10 @@ export const save = mutation({
         throw userError("لا يمكن تغيير اسم قالب أُرسل إلى واتساب");
       }
       await ctx.db.patch(a.id, { ...t, title: a.title?.trim() || undefined, purpose: a.purpose, updatedAt: now });
+      // Which messages count as invitations changed: the stored ticks are recomputed.
+      if (existing.purpose !== a.purpose && (existing.purpose === "invitation" || a.purpose === "invitation")) {
+        await ctx.scheduler.runAfter(0, internal.ticks.backfill, {});
+      }
       await audit(ctx, me.email, "template.save", t.name);
       return a.id;
     }
@@ -153,6 +157,7 @@ export const remove = mutation({
     );
     if (realSends) throw userError("أُرسل هذا القالب من قبل؛ لا يمكن حذفه");
     await ctx.db.delete(id);
+    if (t.purpose === "invitation") await ctx.scheduler.runAfter(0, internal.ticks.backfill, {});
     // Only removed from the app. A template already at Meta stays there.
     await audit(ctx, me.email, "template.remove", t.name);
     return null;

@@ -1,4 +1,5 @@
 import { query } from "./_generated/server";
+import { guestInviteTick, invitationTemplateIds } from "./lib/ticks";
 import { requireStaff } from "./lib/access";
 import { CATEGORIES } from "./lib/categories";
 import { isTestModeOn } from "./lib/sendGuard";
@@ -25,22 +26,12 @@ export const get = query({
     await requireStaff(ctx);
     const guests = (await ctx.db.query("guests").collect()).filter((g) => !g.isTest);
 
-    // Latest non-test invitation message per phone.
-    const invitationTemplates = new Set((await ctx.db.query("templates").collect()).filter((t) => t.purpose === "invitation").map((t) => t._id as string));
-    const latestByPhone = new Map<string, { at: number; status: string }>();
-    if (invitationTemplates.size) {
-      for (const status of ["sent", "delivered", "read", "failed", "uncertain", "dispatching", "queued"] as const) {
-        const rows = await ctx.db
-          .query("messages")
-          .withIndex("by_status", (q) => q.eq("status", status))
-          .collect();
-        for (const m of rows) {
-          if (m.direction !== "out" || m.isTest || !m.templateId || !invitationTemplates.has(m.templateId)) continue;
-          const prev = latestByPhone.get(m.phone);
-          if (!prev || m.createdAt > prev.at) latestByPhone.set(m.phone, { at: m.createdAt, status: m.status });
-        }
-      }
-    }
+    // The latest real invitation's delivery per guest: stored on the guest (lib/ticks.ts), so this live
+    // query never reads message history.
+    let inv: Promise<Set<string>> | undefined;
+    const invitation = () => (inv ??= invitationTemplateIds(ctx));
+    const delivered = new Map<string, boolean>();
+    for (const g of guests) delivered.set(g._id, (await guestInviteTick(ctx, g, invitation)).liveDelivered);
 
     const totals = empty();
     const byCat = new Map<string, CountSet>(CATEGORIES.map((c) => [c, empty()]));
@@ -49,7 +40,6 @@ export const get = query({
     const unassigned = empty();
     for (const g of guests) {
       if (!byCat.has(g.category)) byCat.set(g.category, empty());
-      const latest = latestByPhone.get(g.phone)?.status;
       const ownerSet = g.assigneeId && byOwner.has(g.assigneeId) ? byOwner.get(g.assigneeId)! : unassigned;
       for (const s of [totals, byCat.get(g.category)!, ownerSet]) {
         s.total++;
@@ -57,7 +47,7 @@ export const get = query({
           s.sent++;
           s.invitationAccepted++;
         }
-        if (latest === "delivered" || latest === "read") s.invitationDelivered++;
+        if (delivered.get(g._id)) s.invitationDelivered++;
         if (g.rsvp === "confirmed") s.confirmed++;
         else if (g.rsvp === "declined") s.declined++;
         else s.noAnswer++;

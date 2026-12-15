@@ -123,6 +123,19 @@ export const vMessageStatus = v.union(
   v.literal("blocked"),
   v.literal("received"),
 );
+export const vInvitationDelivery = v.union(
+  v.literal("none"),
+  v.literal("sending"),
+  v.literal("sent"),
+  v.literal("delivered"),
+  v.literal("read"),
+  v.literal("failed"),
+  v.literal("uncertain"),
+);
+/** On guests: the invitation delivery for the number the guest had when it was computed. */
+export const vInviteTick = v.object({ phone: v.string(), delivery: vInvitationDelivery, liveDelivered: v.boolean() });
+/** On conversations: the ticks of the chat-list line. */
+export const vConversationTick = v.object({ direction: v.optional(v.union(v.literal("in"), v.literal("out"))), status: v.optional(vMessageStatus) });
 export const vGuestSource = v.union(v.literal("import"), v.literal("seed"), v.literal("manual"));
 
 export default defineSchema({
@@ -223,6 +236,8 @@ export default defineSchema({
     /** A REAL guest whose number is a test number: answers to test messages land here, never in `rsvp`. */
     testRsvp: v.optional(vRsvp),
     testRsvpAt: v.optional(v.number()),
+    /** Stored invitation tick (lib/ticks.ts); ignored when computed for another number. */
+    inviteTick: v.optional(vInviteTick),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -371,6 +386,8 @@ export default defineSchema({
     lastMessageAt: v.number(),
     lastPreview: v.string(),
     unreadCount: v.number(),
+    /** Stored chat-list tick (lib/ticks.ts). */
+    tick: v.optional(vConversationTick),
   })
     .index("by_phone", ["phone"])
     .index("by_lastMessageAt", ["lastMessageAt"]),
