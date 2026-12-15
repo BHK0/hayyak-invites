@@ -17,6 +17,13 @@ import type {
   Template,
 } from "../lib/types";
 
+/** A drawn invitation card, standing in for the picture an organiser would upload. */
+export const MOCK_CARD =
+  "data:image/svg+xml;utf8," +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 520"><rect width="800" height="520" fill="#0f3d36"/><rect x="28" y="28" width="744" height="464" rx="18" fill="none" stroke="#c9a55a" stroke-width="3"/><rect x="44" y="44" width="712" height="432" rx="12" fill="none" stroke="#c9a55a" stroke-opacity=".45"/><text x="400" y="200" text-anchor="middle" font-family="Tahoma, Arial" font-size="64" fill="#e9d6a6">دعوة</text><text x="400" y="285" text-anchor="middle" font-family="Tahoma, Arial" font-size="34" fill="#fff">حفل تقاعد أبو خالد</text><text x="400" y="350" text-anchor="middle" font-family="Tahoma, Arial" font-size="26" fill="#c9d8d3">الجمعة 18 ديسمبر · بعد صلاة المغرب</text></svg>`,
+  );
+
 const FIRST = [
   "عبدالله", "سارة", "محمد", "نورة", "فهد", "هيفاء", "خالد", "ريم", "سلمان", "لمى",
   "تركي", "دانة", "ماجد", "أروى", "بندر", "جود", "نايف", "شهد", "يزيد", "رهف",
@@ -87,7 +94,10 @@ function buildTemplates(): Template[] {
       purpose: "invitation",
       bodyText: INVITE_BODY,
       exampleName: "أبو محمد",
-      buttons: [],
+      buttons: [{ text: "موقع القاعة", action: "none", type: "URL", url: "https://maps.example.invalid/hall" }],
+      header: { format: "IMAGE", storageId: "mock-card", mime: "image/svg+xml", filename: "card.svg", size: 48_000 },
+      headerUrl: MOCK_CARD,
+      footer: "للاستفسار: أبو خالد",
       status: "APPROVED",
       quality: "GREEN",
       effectiveCategory: "UTILITY",
@@ -106,7 +116,10 @@ function buildTemplates(): Template[] {
       buttons: [
         { text: "تأكيد الحضور", action: "confirm" },
         { text: "اعتذار", action: "decline" },
+        { text: "اتصل بنا", action: "none", type: "PHONE_NUMBER", phone: "+966500000001" },
       ],
+      header: { format: "TEXT", text: "دعوة {{1}}" },
+      footer: "اضغط أحد الأزرار للرد",
       status: "APPROVED",
       quality: "YELLOW",
       effectiveCategory: "MARKETING",
@@ -136,6 +149,7 @@ function buildTemplates(): Template[] {
       bodyText: "أهلًا {{1}}، هذا موقع الحفل على الخريطة. نراكم قريبًا!",
       exampleName: "أبو محمد",
       buttons: [],
+      header: { format: "LOCATION", location: { latitude: 24.7136, longitude: 46.6753, name: "قاعة الفرح", address: "حي النخيل، الرياض" } },
       status: "REJECTED",
       rejectedReason: "INVALID_FORMAT",
       lastSyncedAt: MOCK_NOW - 5 * H,
@@ -220,6 +234,10 @@ function buildMessages(convs: Conversation[], templates: Template[], guests: Gue
         direction: "out",
         kind: "template",
         body: templates[0].bodyText.replace("{{1}}", name),
+        media: { type: "image", state: "done", url: MOCK_CARD, caption: templates[0].bodyText.replace("{{1}}", name) },
+        footer: templates[0].footer,
+        buttons: templates[0].buttons.map((b) => b.text),
+        buttonTypes: templates[0].buttons.map((b) => b.type ?? "QUICK_REPLY"),
         status: "read",
         createdAt: t0,
         sentByEmail: "organiser@example.com",
@@ -230,7 +248,10 @@ function buildMessages(convs: Conversation[], templates: Template[], guests: Gue
         direction: "out",
         kind: "template",
         body: templates[1].bodyText.replace("{{1}}", name),
+        headerText: (templates[1].header?.text ?? "").replace("{{1}}", name) || undefined,
+        footer: templates[1].footer,
         buttons: templates[1].buttons.map((b) => b.text),
+        buttonTypes: templates[1].buttons.map((b) => b.type ?? "QUICK_REPLY"),
         status: c._id === "c06" ? "blocked" : c._id === "c03" ? "uncertain" : c._id === "c02" ? "delivered" : "read",
         errorArabic:
           c._id === "c06"

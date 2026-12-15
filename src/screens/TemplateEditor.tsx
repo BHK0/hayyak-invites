@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowRight, ChevronDown, Lock, Plus, Reply, Send, Trash2, UserRound, X } from "lucide-react";
+import { ArrowRight, ChevronDown, Lock, Send, Trash2, UserRound, X } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import {
   Button,
@@ -16,17 +16,24 @@ import {
   useAutoGrow,
 } from "../components/ui";
 import { useRun } from "../components/toast";
-import { ChatBackdrop, MessageText, NameChip, WaBubble } from "../components/WaBubble";
+import { ChatBackdrop, COPY_CODE_LABEL, MessageText, NameChip, TemplateBubble } from "../components/WaBubble";
 import { cx, NAME_TOKEN } from "../lib/format";
-
-/**
- * In the editor the variable is written as a readable token instead of {{1}}: «اسم الضيف»
- * (the space is non-breaking, so the token never splits over two lines). It is turned back
- * into {{1}} for saving, so the stored text and what WhatsApp gets are unchanged.
- */
-const EDIT_TOKEN = "«اسم\u00A0الضيف»";
-const toEditor = (body: string) => body.split(NAME_TOKEN).join(EDIT_TOKEN);
-const fromEditor = (text: string) => text.split(EDIT_TOKEN).join(NAME_TOKEN);
+// In the editor the variable is written as a readable token instead of {{1}}: «اسم الضيف». It is turned
+// back into {{1}} for saving, so the stored text and what WhatsApp gets are unchanged.
+import {
+  BUTTON_TYPE_ICON,
+  BUTTON_TYPE_LABEL,
+  ButtonsEditor,
+  buttonKind,
+  buttonTarget,
+  EDIT_TOKEN,
+  FooterField,
+  fromEditor,
+  HeaderEditor,
+  HeaderSummary,
+  toEditor,
+} from "./TemplateParts";
+import { validateTemplate } from "../../convex/lib/templates";
 import { BUTTON_ACTION_LABEL, PURPOSE_LABEL, templateTitle } from "../lib/labels";
 import type { ButtonAction, MetaCategory, Template, TemplateInput, TemplatePurpose } from "../lib/types";
 import { BlockedLine, CategoryChangeNote, META_CATEGORY_LABEL, TemplateMeta, effectiveCategory, rejectReasonArabic } from "./Templates";
@@ -165,7 +172,9 @@ function ButtonsSheet({ t, open, onClose }: { t: Template; open: boolean; onClos
   const { acknowledgeContentChange } = useBackend().useTemplateActions();
   const { run, busy } = useRun();
   const labels = t.buttonsPending?.labels ?? [];
-  const [actions, setActions] = useState<Array<ButtonAction | null>>(() => labels.map(() => null));
+  const kinds = labels.map((_, i) => t.buttonsPending?.buttons?.[i]?.type ?? "QUICK_REPLY");
+  // only a quick reply can record an answer: every other kind is "none" without asking
+  const [actions, setActions] = useState<Array<ButtonAction | null>>(() => kinds.map((k) => (k === "QUICK_REPLY" ? null : "none")));
   const complete = actions.length === labels.length && actions.every((a) => a !== null);
   return (
     <Sheet
@@ -205,8 +214,21 @@ function ButtonsSheet({ t, open, onClose }: { t: Template; open: boolean; onClos
         اختر ماذا يسجّل كل زر حين يضغطه الضيف. لا يُرسل القالب حتى تختار لكل زر.
       </p>
       <div className="space-y-4">
-        {labels.map((label, i) => (
-          <fieldset key={label} className="rounded-xl border border-line p-3">
+        {labels.map((label, i) =>
+          kinds[i] !== "QUICK_REPLY" ? (
+            <div key={i} className="rounded-xl border border-line p-3 text-[14px]">
+              <p className="font-semibold">
+                {BUTTON_TYPE_LABEL[kinds[i]]}: «{label || COPY_CODE_LABEL}»
+              </p>
+              {t.buttonsPending?.buttons?.[i] && buttonTarget(t.buttonsPending.buttons[i]) && (
+                <p className="mt-0.5 truncate text-muted" dir="ltr">
+                  {buttonTarget(t.buttonsPending.buttons[i])}
+                </p>
+              )}
+              <p className="mt-1 text-ink-2">لا يسجّل ردًا.</p>
+            </div>
+          ) : (
+          <fieldset key={i} className="rounded-xl border border-line p-3">
             <legend className="px-1 text-[15px] font-semibold">«{label}»</legend>
             <div role="radiogroup" aria-label={`وظيفة الزر ${label}`} className="mt-1 grid grid-cols-3 gap-1.5">
               {(["confirm", "decline", "none"] as const).map((a) => (
@@ -226,7 +248,8 @@ function ButtonsSheet({ t, open, onClose }: { t: Template; open: boolean; onClos
               ))}
             </div>
           </fieldset>
-        ))}
+          ),
+        )}
       </div>
     </Sheet>
   );
@@ -270,23 +293,46 @@ function ReadOnlyTemplate({ t }: { t: Template }) {
               ? "أُرسل إلى واتساب، فلا يمكن تعديل نصه. لتغيير النص أنشئ قالبًا جديدًا."
               : "للعرض فقط. تعديل القوالب للمشرف."}
           </p>
+          {t.header && (
+            <section>
+              <h2 className="section-title mb-2">أعلى الرسالة</h2>
+              <HeaderSummary header={t.header} />
+            </section>
+          )}
           <section>
             <h2 className="section-title mb-2">نص الرسالة</h2>
             <div className="text-[16px] leading-8 text-ink [overflow-wrap:anywhere]">
               <MessageText body={t.bodyText} />
             </div>
           </section>
+          {t.footer && (
+            <section>
+              <h2 className="section-title mb-2">التذييل</h2>
+              <p className="text-[15px] text-ink-2 [overflow-wrap:anywhere]">{t.footer}</p>
+            </section>
+          )}
           {t.buttons.length > 0 && (
             <section>
-              <h2 className="section-title mb-2">أزرار الرد</h2>
+              <h2 className="section-title mb-2">الأزرار</h2>
               <ul className="space-y-1.5">
-                {t.buttons.map((x, i) => (
-                  <li key={i} className="flex items-center gap-2 text-[15px]">
-                    <Reply className="size-4 shrink-0 text-[#027eb5]" aria-hidden />
-                    <span className="font-medium">{x.text}</span>
-                    {x.action !== "none" && <span className="text-[13px] text-muted">يسجّل {BUTTON_ACTION_LABEL[x.action]}</span>}
-                  </li>
-                ))}
+                {t.buttons.map((x, i) => {
+                  const kind = buttonKind(x);
+                  const Icon = BUTTON_TYPE_ICON[kind];
+                  const target = buttonTarget(x);
+                  return (
+                    <li key={i} className="flex min-w-0 items-center gap-2 text-[15px]">
+                      <Icon className="size-4 shrink-0 text-[#027eb5]" aria-hidden />
+                      <span className="shrink-0 font-medium">{kind === "COPY_CODE" ? x.text || COPY_CODE_LABEL : x.text}</span>
+                      {x.action !== "none" && <span className="text-[13px] text-muted">يسجّل {BUTTON_ACTION_LABEL[x.action]}</span>}
+                      {kind !== "QUICK_REPLY" && <span className="shrink-0 text-[13px] text-muted">{BUTTON_TYPE_LABEL[kind]}</span>}
+                      {target && (
+                        <span className="min-w-0 truncate text-[13px] text-muted" dir="ltr">
+                          {target}
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           )}
@@ -310,7 +356,7 @@ function ReadOnlyTemplate({ t }: { t: Template }) {
         <div className="space-y-2 lg:sticky lg:top-14">
           <p className="section-title">كما يراها الضيف</p>
           <ChatBackdrop>
-            <WaBubble body={t.bodyText} name={t.exampleName || "اسم الضيف"} buttons={t.buttons.map((x) => x.text)} />
+            <TemplateBubble t={t} name={t.exampleName || "اسم الضيف"} />
           </ChatBackdrop>
         </div>
       </div>
@@ -337,9 +383,13 @@ function Editor({ t }: { t: Template | null }) {
           bodyText: t.bodyText,
           exampleName: t.exampleName,
           buttons: t.buttons,
+          header: t.header,
+          footer: t.footer,
         }
       : BLANK,
   );
+  // what the header's file looks like (the stored file's link, or the one just picked)
+  const [headerUrl, setHeaderUrl] = useState<string | null | undefined>(t?.headerUrl);
   const [touched, setTouched] = useState(false);
   const [ask, setAsk] = useState<null | "submit" | "delete">(null);
   const body = useRef<HTMLTextAreaElement>(null);
@@ -348,9 +398,12 @@ function Editor({ t }: { t: Template | null }) {
   const nameOk = !form.name || NAME_RE.test(form.name);
   const titleErr = touched && !form.title?.trim() ? "اكتب عنوانًا يميّز القالب، مثل «دعوة الحفل»." : null;
   const bodyErr = touched && !form.bodyText.trim() ? "اكتب نص الرسالة." : null;
-  const btnErr = touched && form.buttons.some((x) => !x.text.trim()) ? "اكتب نص كل زر أو احذفه." : null;
+  const btnErr =
+    touched && form.buttons.some((x) => buttonKind(x) !== "COPY_CODE" && !x.text.trim()) ? "اكتب نص كل زر أو احذفه." : null;
   const nameErr = touched && !nameOk ? "حروف إنجليزية صغيرة وأرقام و _ فقط." : null;
-  const valid = !!form.title?.trim() && !!form.bodyText.trim() && !form.buttons.some((x) => !x.text.trim()) && nameOk;
+  // the server's own rules (header, footer, every button kind): shown before anything is sent
+  const problems = validateTemplate({ ...form, name: form.name || "draft", language: "ar" }).filter((p) => !p.startsWith("اسم القالب"));
+  const valid = !!form.title?.trim() && !!form.bodyText.trim() && nameOk && problems.length === 0;
 
   const insertName = () => {
     const el = body.current;
@@ -374,6 +427,7 @@ function Editor({ t }: { t: Template | null }) {
       title: form.title?.trim(),
       name: form.name || autoName(form.purpose),
       buttons: form.buttons.map((x) => ({ ...x, text: x.text.trim() })),
+      footer: form.footer?.trim() || undefined,
     };
     try {
       const id = await run("save", () => actions.save(input), "حُفظت المسودة");
@@ -388,7 +442,7 @@ function Editor({ t }: { t: Template | null }) {
   const nameCount = form.bodyText.split(NAME_TOKEN).length - 1;
   const preview = (
     <ChatBackdrop>
-      <WaBubble body={form.bodyText} name={form.exampleName || "اسم الضيف"} buttons={form.buttons.map((x) => x.text)} />
+      <TemplateBubble t={{ ...form, headerUrl }} name={form.exampleName || "اسم الضيف"} />
     </ChatBackdrop>
   );
 
@@ -420,6 +474,18 @@ function Editor({ t }: { t: Template | null }) {
                 />
               )}
             </Field>
+          </Panel>
+
+          <HeaderEditor
+            header={form.header}
+            headerUrl={headerUrl}
+            onChange={(h, url) => {
+              set("header", h);
+              if (url !== undefined) setHeaderUrl(url);
+            }}
+          />
+
+          <Panel className="space-y-4 p-4">
             <Field label="نص الرسالة" error={bodyErr}>
               {(id) => (
                 <>
@@ -452,54 +518,14 @@ function Editor({ t }: { t: Template | null }) {
             </Field>
           </Panel>
 
+          <FooterField value={form.footer} onChange={(v) => set("footer", v)} />
+
           <div className="space-y-2 lg:hidden">
             <p className="section-title px-1">كما يراها الضيف</p>
             {preview}
           </div>
 
-          <Panel className="space-y-3 p-4">
-            <div className="flex items-center justify-between">
-              <p className="section-title">أزرار الرد السريع</p>
-              <span className="text-[13px] text-muted">اختياري، حتى 3</span>
-            </div>
-            {form.buttons.length === 0 && <p className="text-[14px] text-muted">بلا أزرار. يمكن للضيف الرد بالكتابة.</p>}
-            {form.buttons.map((btn, i) => (
-              <div key={i} className="rounded-xl border border-line p-3">
-                <div className="flex items-center gap-2">
-                  <input
-                    className="field min-w-0 flex-1"
-                    aria-label={`نص الزر ${i + 1}`}
-                    placeholder="نص الزر"
-                    maxLength={25}
-                    value={btn.text}
-                    onChange={(e) => set("buttons", form.buttons.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))}
-                  />
-                  <IconButton label="حذف الزر" onClick={() => set("buttons", form.buttons.filter((_, j) => j !== i))}>
-                    <X className="size-5" />
-                  </IconButton>
-                </div>
-                <div className="mt-2">
-                  <Segmented<ButtonAction>
-                    label="ماذا يسجّل الزر"
-                    value={btn.action}
-                    onChange={(v) => set("buttons", form.buttons.map((x, j) => (j === i ? { ...x, action: v } : x)))}
-                    options={(["confirm", "decline", "none"] as const).map((a) => ({ value: a, label: BUTTON_ACTION_LABEL[a] }))}
-                  />
-                </div>
-              </div>
-            ))}
-            {btnErr && <p className="text-[13px] text-no">{btnErr}</p>}
-            {form.buttons.length < 3 && (
-              <Button
-                size="sm"
-                variant="ghost"
-                icon={<Plus className="size-[18px]" />}
-                onClick={() => set("buttons", [...form.buttons, { text: "", action: "none" }])}
-              >
-                إضافة زر
-              </Button>
-            )}
-          </Panel>
+          <ButtonsEditor buttons={form.buttons} category={form.metaCategory} onChange={(v) => set("buttons", v)} error={btnErr} />
 
           <Panel className="space-y-4 p-4">
             <Field label="الغرض">
@@ -556,6 +582,13 @@ function Editor({ t }: { t: Template | null }) {
         <div className="space-y-3 lg:sticky lg:top-14">
           <p className="section-title hidden lg:block">كما يراها الضيف</p>
           <div className="hidden lg:block">{preview}</div>
+          {touched && problems.length > 0 && (
+            <ul role="alert" className="space-y-1 rounded-lg bg-no-soft px-3 py-2.5 text-[14px] leading-6 text-no">
+              {problems.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
+          )}
           <div className="flex flex-col gap-2 pt-1">
             <Button variant="secondary" busy={busy === "save"} onClick={save}>
               حفظ المسودة

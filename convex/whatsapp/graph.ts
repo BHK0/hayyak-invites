@@ -89,6 +89,43 @@ export async function createOrEditTemplate(payload: Json, existingMetaId?: strin
   return await parse(res);
 }
 
+/** The Meta app the token belongs to (WHATSAPP_APP_ID when set, else asked of Graph). */
+async function appId(): Promise<string> {
+  const set = process.env.WHATSAPP_APP_ID ?? process.env.META_APP_ID;
+  if (set) return set;
+  try {
+    const app = await graphGet("app", { fields: "id" });
+    if (app.id) return String(app.id);
+  } catch {
+    // a system-user token may not read /app: ask debug_token instead
+  }
+  const dbg = await graphGet("debug_token", { input_token: token() });
+  const id = dbg.data?.app_id;
+  if (!id) throw new GraphError("no app id", "config", "تعذّر معرفة تطبيق Meta؛ اضبط WHATSAPP_APP_ID في الخادم");
+  return String(id);
+}
+
+/**
+ * WRITE at Meta (an upload, not a message): the sample file Meta reviews a media header from
+ * (Resumable Upload API). Returns the handle for `example.header_handle`. Only called from templates.submit.
+ */
+export async function uploadTemplateExample(file: Blob, mime: string, filename: string): Promise<string> {
+  const start = new URL(`${GRAPH}/${await appId()}/uploads`);
+  start.searchParams.set("file_name", filename.replace(/[^\w.-]+/g, "_").slice(0, 100) || "header");
+  start.searchParams.set("file_length", String(file.size));
+  start.searchParams.set("file_type", mime);
+  const session = await parse(await fetch(start, { method: "POST", headers: { Authorization: `Bearer ${token()}` } }));
+  if (!session.id) throw new GraphError("no upload session", "upload", "تعذّر بدء رفع الملف إلى واتساب");
+  const res = await fetch(`${GRAPH}/${String(session.id)}`, {
+    method: "POST",
+    headers: { Authorization: `OAuth ${token()}`, file_offset: "0", "Content-Type": mime },
+    body: file,
+  });
+  const done = await parse(res);
+  if (!done.h) throw new GraphError("no handle", "upload", "لم يُرجع واتساب معرّف الملف المرفوع");
+  return String(done.h);
+}
+
 /**
  * Read-only account check for the lead: phone number display name and status,
  * quality, and which apps (with override callback) the WABA is subscribed to.

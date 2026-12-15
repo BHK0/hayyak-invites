@@ -86,9 +86,34 @@ export type TemplatePurpose = "invitation" | "rsvp" | "reminder" | "custom";
 export type TemplateStatus = "draft" | "PENDING" | "APPROVED" | "REJECTED" | "PAUSED" | "DISABLED";
 export type MetaCategory = "MARKETING" | "UTILITY";
 
+export type ButtonType = "QUICK_REPLY" | "URL" | "PHONE_NUMBER" | "COPY_CODE";
 export interface TemplateButton {
   text: string;
+  /** only a quick reply records an answer; every other kind is "none" */
   action: ButtonAction;
+  /** absent = a quick reply */
+  type?: ButtonType;
+  url?: string;
+  phone?: string;
+  code?: string;
+}
+
+export type HeaderFormat = "TEXT" | "IMAGE" | "VIDEO" | "DOCUMENT" | "LOCATION";
+export interface TemplateLocation {
+  latitude: number;
+  longitude: number;
+  name?: string;
+  address?: string;
+}
+/** The part above the body: a line of text, a picture, a video, a file or a place. */
+export interface TemplateHeader {
+  format: HeaderFormat;
+  text?: string;
+  storageId?: string;
+  mime?: string;
+  filename?: string;
+  size?: number;
+  location?: TemplateLocation;
 }
 
 export interface Template {
@@ -103,6 +128,10 @@ export interface Template {
   bodyText: string;
   exampleName: string;
   buttons: TemplateButton[];
+  header?: TemplateHeader;
+  /** the header's picture, video or file, to show */
+  headerUrl?: string | null;
+  footer?: string;
   status: TemplateStatus;
   rejectedReason?: string;
   lastSyncedAt?: number;
@@ -119,7 +148,12 @@ export interface Template {
   contentChangedAt?: number;
   contentRevision?: number;
   /** WhatsApp changed the quick-reply buttons: nothing is sent with this template until an admin confirms each one */
-  buttonsPending?: { labels: string[] | null; reason: "changed" | "unreadable" | "verify" } | null;
+  buttonsPending?: {
+    labels: string[] | null;
+    /** the same buttons with their kinds and targets */
+    buttons?: { type: ButtonType; text: string; url?: string; phone?: string; code?: string }[];
+    reason: "changed" | "unreadable" | "verify";
+  } | null;
   /** any non-null reason: the template cannot be sent right now (campaign, manual or test) */
   sendBlocked?: { reason: SendBlockedReason | null } | null;
 }
@@ -135,6 +169,8 @@ export interface TemplateInput {
   bodyText: string;
   exampleName: string;
   buttons: TemplateButton[];
+  header?: TemplateHeader;
+  footer?: string;
 }
 
 export type AudienceKind = "all" | "category" | "notSent" | "noAnswer" | "confirmed" | "declined" | "test" | "failed";
@@ -248,7 +284,7 @@ export interface CampaignPreview {
   audienceCount?: number;
   alreadySent: number;
   testModeLimited: boolean;
-  samples: Array<{ name: string; phone: string; body: string }>;
+  samples: Array<{ name: string; phone: string; body: string; headerText?: string }>;
   buttons: string[];
   /** Invitations only: guests skipped because an invitation already reached them. */
   skippedInvitedAlready?: number;
@@ -350,6 +386,11 @@ export interface Message {
   /** WhatsApp knows this message, so it can be answered and (a guest's message) reacted to */
   onWhatsApp?: boolean;
   buttons?: string[];
+  /** template sends: the kind of each button (absent = all quick replies) */
+  buttonTypes?: ButtonType[];
+  /** template sends: the header's text line and the footer */
+  headerText?: string;
+  footer?: string;
   media?: MessageMedia;
   location?: { latitude: number; longitude: number; name?: string; address?: string };
   contacts?: { name: string; phones: string[] }[];

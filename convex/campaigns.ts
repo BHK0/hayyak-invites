@@ -273,7 +273,12 @@ export const preview = query({
       audienceCount: sel.audienceCount,
       testModeLimited: sel.testMode,
       testModeNote: sel.testMode ? TEST_MODE_NOTE : undefined,
-      samples: sel.eligible.slice(0, 3).map((g) => ({ name: g.name, phone: g.phone, body: renderBody(t.bodyText, greeting(g)) })),
+      samples: sel.eligible.slice(0, 3).map((g) => ({
+        name: g.name,
+        phone: g.phone,
+        body: renderBody(t.bodyText, greeting(g)),
+        headerText: t.header?.format === "TEXT" && t.header.text ? renderBody(t.header.text, greeting(g)) : undefined,
+      })),
       buttons: t.buttons.map((b) => b.text),
     };
   },

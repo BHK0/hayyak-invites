@@ -20,6 +20,7 @@
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { stableHash } from "./hash";
+import { buttonType, normalizeButtonPhone, type ButtonType, type HeaderFormat, type TemplateButton } from "./templates";
 
 export function normalizeBody(text: string): string {
   return text.replace(/\r\n/g, "\n").trim();
@@ -29,57 +30,120 @@ export const sec = (ms: number) => Math.floor(ms / 1000);
 
 // ---------------- parsing ----------------
 
-export type ReadComponents = { ok: true; body: string; labels: string[] } | { ok: false };
+export type MetaButton = { type: ButtonType; text: string; url?: string; phone?: string; code?: string };
+export type ReadComponents =
+  | {
+      ok: true;
+      body: string;
+      /** Every button's text, in Meta's order (a copy-code button may have none). */
+      labels: string[];
+      /** The same buttons with their kinds and targets (absent: all quick replies, from older callers). */
+      buttons?: MetaButton[];
+      header?: { format: HeaderFormat; text?: string };
+      footer?: string;
+    }
+  | { ok: false };
+
+const HEADER_FORMATS: HeaderFormat[] = ["TEXT", "IMAGE", "VIDEO", "DOCUMENT", "LOCATION"];
 
 /**
  * The single tolerant parser for Meta's `components`: non-array, missing/empty BODY, unknown shapes and
- * unsupported button types all return { ok: false }. Never throws. Pure.
+ * unsupported header or button types all return { ok: false }. Never throws. Pure.
  */
 export function readComponents(components: unknown): ReadComponents {
   try {
     if (!Array.isArray(components)) return { ok: false };
     let body: string | undefined;
-    const labels: string[] = [];
+    let header: { format: HeaderFormat; text?: string } | undefined;
+    let footer: string | undefined;
+    const buttons: MetaButton[] = [];
     for (const c of components) {
       if (!c || typeof c !== "object") return { ok: false };
-      const type = String((c as { type?: unknown }).type ?? "").toUpperCase();
+      const o = c as Record<string, unknown>;
+      const type = String(o.type ?? "").toUpperCase();
       if (type === "BODY") {
-        const text = (c as { text?: unknown }).text;
-        if (typeof text !== "string" || !text.trim() || body !== undefined) return { ok: false };
-        body = normalizeBody(text);
+        if (typeof o.text !== "string" || !o.text.trim() || body !== undefined) return { ok: false };
+        body = normalizeBody(o.text);
+      } else if (type === "HEADER") {
+        const format = String(o.format ?? "").toUpperCase() as HeaderFormat;
+        if (header || !HEADER_FORMATS.includes(format)) return { ok: false };
+        if (format === "TEXT") {
+          if (typeof o.text !== "string" || !o.text.trim()) return { ok: false };
+          header = { format, text: o.text.trim() };
+        } else header = { format };
+      } else if (type === "FOOTER") {
+        if (footer !== undefined || typeof o.text !== "string") return { ok: false };
+        footer = o.text.trim();
       } else if (type === "BUTTONS") {
-        const buttons = (c as { buttons?: unknown }).buttons;
-        if (!Array.isArray(buttons)) return { ok: false };
-        for (const b of buttons) {
-          const bt = String((b as { type?: unknown })?.type ?? "").toUpperCase();
-          const text = (b as { text?: unknown })?.text;
-          if (bt !== "QUICK_REPLY" || typeof text !== "string" || !text.trim()) return { ok: false };
-          labels.push(text.trim());
+        if (!Array.isArray(o.buttons)) return { ok: false };
+        for (const x of o.buttons) {
+          const btn = (x ?? {}) as Record<string, unknown>;
+          const bt = String(btn.type ?? "").toUpperCase();
+          const text = typeof btn.text === "string" ? btn.text.trim() : "";
+          if (bt === "COPY_CODE") {
+            const ex = Array.isArray(btn.example) ? btn.example[0] : btn.example;
+            buttons.push({ type: bt, text, ...(typeof ex === "string" && ex ? { code: ex } : {}) });
+            continue;
+          }
+          if (!text) return { ok: false };
+          if (bt === "QUICK_REPLY") buttons.push({ type: bt, text });
+          else if (bt === "URL" && typeof btn.url === "string") buttons.push({ type: bt, text, url: btn.url.trim() });
+          else if (bt === "PHONE_NUMBER" && typeof btn.phone_number === "string") buttons.push({ type: bt, text, phone: normalizeButtonPhone(btn.phone_number) });
+          else return { ok: false }; // flows, OTP, catalog…: not something this app can send
         }
-      } else if (type === "HEADER" || type === "FOOTER") {
-        return { ok: false }; // our templates have neither: a difference we cannot represent
       } else {
         return { ok: false };
       }
     }
     if (body === undefined) return { ok: false };
-    return { ok: true, body, labels };
+    return { ok: true, body, labels: buttons.map((x) => x.text), buttons, header, footer };
   } catch {
     return { ok: false };
   }
 }
 
+/** Do Meta's buttons match ours, kind by kind (a copy-code button's label is WhatsApp's own)? Pure. */
+export function sameButtons(ours: TemplateButton[], read: Extract<ReadComponents, { ok: true }>): boolean {
+  const theirs: MetaButton[] = read.buttons ?? read.labels.map((text) => ({ type: "QUICK_REPLY" as const, text }));
+  if (theirs.length !== ours.length) return false;
+  return theirs.every((m, i) => {
+    const b = ours[i];
+    const type = buttonType(b);
+    if (m.type !== type) return false;
+    if (type === "COPY_CODE") return true;
+    if (m.text !== b.text.trim()) return false;
+    if (type === "URL") return (m.url ?? "") === (b.url ?? "").trim();
+    if (type === "PHONE_NUMBER") return (m.phone ?? "").replace(/\D/g, "") === (b.phone ?? "").replace(/\D/g, "");
+    return true;
+  });
+}
+
 // ---------------- hashes / review snapshot ----------------
 
-/** Hash of what a campaign reviewed: body text + ordered button labels + their actions. */
-export function contentHash(t: Pick<Doc<"templates">, "bodyText" | "buttons">): string {
-  return stableHash(normalizeBody(t.bodyText) + "\u0000" + JSON.stringify(t.buttons.map((b) => [b.text, b.action])));
+type Content = Pick<Doc<"templates">, "bodyText" | "buttons" | "header" | "footer">;
+
+/** A quick reply hashes as it always did ([text, action]); other kinds add what they open or copy. */
+function buttonKey(b: TemplateButton): unknown[] {
+  const type = buttonType(b);
+  return type === "QUICK_REPLY" ? [b.text, b.action] : [b.text, b.action, type, b.url ?? "", b.phone ?? "", b.code ?? ""];
 }
-export function bodyHash(t: Pick<Doc<"templates">, "bodyText">): string {
-  return stableHash(normalizeBody(t.bodyText));
+/** Header and footer, only when present: a template with neither hashes exactly as before. */
+function extrasKey(t: Pick<Doc<"templates">, "header" | "footer">): string {
+  if (!t.header && !t.footer) return "";
+  const h = t.header;
+  const header = h ? [h.format, h.text ?? "", h.storageId ?? "", h.location ? [h.location.latitude, h.location.longitude, h.location.name ?? "", h.location.address ?? ""] : null] : null;
+  return "\u0000" + JSON.stringify([header, t.footer ?? ""]);
+}
+
+/** Hash of what a campaign reviewed: header, body, footer + ordered buttons and their actions. */
+export function contentHash(t: Content): string {
+  return stableHash(normalizeBody(t.bodyText) + "\u0000" + JSON.stringify(t.buttons.map(buttonKey)) + extrasKey(t));
+}
+export function bodyHash(t: Pick<Doc<"templates">, "bodyText" | "header" | "footer">): string {
+  return stableHash(normalizeBody(t.bodyText) + extrasKey(t));
 }
 export function buttonsHash(t: Pick<Doc<"templates">, "buttons">): string {
-  return stableHash(JSON.stringify(t.buttons.map((b) => [b.text, b.action])));
+  return stableHash(JSON.stringify(t.buttons.map(buttonKey)));
 }
 
 /** What a campaign stores when its content is reviewed (start / acceptTemplateChange). */
@@ -186,11 +250,15 @@ export type ReadResult = "cleared" | "same" | "too_early" | "blocked_unreadable"
 export async function applyRead(
   ctx: MutationCtx,
   t: Doc<"templates">,
-  read: ReadComponents,
+  readIn: ReadComponents,
   readAt: number,
 ): Promise<{ result: ReadResult; reread: boolean }> {
   const now = Date.now();
+  let read = readIn;
   const p = t.buttonsPending ?? null;
+  // A header of another kind than ours (a picture where we have none, a file where we have a place…)
+  // cannot be sent from what we hold: block it like a read we cannot use.
+  if (read.ok && (read.header?.format ?? null) !== (t.header?.format ?? null)) read = { ok: false };
   if (!read.ok) {
     if (p?.reason !== "unreadable") {
       await ctx.db.patch(t._id, {
@@ -207,8 +275,13 @@ export async function applyRead(
   if ((t.contentRevisionAt ?? 0) > readAt) return { result: "stale", reread: true };
   if (p?.reason === "verify" && readAt < (p.at ?? 0) + 1000) return { result: "too_early", reread: true };
 
-  const sameBody = read.body === normalizeBody(t.bodyText);
-  const sameLabels = read.labels.length === t.buttons.length && read.labels.every((l, i) => l === t.buttons[i].text.trim());
+  const readHeaderText = read.header?.format === "TEXT" ? (read.header.text ?? "") : undefined;
+  const ourHeaderText = t.header?.format === "TEXT" ? (t.header.text ?? "").trim() : undefined;
+  const sameHeader = readHeaderText === ourHeaderText;
+  const sameFooter = (read.footer ?? "") === (t.footer ?? "").trim();
+  const sameBody = read.body === normalizeBody(t.bodyText) && sameHeader && sameFooter;
+  const sameLabels = sameButtons(t.buttons, read);
+  const readButtons: MetaButton[] = read.buttons ?? read.labels.map((text) => ({ type: "QUICK_REPLY" as const, text }));
 
   if (p?.reason === "verify" && sameBody && sameLabels) {
     // Nothing changed: lift the block, no revision bump, campaigns need no re-acceptance.
@@ -227,15 +300,19 @@ export async function applyRead(
       contentChangedAt: now,
       contentChangeAcknowledgedAt: undefined,
     });
+    if (!sameHeader && t.header) patch.header = { ...t.header, text: readHeaderText };
+    if (!sameFooter) patch.footer = read.footer || undefined;
     result = "body_adopted";
     await logChange(ctx, t, "اعتُمد نص واتساب الحالي بدلاً من النص المحفوظ؛ يلزم إقرار المشرف");
   }
   const mustConfirmButtons = !sameLabels || p?.reason === "unreadable" || p?.reason === "changed";
   if (mustConfirmButtons) {
-    const labelsMoved = JSON.stringify(p?.labels ?? null) !== JSON.stringify(read.labels);
-    if (p?.reason !== "changed" || labelsMoved) {
+    const moved =
+      JSON.stringify(p?.labels ?? null) !== JSON.stringify(read.labels) ||
+      (p?.buttons !== undefined && JSON.stringify(p.buttons) !== JSON.stringify(readButtons));
+    if (p?.reason !== "changed" || moved) {
       if (sameBody) rev++;
-      patch.buttonsPending = { labels: read.labels, reason: "changed", at: now };
+      patch.buttonsPending = { labels: read.labels, buttons: readButtons, reason: "changed", at: now };
       result = "buttons_changed";
       await logChange(ctx, t, "أزرار القالب لدى واتساب تحتاج تأكيد المشرف قبل الإرسال");
     }

@@ -36,7 +36,7 @@ import {
 import { useBackend, useSession } from "../backend/context";
 import { Button, ConfirmSheet, EmptyState, ErrorNote, FadeRow, Sheet, Spinner } from "../components/ui";
 import { sendProblem, useRun, useToast } from "../components/toast";
-import { BodyWithName, BubbleButtons, BubbleTail, ChatBackdrop, MessageText, WaBubble } from "../components/WaBubble";
+import { BodyWithName, BubbleButtons, BubbleTail, ChatBackdrop, MessageText, TemplateBubble } from "../components/WaBubble";
 import { MessageTimeline } from "../components/MessageTimeline";
 import { isVisual, MessageMedia, sizeText, WaAvatar } from "../components/MessageMedia";
 import {
@@ -592,9 +592,22 @@ function Bubble({
             <span className="flex justify-end">{meta("row")}</span>
           </>
         ) : m.body ? (
-          <span dir="auto" className={cx("block [overflow-wrap:anywhere]", textSize, blocked && "text-ink-2")}>
-            <MessageText body={m.body} after={meta("float")} />
-          </span>
+          <>
+            {m.headerText && (
+              <span dir="auto" className={cx("mb-1 block font-bold [overflow-wrap:anywhere]", textSize, blocked && "text-ink-2")}>
+                {m.headerText}
+              </span>
+            )}
+            <span dir="auto" className={cx("block [overflow-wrap:anywhere]", textSize, blocked && "text-ink-2")}>
+              <MessageText body={m.body} after={m.footer ? undefined : meta("float")} />
+            </span>
+            {m.footer && (
+              <span dir="auto" className="mt-0.5 block text-[13px] leading-[18px] text-wa-2 [overflow-wrap:anywhere]">
+                {m.footer}
+                {meta("float")}
+              </span>
+            )}
+          </>
         ) : (
           <span className={cx("block text-wa-2", textSize)}>
             رسالة غير مدعومة
@@ -602,8 +615,8 @@ function Bubble({
           </span>
         )}
         {m.buttons && m.buttons.length > 0 && (
-          // a record of the quick replies the guest saw (WhatsApp shows them the same way to the sender)
-          <BubbleButtons buttons={m.buttons} muted={mutedButtons} />
+          // a record of the buttons the guest saw (WhatsApp shows them the same way to the sender)
+          <BubbleButtons buttons={m.buttons} types={m.buttonTypes} muted={mutedButtons} />
         )}
         {tools}
         {pill}
@@ -1794,7 +1807,7 @@ function SendTemplateSheet({ open, onClose, c }: { open: boolean; onClose: () =>
             </div>
             {tpl && (
               <ChatBackdrop>
-                <WaBubble body={tpl.bodyText} name={name || "اسم الضيف"} buttons={tpl.buttons.map((x) => x.text)} />
+                <TemplateBubble t={tpl} name={name || "اسم الضيف"} />
               </ChatBackdrop>
             )}
           </div>

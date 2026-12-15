@@ -33,7 +33,10 @@ export function mockFetch(replies: MetaReply[]) {
   const calls: { url: string; body: unknown }[] = [];
   let i = 0;
   const fn = vi.fn(async (url: unknown, init?: { body?: unknown }) => {
-    calls.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    // a file upload's body is not JSON: it is kept as it came
+    let body: unknown = init?.body;
+    if (typeof body === "string") body = JSON.parse(body);
+    calls.push({ url: String(url), body });
     const r = replies[Math.min(i++, replies.length - 1)];
     if (r === "throw") throw new TypeError("network down (mock)");
     return new Response(r.json === undefined ? "not json" : JSON.stringify(r.json), { status: r.status });

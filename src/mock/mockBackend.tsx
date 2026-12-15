@@ -20,6 +20,8 @@ import type { Audience, Conversation, CountSet, Guest, InboxFilter, Me, Recipien
 import { buildFixtures, MOCK_NOW } from "./fixtures";
 
 const wait = (ms = 350) => new Promise((r) => setTimeout(r, ms));
+/** Uploaded header files in mock mode: storage id -> a link to the picked file. */
+const mockFiles = new Map<string, string>();
 
 export function createMockBackend(params: URLSearchParams): Backend {
   const db = buildFixtures();
@@ -308,16 +310,24 @@ export function createMockBackend(params: URLSearchParams): Backend {
         await wait();
         requireAdmin();
         if (!/^[a-z0-9_]+$/.test(input.name)) fail("اسم القالب بالإنجليزية الصغيرة والأرقام و _ فقط.");
+        const headerUrl = input.header?.storageId ? (mockFiles.get(input.header.storageId) ?? db.templates.find((x) => x._id === input.id)?.headerUrl) : null;
         if (input.id) {
           const t = db.templates.find((x) => x._id === input.id)!;
-          Object.assign(t, input);
+          Object.assign(t, input, { headerUrl });
           bump();
           return t._id;
         }
         const _id = `t${Date.now()}`;
-        db.templates.push({ ...input, _id, language: "ar", status: "draft" });
+        db.templates.push({ ...input, headerUrl, _id, language: "ar", status: "draft" });
         bump();
         return _id;
+      },
+      uploadHeaderFile: async (file) => {
+        await wait(600);
+        const storageId = `file${Date.now()}`;
+        const url = URL.createObjectURL(file);
+        mockFiles.set(storageId, url);
+        return { storageId, url };
       },
       remove: async (id) => {
         await wait();
@@ -380,6 +390,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
             name: g.name,
             phone: g.phone,
             body: renderBody(t.bodyText, g.greetingName ?? g.name),
+            headerText: t.header?.format === "TEXT" && t.header.text ? renderBody(t.header.text, g.greetingName ?? g.name) : undefined,
           })),
           buttons: t.buttons.map((b) => b.text),
         };

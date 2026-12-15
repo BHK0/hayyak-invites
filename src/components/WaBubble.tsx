@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
-import { Reply } from "lucide-react";
+import { Copy, ExternalLink, FileText, ImageIcon, List, MapPin, Phone, Play, Reply } from "lucide-react";
 import { cx, NAME_TOKEN } from "../lib/format";
+import type { ButtonType, Template, TemplateHeader } from "../lib/types";
 
 /** Body text with the guest-name variable shown as a highlighted name (or a chip when no name is given). */
 export function BodyWithName({ body, name }: { body: string; name?: string }) {
@@ -69,21 +70,109 @@ export function BubbleTail({ side, className }: { side: "in" | "out"; className?
   );
 }
 
-/** Quick-reply buttons as WhatsApp draws them: rows inside the bubble, under a hairline. */
-export function BubbleButtons({ buttons, muted }: { buttons: string[]; muted?: boolean }) {
+const BUTTON_ICON: Record<ButtonType, typeof Reply> = { QUICK_REPLY: Reply, URL: ExternalLink, PHONE_NUMBER: Phone, COPY_CODE: Copy };
+/** WhatsApp writes the copy-code button's label itself. */
+export const COPY_CODE_LABEL = "نسخ الرمز";
+
+/**
+ * Template buttons as WhatsApp draws them: rows inside the bubble, under a hairline, each with its kind's
+ * icon. More than three: the first two, then «عرض كل الخيارات», as WhatsApp does.
+ */
+export function BubbleButtons({ buttons, types, muted }: { buttons: string[]; types?: ButtonType[]; muted?: boolean }) {
+  const rows = buttons.map((text, i) => ({ text, type: types?.[i] ?? "QUICK_REPLY" }));
+  const shown = rows.length > 3 ? rows.slice(0, 2) : rows;
+  const row = "flex min-h-10 items-center justify-center gap-1.5 border-t border-[#111b21]/10 px-3 text-[15px] font-medium text-wa-link select-none";
   return (
     <span className={cx("clear-both -mx-[9px] -mb-2 block pt-2", muted && "opacity-50 grayscale")}>
-      {buttons.map((b, i) => (
-        <span
-          key={i}
-          className="flex min-h-10 items-center justify-center gap-1.5 border-t border-[#111b21]/10 px-3 text-[15px] font-medium text-wa-link select-none"
-        >
-          <Reply className="size-4 shrink-0" aria-hidden />
-          <span className="truncate">{b || "نص الزر"}</span>
+      {shown.map((b, i) => {
+        const Icon = BUTTON_ICON[b.type];
+        return (
+          <span key={i} className={row}>
+            <Icon className="size-4 shrink-0" aria-hidden />
+            <span className="truncate">{b.type === "COPY_CODE" ? b.text || COPY_CODE_LABEL : b.text || "نص الزر"}</span>
+          </span>
+        );
+      })}
+      {rows.length > 3 && (
+        <span className={row}>
+          <List className="size-4 shrink-0" aria-hidden />
+          <span className="truncate">عرض كل الخيارات</span>
         </span>
-      ))}
+      )}
     </span>
   );
+}
+
+/** What a template shows above its body, with the link to its file when there is one. */
+export type BubbleHeader = TemplateHeader & { url?: string | null };
+
+/** A place as WhatsApp previews it: a drawn map stand-in, the name and the address. */
+export function MapStandIn({ name, address, className }: { name?: string; address?: string; className?: string }) {
+  return (
+    <span className={cx("block overflow-hidden rounded-md bg-[#111b21]/[0.06]", className)}>
+      <span
+        className="relative block h-[104px]"
+        style={{
+          background:
+            "linear-gradient(118deg, transparent 44%, #fff 44%, #fff 50%, transparent 50%), linear-gradient(24deg, transparent 62%, #fff 62%, #fff 66%, transparent 66%), linear-gradient(90deg, #cfe8c9 0, #cfe8c9 22%, transparent 22%), #e8e4dc",
+        }}
+        aria-hidden
+      >
+        <MapPin className="absolute top-1/2 left-1/2 size-9 -translate-x-1/2 -translate-y-[70%] fill-[#ea4335] text-white" strokeWidth={1.5} />
+      </span>
+      {(name || address) && (
+        <span className="block px-2.5 py-2">
+          {name && <span className="block text-[15px] leading-5 font-medium">{name}</span>}
+          {address && <span className="mt-0.5 block text-[13px] leading-5 text-wa-2">{address}</span>}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function HeaderPart({ h, name }: { h: BubbleHeader; name?: string }) {
+  if (h.format === "TEXT") {
+    return (
+      <span className="mb-1 block text-[15.5px] leading-[22px] font-bold text-wa-ink [overflow-wrap:anywhere]">
+        {h.text?.trim() ? <BodyWithName body={h.text} name={name} /> : <span className="font-normal text-wa-2">نص العنوان</span>}
+      </span>
+    );
+  }
+  const box = "-mx-1.5 -mt-0.5 mb-1.5 block overflow-hidden rounded-md";
+  if (h.format === "IMAGE") {
+    return h.url ? (
+      <img src={h.url} alt="صورة العنوان" className={cx(box, "max-h-[260px] w-[calc(100%+12px)] bg-black/5 object-cover")} />
+    ) : (
+      <span className={cx(box, "flex h-36 items-center justify-center bg-[#111b21]/[0.07] text-wa-2")}>
+        <ImageIcon className="size-9" strokeWidth={1.5} aria-label="صورة" />
+      </span>
+    );
+  }
+  if (h.format === "VIDEO") {
+    return (
+      <span className={cx(box, "relative flex h-40 items-center justify-center bg-[#1f2c33]")}>
+        {h.url && <video src={h.url} muted playsInline preload="metadata" className="absolute inset-0 size-full object-cover" />}
+        <span className="relative flex size-12 items-center justify-center rounded-full bg-black/45 text-white">
+          <Play className="size-6 translate-x-px fill-white" aria-label="فيديو" />
+        </span>
+      </span>
+    );
+  }
+  if (h.format === "DOCUMENT") {
+    return (
+      <span className={cx(box, "flex items-center gap-2.5 bg-[#111b21]/[0.06] px-3 py-3")}>
+        <span className="flex h-10 w-8 shrink-0 items-center justify-center rounded bg-[#e2533f] text-[10px] font-bold text-white">PDF</span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[14.5px] leading-5 text-wa-ink" dir="auto">
+            {h.filename || "ملف PDF"}
+          </span>
+          <span className="block text-[12px] text-wa-2">مستند</span>
+        </span>
+        <FileText className="size-5 shrink-0 text-wa-2" aria-hidden />
+      </span>
+    );
+  }
+  return <MapStandIn name={h.location?.name} address={h.location?.address} className={box} />;
 }
 
 /** A WhatsApp-style message as the guest will see it. */
@@ -91,12 +180,18 @@ export function WaBubble({
   body,
   name,
   buttons,
+  buttonTypes,
+  header,
+  footer,
   time = "9:41 م",
   className,
 }: {
   body: string;
   name?: string;
   buttons?: string[];
+  buttonTypes?: ButtonType[];
+  header?: BubbleHeader;
+  footer?: string;
   time?: string;
   className?: string;
 }) {
@@ -105,16 +200,54 @@ export function WaBubble({
     <div className={cx("wa max-w-[19rem] pr-2", className)}>
       <div className="relative flow-root rounded-lg rounded-tr-none bg-bubble-in px-[9px] pt-1.5 pb-2 shadow-[0_1px_0.5px_rgba(11,20,26,0.13)]">
         <BubbleTail side="in" />
+        {header && <HeaderPart h={header} name={name} />}
         <div className="text-[15.5px] leading-[22px] text-wa-ink [overflow-wrap:anywhere]">
           {body.trim() ? (
-            <MessageText body={body} name={name} after={stamp} />
+            <MessageText body={body} name={name} after={footer ? undefined : stamp} />
           ) : (
-            <span className="text-wa-2">نص الرسالة يظهر هنا{stamp}</span>
+            <span className="text-wa-2">
+              نص الرسالة يظهر هنا{footer ? null : stamp}
+            </span>
           )}
         </div>
-        {buttons && buttons.length > 0 && <BubbleButtons buttons={buttons} />}
+        {footer && (
+          <span className="mt-0.5 block text-[13px] leading-[18px] text-wa-2 [overflow-wrap:anywhere]">
+            {footer}
+            {stamp}
+          </span>
+        )}
+        {buttons && buttons.length > 0 && <BubbleButtons buttons={buttons} types={buttonTypes} />}
       </div>
     </div>
+  );
+}
+
+/** A template as the guest will see it: header, body (with `name`, or the given rendered body), footer, buttons. */
+export function TemplateBubble({
+  t,
+  name,
+  body,
+  header,
+  className,
+}: {
+  t: Pick<Template, "bodyText" | "buttons" | "header" | "headerUrl" | "footer">;
+  name?: string;
+  /** the body already filled in for one guest */
+  body?: string;
+  /** the text header already filled in for one guest */
+  header?: string;
+  className?: string;
+}) {
+  return (
+    <WaBubble
+      className={className}
+      body={body ?? t.bodyText}
+      name={name}
+      header={t.header && { ...t.header, url: t.headerUrl, ...(header !== undefined && t.header.format === "TEXT" ? { text: header } : {}) }}
+      footer={t.footer}
+      buttons={t.buttons.map((x) => x.text)}
+      buttonTypes={t.buttons.map((x) => x.type ?? "QUICK_REPLY")}
+    />
   );
 }
 

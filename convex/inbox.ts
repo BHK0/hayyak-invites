@@ -309,6 +309,9 @@ export const messages = query({
       location: m.location,
       contacts: m.contacts,
       buttons: m.buttons,
+      buttonTypes: m.buttonTypes,
+      headerText: m.headerText,
+      footer: m.footer,
       buttonPayload: m.buttonPayload,
       status: m.status,
       errorCode: m.errorCode,
@@ -413,8 +416,8 @@ async function removeConversation(ctx: MutationCtx, conv: Doc<"conversations">, 
       const r = await ctx.db.get(m.recipientId);
       if (r && r.messageId === m._id) await ctx.db.patch(r._id, { messageId: undefined });
     }
-    // The attached file goes with its message.
-    if (m.media?.storageId) await ctx.storage.delete(m.media.storageId).catch(() => {});
+    // The attached file goes with its message (a template's header file belongs to the template).
+    if (m.media?.storageId && m.kind !== "template") await ctx.storage.delete(m.media.storageId).catch(() => {});
     await ctx.db.delete(m._id);
     n += 1 + events.length;
   }

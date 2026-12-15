@@ -20,7 +20,44 @@ export const vTemplateStatus = v.union(
   v.literal("DISABLED"),
 );
 export const vButtonAction = v.union(v.literal("confirm"), v.literal("decline"), v.literal("none"));
-export const vTemplateButton = v.object({ text: v.string(), action: vButtonAction });
+/** A template button. No `type` = a quick reply (how every older template stored it). */
+export const vButtonType = v.union(v.literal("QUICK_REPLY"), v.literal("URL"), v.literal("PHONE_NUMBER"), v.literal("COPY_CODE"));
+export const vTemplateButton = v.object({
+  text: v.string(),
+  /** Only a quick reply records an answer; every other kind is "none". */
+  action: vButtonAction,
+  type: v.optional(vButtonType),
+  /** URL: the page it opens (https). */
+  url: v.optional(v.string()),
+  /** PHONE_NUMBER: the number it calls, with its country code. */
+  phone: v.optional(v.string()),
+  /** COPY_CODE: the code the guest copies. */
+  code: v.optional(v.string()),
+});
+/** What a button looks like at Meta (types, texts and targets), without our actions. */
+export const vMetaButton = v.object({
+  type: vButtonType,
+  text: v.string(),
+  url: v.optional(v.string()),
+  phone: v.optional(v.string()),
+  code: v.optional(v.string()),
+});
+export const vHeaderFormat = v.union(v.literal("TEXT"), v.literal("IMAGE"), v.literal("VIDEO"), v.literal("DOCUMENT"), v.literal("LOCATION"));
+/** The part above the body: a short line of text, a picture, a video, a file or a place. */
+export const vTemplateHeader = v.object({
+  format: vHeaderFormat,
+  /** TEXT: up to 60 characters; may hold the guest name once. */
+  text: v.optional(v.string()),
+  /** IMAGE / VIDEO / DOCUMENT: our stored copy, sent by link with every message. */
+  storageId: v.optional(v.id("_storage")),
+  mime: v.optional(v.string()),
+  filename: v.optional(v.string()),
+  size: v.optional(v.number()),
+  /** LOCATION: the place sent with every message. */
+  location: v.optional(
+    v.object({ latitude: v.number(), longitude: v.number(), name: v.optional(v.string()), address: v.optional(v.string()) }),
+  ),
+});
 export const vAudienceKind = v.union(
   v.literal("all"),
   v.literal("category"),
@@ -256,6 +293,9 @@ export default defineSchema({
     bodyText: v.string(),
     exampleName: v.string(),
     buttons: v.array(vTemplateButton),
+    header: v.optional(vTemplateHeader),
+    /** Small grey line under the body (up to 60 characters, no variables). */
+    footer: v.optional(v.string()),
     status: vTemplateStatus,
     metaTemplateId: v.optional(v.string()),
     rejectedReason: v.optional(v.string()),
@@ -298,6 +338,8 @@ export default defineSchema({
         v.null(),
         v.object({
           labels: v.union(v.array(v.string()), v.null()),
+          /** "changed": Meta's buttons with their kinds and targets, same order as labels. */
+          buttons: v.optional(v.array(vMetaButton)),
           reason: v.union(v.literal("changed"), v.literal("unreadable"), v.literal("verify")),
           /** OUR server clock when the block was set. */
           at: v.optional(v.number()),
@@ -413,6 +455,11 @@ export default defineSchema({
     kind: vMessageKind,
     body: v.string(),
     buttons: v.optional(v.array(v.string())),
+    /** Template sends: the kind of each button above, same order (absent = all quick replies). */
+    buttonTypes: v.optional(v.array(vButtonType)),
+    /** Template sends: the header's text line and the footer, as the guest saw them. */
+    headerText: v.optional(v.string()),
+    footer: v.optional(v.string()),
     buttonPayload: v.optional(v.string()),
     media: v.optional(vMedia),
     location: v.optional(vLocation),

@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
@@ -6,9 +6,11 @@ import { requireAdmin, requireStaff } from "./lib/access";
 import { userError } from "./lib/errors";
 import { audit } from "./lib/store";
 import { applyRead, applyTemplateStatus, contentAckPending, normalizeBody, readComponents, sendBlockedReason, type ReadComponents } from "./lib/templateContent";
-import { buildCreatePayload, mapMetaTemplateStatus, validateTemplate } from "./lib/templates";
-import { createOrEditTemplate, GraphError, listMetaTemplates } from "./whatsapp/graph";
-import { vMetaCategory, vTemplateButton, vTemplatePurpose } from "./schema";
+import { buildCreatePayload, buttonType, cleanButton, isMediaHeader, mapMetaTemplateStatus, orderButtons, validateTemplate, type TemplateHeader } from "./lib/templates";
+import type { Id } from "./_generated/dataModel";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
+import { createOrEditTemplate, GraphError, listMetaTemplates, uploadTemplateExample } from "./whatsapp/graph";
+import { vMetaButton, vMetaCategory, vTemplateButton, vTemplateHeader, vTemplatePurpose } from "./schema";
 
 /** What Meta bills now, plus an announced or completed category change. Pure. */
 export function categoryView(t: Pick<Doc<"templates">, "metaCategory" | "categoryChange">) {
@@ -42,10 +44,20 @@ export const acknowledgeContentChange = mutation({
       if (!buttons || buttons.length !== labels.length || buttons.some((b, i) => b.text.trim() !== labels[i])) {
         throw userError("يجب تحديد إجراء لكل زر بنفس نصوص واتساب وترتيبها");
       }
+      if (buttons.some((b, i) => b.action !== "none" && pending.buttons?.[i] && pending.buttons[i].type !== "QUICK_REPLY")) {
+        throw userError("التأكيد والاعتذار لأزرار الرد السريع فقط");
+      }
       const actions = buttons.map((b) => b.action).filter((a) => a !== "none");
       if (new Set(actions).size !== actions.length) throw userError("لا يتكرر زر التأكيد أو الاعتذار");
+      const meta = pending.buttons;
       await ctx.db.patch(templateId, {
-        buttons: buttons.map((b, i) => ({ text: labels[i], action: b.action })),
+        buttons: buttons.map((b, i) => {
+          const m = meta?.[i];
+          if (!m || m.type === "QUICK_REPLY") return { text: labels[i], action: b.action };
+          // Not a reply: it records nothing, and opens or copies what Meta holds.
+          const prev = t.buttons.find((x) => buttonType(x) === m.type);
+          return cleanButton({ text: labels[i], action: "none", type: m.type, url: m.url, phone: m.phone, code: m.code ?? prev?.code });
+        }),
         buttonsPending: null,
         contentRevision: revision + 1, // the confirmed mapping is new reviewed content
         contentRevisionAt: now,
@@ -61,9 +73,11 @@ export const acknowledgeContentChange = mutation({
 });
 
 /** Extra read-only fields for the UI. */
-function withViews(t: Doc<"templates">) {
+async function withViews(ctx: QueryCtx, t: Doc<"templates">) {
   return {
     ...t,
+    // the header's picture, video or file, to show in the preview
+    headerUrl: t.header?.storageId ? await ctx.storage.getUrl(t.header.storageId) : null,
     ...categoryView(t),
     contentChangePending: contentAckPending(t),
     // Why an otherwise APPROVED template cannot be sent now (null = nothing blocks it).
@@ -76,7 +90,7 @@ export const list = query({
   handler: async (ctx) => {
     await requireStaff(ctx);
     const rows = await ctx.db.query("templates").collect();
-    return rows.sort((a, b) => b.updatedAt - a.updatedAt).map(withViews);
+    return await Promise.all(rows.sort((a, b) => b.updatedAt - a.updatedAt).map((t) => withViews(ctx, t)));
   },
 });
 
@@ -85,7 +99,7 @@ export const get = query({
   handler: async (ctx, { id }) => {
     await requireStaff(ctx);
     const t = await ctx.db.get(id);
-    return t ? withViews(t) : null;
+    return t ? await withViews(ctx, t) : null;
   },
 });
 
@@ -101,6 +115,8 @@ export const save = mutation({
     bodyText: v.string(),
     exampleName: v.string(),
     buttons: v.array(vTemplateButton),
+    header: v.optional(vTemplateHeader),
+    footer: v.optional(v.string()),
   },
   handler: async (ctx, a) => {
     const me = await requireAdmin(ctx);
@@ -110,7 +126,9 @@ export const save = mutation({
       metaCategory: a.metaCategory,
       bodyText: a.bodyText.replace(/\r\n/g, "\n").trim(),
       exampleName: a.exampleName.trim(),
-      buttons: a.buttons.map((b) => ({ text: b.text.trim(), action: b.action })),
+      buttons: orderButtons(a.buttons.map(cleanButton)),
+      header: await cleanHeader(ctx, a.header),
+      footer: a.footer?.trim() || undefined,
     };
     const errors = validateTemplate(t);
     if (errors.length) throw userError(errors.join("، "));
@@ -130,6 +148,9 @@ export const save = mutation({
         throw userError("لا يمكن تغيير اسم قالب أُرسل إلى واتساب");
       }
       await ctx.db.patch(a.id, { ...t, title: a.title?.trim() || undefined, purpose: a.purpose, updatedAt: now });
+      // A header file the draft no longer uses goes (nothing was ever sent with a draft or a rejected template).
+      const old = existing.header?.storageId;
+      if (old && old !== t.header?.storageId) await dropFile(ctx, old, a.id);
       // Which messages count as invitations changed: the stored ticks are recomputed.
       if (existing.purpose !== a.purpose && (existing.purpose === "invitation" || a.purpose === "invitation")) {
         await ctx.scheduler.runAfter(0, internal.ticks.backfill, {});
@@ -140,6 +161,39 @@ export const save = mutation({
     const id = await ctx.db.insert("templates", { ...t, title: a.title?.trim() || undefined, purpose: a.purpose, status: "draft", createdAt: now, updatedAt: now });
     await audit(ctx, me.email, "template.create", t.name);
     return id;
+  },
+});
+
+/** The header as stored: only the fields its kind uses; a file's type and size come from our storage, not the browser. */
+async function cleanHeader(ctx: MutationCtx, h: TemplateHeader | undefined): Promise<Doc<"templates">["header"]> {
+  if (!h) return undefined;
+  if (h.format === "TEXT") return { format: "TEXT", text: (h.text ?? "").trim() };
+  if (h.format === "LOCATION") {
+    const l = h.location;
+    return {
+      format: "LOCATION",
+      location: l && { latitude: l.latitude, longitude: l.longitude, name: l.name?.trim() || undefined, address: l.address?.trim() || undefined },
+    };
+  }
+  if (!h.storageId) return { format: h.format };
+  const storageId = h.storageId as Id<"_storage">;
+  const file = await ctx.db.system.get(storageId);
+  if (!file) throw userError("لم يُعثر على الملف المرفوع؛ ارفعه مرة أخرى");
+  return { format: h.format, storageId, mime: file.contentType?.split(";")[0].trim(), size: file.size, filename: h.filename?.trim() || undefined };
+}
+
+/** Delete a header file unless another template still uses it. */
+async function dropFile(ctx: MutationCtx, storageId: Id<"_storage">, except: Id<"templates">) {
+  const others = (await ctx.db.query("templates").collect()).some((x) => x._id !== except && x.header?.storageId === storageId);
+  if (!others) await ctx.storage.delete(storageId).catch(() => {});
+}
+
+/** Where the editor uploads a header picture, video or file. Admin only. */
+export const generateUploadUrl = mutation({
+  args: {},
+  handler: async (ctx) => {
+    await requireAdmin(ctx);
+    return await ctx.storage.generateUploadUrl();
   },
 });
 
@@ -157,6 +211,8 @@ export const remove = mutation({
     );
     if (realSends) throw userError("أُرسل هذا القالب من قبل؛ لا يمكن حذفه");
     await ctx.db.delete(id);
+    // A draft's header file was never sent; once at Meta, sent messages may still show it.
+    if (t.status === "draft" && !t.metaTemplateId && t.header?.storageId) await dropFile(ctx, t.header.storageId, id);
     if (t.purpose === "invitation") await ctx.scheduler.runAfter(0, internal.ticks.backfill, {});
     // Only removed from the app. A template already at Meta stays there.
     await audit(ctx, me.email, "template.remove", t.name);
@@ -209,9 +265,17 @@ export const submit = action({
     if (errors.length) throw userError(errors.join("، "));
     let res: Record<string, unknown>;
     try {
-      res = await createOrEditTemplate(buildCreatePayload(t), t.status === "REJECTED" ? t.metaTemplateId : undefined);
+      // Meta reviews a media header from a sample file uploaded to it first.
+      let headerHandle: string | undefined;
+      if (isMediaHeader(t.header)) {
+        const blob = t.header.storageId ? await ctx.storage.get(t.header.storageId) : null;
+        if (!blob) throw userError("ملف العنوان غير موجود؛ ارفعه مرة أخرى");
+        headerHandle = await uploadTemplateExample(blob, t.header.mime ?? blob.type, t.header.filename ?? "header");
+      }
+      res = await createOrEditTemplate(buildCreatePayload(t, { headerHandle }), t.status === "REJECTED" ? t.metaTemplateId : undefined);
     } catch (e) {
       if (e instanceof GraphError) throw userError(`رفض واتساب الطلب: ${e.userMessage ?? e.message} (${e.code})`);
+      if (e instanceof ConvexError) throw e;
       throw userError("تعذّر الاتصال بواتساب");
     }
     const metaId = String(res.id ?? t.metaTemplateId ?? "");
@@ -265,7 +329,19 @@ export const applyMetaStatuses = internalMutation({
         /** Ordered quick-reply labels; null = unreadable/unsupported; omitted = not provided. */
         buttonLabels: v.optional(v.union(v.array(v.string()), v.null())),
         /** The single parser's result for this template's components (refreshFromMeta always sends it). */
-        read: v.optional(v.union(v.object({ ok: v.literal(true), body: v.string(), labels: v.array(v.string()) }), v.object({ ok: v.literal(false) }))),
+        read: v.optional(
+          v.union(
+            v.object({
+              ok: v.literal(true),
+              body: v.string(),
+              labels: v.array(v.string()),
+              buttons: v.optional(v.array(vMetaButton)),
+              header: v.optional(v.object({ format: v.string(), text: v.optional(v.string()) })),
+              footer: v.optional(v.string()),
+            }),
+            v.object({ ok: v.literal(false) }),
+          ),
+        ),
       }),
     ),
     /** When the refresh STARTED its Graph request (our clock). Defaults to now (tests, old callers). */
@@ -301,7 +377,7 @@ export const applyMetaStatuses = internalMutation({
       // What Meta has approved is what we show and send.
       // Content: one read per template, applied by the strict rules in lib/templateContent.ts.
       const fresh = (await ctx.db.get(t._id))!;
-      const read = readFor(m, fresh);
+      const read = readFor(m as Parameters<typeof readFor>[0], fresh);
       if (read) {
         const r = await applyRead(ctx, fresh, read, startedAt);
         if (r.reread) refetch = true;

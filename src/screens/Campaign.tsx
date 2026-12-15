@@ -7,7 +7,7 @@ import { errorText } from "../lib/errors";
 import { useRun, useToast } from "../components/toast";
 import { StateIcon, StatePill } from "../components/status";
 import { MessageTimeline } from "../components/MessageTimeline";
-import { ChatBackdrop, WaBubble } from "../components/WaBubble";
+import { ChatBackdrop, TemplateBubble } from "../components/WaBubble";
 import { guestsText, messagesText } from "../lib/arabic";
 import { cx, formatDateTime, toLocalPhone } from "../lib/format";
 import { CAMPAIGN_STATUS_LABEL, CAMPAIGN_STATUS_TONE, PIPELINE, PURPOSE_LABEL, RECIPIENT_STATUS_LABEL, STATUS_BG } from "../lib/labels";
@@ -512,7 +512,10 @@ export function CampaignScreen() {
               return (
                 <>
                   <ChatBackdrop>
-                    <WaBubble body={shown.bodyText} name={tpl?.exampleName || "اسم الضيف"} buttons={shown.buttons.map((x) => x.text)} />
+                    <TemplateBubble
+                      t={{ bodyText: shown.bodyText, buttons: shown.buttons, header: tpl?.header, headerUrl: tpl?.headerUrl, footer: tpl?.footer }}
+                      name={tpl?.exampleName || "اسم الضيف"}
+                    />
                   </ChatBackdrop>
                   {shown.buttons.length > 0 && (
                     <ul className="space-y-1 text-[14px]">

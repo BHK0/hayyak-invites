@@ -76,6 +76,8 @@ export interface Backend {
   useTemplates(): Template[] | undefined;
   useTemplateActions(): {
     save(input: TemplateInput): Promise<string>;
+    /** store a header picture, video or file; it is attached to the template when the draft is saved */
+    uploadHeaderFile(file: File): Promise<{ storageId: string; url: string }>;
     remove(id: string): Promise<unknown>;
     submit(id: string): Promise<unknown>;
     refresh(): Promise<unknown>;

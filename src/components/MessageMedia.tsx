@@ -52,7 +52,8 @@ export function MessageMedia({
   meta: (where: "float" | "row" | "overlay") => ReactNode;
 }) {
   const media = m.media;
-  const caption = media?.caption;
+  // a template with a place on top: its body rides under the place, like a caption
+  const caption = media?.caption ?? (m.kind === "template" && m.location ? m.body : undefined);
   const visual = isVisual(media);
   const overlay = visual && media!.type === "image" && !caption;
   return (
@@ -77,11 +78,6 @@ export function MessageMedia({
         ) : (
           <MediaCard media={media} onRetry={onRetry} />
         ))}
-      {caption && (
-        <span dir="auto" className="block px-1.5 pt-1 pb-0.5 text-[16px] leading-[22px] [overflow-wrap:anywhere] lg:text-[15px] lg:leading-[21px]">
-          <MessageText body={caption} after={meta("float")} />
-        </span>
-      )}
       {m.location && (
         <a
           href={`https://www.google.com/maps?q=${m.location.latitude},${m.location.longitude}`}
@@ -124,7 +120,18 @@ export function MessageMedia({
           ))}
         </span>
       ))}
-      {!caption && !overlay && <span className="flex justify-end px-1 pt-1">{meta("row")}</span>}
+      {caption && (
+        <span dir="auto" className="block px-1.5 pt-1 pb-0.5 text-[16px] leading-[22px] [overflow-wrap:anywhere] lg:text-[15px] lg:leading-[21px]">
+          <MessageText body={caption} after={m.footer ? undefined : meta("float")} />
+        </span>
+      )}
+      {m.footer && (
+        <span dir="auto" className="block px-1.5 pb-0.5 text-[13px] leading-[18px] text-wa-2 [overflow-wrap:anywhere]">
+          {m.footer}
+          {meta("float")}
+        </span>
+      )}
+      {!caption && !m.footer && !overlay && <span className="flex justify-end px-1 pt-1">{meta("row")}</span>}
     </span>
   );
 }

@@ -22,7 +22,15 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { checkRecipient, GUARD_REASONS, normalizeTestRecipient, testRecipientSet } from "../lib/sendGuard";
 import { digitsOnly, maskPhone } from "../lib/phone";
-import { buildReactionSendPayload, buildTemplateSendPayload, buildTextSendPayload, renderBody, RATE_LIMIT_CODES } from "../lib/templates";
+import {
+  buildReactionSendPayload,
+  buildTemplateSendPayload,
+  buildTextSendPayload,
+  buttonType,
+  isMediaHeader,
+  RATE_LIMIT_CODES,
+  renderBody,
+} from "../lib/templates";
 import { adjustCampaignCounts, ensureConversation, markMirrorDirty, preview, reactionPreview, recountCampaign, restorePreview, windowOpen } from "../lib/store";
 import { nextStatus, normalizeWebhookStatus } from "../lib/status";
 import { sendEligibility, waiverFor } from "../lib/eligibility";
@@ -85,6 +93,22 @@ const vSendArgs = {
   /** Auto-replies: the answer that triggered it (re-checked before writing and at dispatch). */
   autoReplyFor: v.optional(v.object({ guestId: v.id("guests"), rsvp: vRsvp, rsvpAt: v.optional(v.number()), test: v.optional(v.boolean()) })),
 };
+
+
+/** What a template message shows besides its body: header (text, file or place), footer and button kinds. */
+function templateShown(t: Doc<"templates">, greetingName: string, body: string) {
+  const out: Pick<Doc<"messages">, "buttonTypes" | "headerText" | "footer" | "media" | "location"> = {};
+  if (t.buttons.some((b) => buttonType(b) !== "QUICK_REPLY")) out.buttonTypes = t.buttons.map(buttonType);
+  if (t.footer) out.footer = t.footer;
+  const h = t.header;
+  if (h?.format === "TEXT" && h.text) out.headerText = renderBody(h.text, greetingName);
+  if (isMediaHeader(h) && h.storageId) {
+    // the body rides as the file's caption, as WhatsApp shows a template with a picture on top
+    out.media = { type: h.format === "IMAGE" ? "image" : h.format === "VIDEO" ? "video" : "document", mime: h.mime, size: h.size, filename: h.filename, storageId: h.storageId, caption: body, state: "done" };
+  }
+  if (h?.format === "LOCATION" && h.location) out.location = h.location;
+  return out;
+}
 
 export const AUTO_REPLY_OUTDATED = "تغيّر رد الضيف أو رقمه أو أُوقف الرد التلقائي قبل الإرسال؛ لم تُرسل رسالة الشكر";
 
@@ -260,6 +284,8 @@ export const prepare = internalMutation({
 
     let body = "";
     let buttons: string[] | undefined;
+    // a template's header and footer, kept on the message so the chat shows what the guest saw
+    let shown: Pick<Doc<"messages">, "buttonTypes" | "headerText" | "footer" | "media" | "location"> = {};
     let templateDoc: Doc<"templates"> | null = null;
     let problem: { code: string; message: string; status: "failed" | "blocked" } | null = null;
     if (args.content.type === "text") {
@@ -278,6 +304,7 @@ export const prepare = internalMutation({
       } else {
         body = renderBody(templateDoc.bodyText, args.content.greetingName);
         buttons = templateDoc.buttons.length ? templateDoc.buttons.map((b) => b.text) : undefined;
+        shown = templateShown(templateDoc, args.content.greetingName, body);
         if (templateDoc.status !== "APPROVED") {
           problem = { code: "template_not_approved", message: "القالب غير معتمد من واتساب بعد", status: "failed" };
         } else if (sendBlockedReason(templateDoc) !== null) {
@@ -338,6 +365,7 @@ export const prepare = internalMutation({
               state: "done" as const,
             }
           : undefined,
+      ...shown,
       status,
       errorCode,
       errorMessage,
@@ -513,6 +541,12 @@ export const beginDispatch = internalMutation({
       if (!el.ok) return await refuse(el.code, errorArabic(el.code)!, "blocked");
     }
 
+    // A template's header file goes by a link to our stored copy too.
+    let headerLink: string | undefined;
+    if (msg.kind === "template" && isMediaHeader(tpl?.header)) {
+      headerLink = tpl.header.storageId ? ((await ctx.storage.getUrl(tpl.header.storageId)) ?? undefined) : undefined;
+      if (!headerLink) return await refuse("media_missing", MEDIA_MISSING, "blocked");
+    }
     // Stamp the attempt record at dispatch (kept even if the template is deleted later).
     await ctx.db.patch(messageId, {
       status: "dispatching",
@@ -531,7 +565,7 @@ export const beginDispatch = internalMutation({
     // and their confirmed actions). Nothing prepared earlier is trusted for it.
     const payload =
       msg.kind === "template"
-        ? buildTemplateSendPayload(tpl!, msg.phone, msg.greetingName ?? "")
+        ? buildTemplateSendPayload(tpl!, msg.phone, msg.greetingName ?? "", headerLink)
         : msg.kind === "media"
           ? buildMediaSendPayload(
               msg.phone,

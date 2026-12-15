@@ -29,7 +29,7 @@ describe("template validation", () => {
     expect(validateTemplate({ ...rsvp, bodyText: "مرحبا {{1}}" }).length).toBe(1);
     expect(validateTemplate({ ...rsvp, buttons: [{ text: "x".repeat(26), action: "none" }] }).length).toBe(1);
     expect(
-      validateTemplate({ ...rsvp, buttons: [...rsvp.buttons, { text: "ج", action: "none" }, { text: "د", action: "none" }] }).length,
+      validateTemplate({ ...rsvp, buttons: [...rsvp.buttons, ..."جدهوزحطيكل".split("").map((text) => ({ text, action: "none" as const }))] }).length,
     ).toBe(1);
     expect(validateTemplate({ ...rsvp, buttons: [{ text: "أ", action: "confirm" }, { text: "ب", action: "confirm" }] }).length).toBe(1);
   });

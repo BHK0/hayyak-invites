@@ -4,7 +4,7 @@ import { Check, ChevronDown, ChevronLeft, FileText, FlaskConical, Info, Send as 
 import { useBackend, useSession } from "../backend/context";
 import { Badge, Button, ConfirmSheet, EmptyState, Field, ListSkeleton, PageHeader, Panel, Segmented, Sheet, Spinner } from "../components/ui";
 import { useRun, useToast } from "../components/toast";
-import { ChatBackdrop, WaBubble } from "../components/WaBubble";
+import { ChatBackdrop, TemplateBubble, WaBubble } from "../components/WaBubble";
 import { CATEGORIES } from "../lib/categories";
 import { cx, formatStamp, toLocalPhone } from "../lib/format";
 import { guestsText } from "../lib/arabic";
@@ -418,7 +418,11 @@ function Wizard() {
                           <p className="mb-1.5 truncate text-[12px] text-ink-2">
                             {s.name} <span className="num text-muted">{toLocalPhone(s.phone)}</span>
                           </p>
-                          <WaBubble body={s.body} buttons={preview.buttons} />
+                          {tpl ? (
+                            <TemplateBubble t={tpl} body={s.body} header={s.headerText} />
+                          ) : (
+                            <WaBubble body={s.body} buttons={preview.buttons} />
+                          )}
                         </div>
                       ))}
                     </div>
@@ -818,7 +822,7 @@ function TestSendSheet({ open, onClose }: { open: boolean; onClose: () => void }
             </Field>
             {tpl && (
               <ChatBackdrop>
-                <WaBubble body={tpl.bodyText} name={name || "اسم الضيف"} buttons={tpl.buttons.map((x) => x.text)} />
+                <TemplateBubble t={tpl} name={name || "اسم الضيف"} />
               </ChatBackdrop>
             )}
           </>

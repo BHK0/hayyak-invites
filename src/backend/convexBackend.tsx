@@ -44,6 +44,9 @@ function toTemplate(t: ServerTemplate): Template {
     bodyText: t.bodyText,
     exampleName: t.exampleName,
     buttons: t.buttons,
+    header: t.header,
+    headerUrl: t.headerUrl,
+    footer: t.footer,
     status: t.status,
     rejectedReason: t.rejectedReason,
     lastSyncedAt: t.lastSyncedAt,
@@ -382,15 +385,29 @@ const backend: Backend = {
     const submit = useAction(api.templates.submit);
     const refresh = useAction(api.templates.refresh);
     const acknowledge = useMutation(api.templates.acknowledgeContentChange);
+    const uploadUrl = useMutation(api.templates.generateUploadUrl);
     return useMemo(
       () => ({
-        save: async ({ id, ...rest }) => save({ ...rest, title: rest.title || undefined, id: id ? tid(id) : undefined }),
+        save: async ({ id, header, ...rest }) =>
+          save({
+            ...rest,
+            title: rest.title || undefined,
+            id: id ? tid(id) : undefined,
+            header: header && { ...header, storageId: header.storageId as Id<"_storage"> | undefined },
+          }),
+        uploadHeaderFile: async (file) => {
+          const url = await uploadUrl({});
+          const res = await fetch(url, { method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file });
+          if (!res.ok) throw new Error("تعذّر رفع الملف؛ تحقق من الاتصال وحاول مرة أخرى");
+          const { storageId } = (await res.json()) as { storageId: string };
+          return { storageId, url: URL.createObjectURL(file) };
+        },
         remove: (id) => remove({ id: tid(id) }),
         submit: (id) => submit({ id: tid(id) }),
         refresh: () => refresh({}),
         acknowledgeContentChange: (id, revision, buttons) => acknowledge({ templateId: tid(id), revision, buttons }),
       }),
-      [save, remove, submit, refresh, acknowledge],
+      [save, remove, submit, refresh, acknowledge, uploadUrl],
     );
   },
 

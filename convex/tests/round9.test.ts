@@ -171,7 +171,7 @@ describe("4. unreadable is a persistent block; verify clears only on an identica
     for (const bad of [null, "x", {}, [], [null], [{ type: "BODY" }], [{ type: "BODY", text: "a" }, { type: "BODY", text: "b" }], [{ type: "HEADER", text: "h" }, { type: "BODY", text: "a" }], [{ type: "BODY", text: "a" }, { type: "BUTTONS", buttons: [{ type: "URL", text: "u" }] }], [{ type: "BODY", text: "a" }, { type: "BUTTONS" }], [{ type: "WHAT" }]]) {
       expect(readComponents(bad)).toEqual({ ok: false });
     }
-    expect(readComponents([{ type: "BODY", text: " a " }, { type: "BUTTONS", buttons: [{ type: "QUICK_REPLY", text: "ب" }] }])).toEqual({ ok: true, body: "a", labels: ["ب"] });
+    expect(readComponents([{ type: "BODY", text: " a " }, { type: "BUTTONS", buttons: [{ type: "QUICK_REPLY", text: "ب" }] }])).toEqual({ ok: true, body: "a", labels: ["ب"], buttons: [{ type: "QUICK_REPLY", text: "ب" }] });
   });
 
   it("blockUnreadable persists the block in its own transaction; a later readable read only fills the sheet", async () => {
