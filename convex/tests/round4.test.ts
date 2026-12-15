@@ -147,12 +147,12 @@ describe("4. retry never releases a paused queue", () => {
     });
     await t.mutation(internal.campaigns.afterRun, { campaignId: id });
     expect((await t.run(async (ctx) => ctx.db.get(id)))!.status).toBe("done");
-    expect(await admin.query(api.campaigns.get, { id })).toMatchObject({ retryableFailed: 2, queued: 0 });
+    expect({ ...(await admin.query(api.campaigns.get, { id })), ...(await admin.query(api.campaigns.failures, { id })) }).toMatchObject({ retryableFailed: 2, queued: 0 });
 
     expect(await admin.mutation(api.campaigns.retryFailed, { campaignId: id })).toEqual({ requeued: 2, skippedDuplicates: 0 });
     expect((await t.run(async (ctx) => ctx.db.get(id)))!.status).toBe("paused");
     expect(await scheduledWork(t)).toBe(0);
-    expect(await admin.query(api.campaigns.get, { id })).toMatchObject({ queued: 2, retryableFailed: 0 });
+    expect({ ...(await admin.query(api.campaigns.get, { id })), ...(await admin.query(api.campaigns.failures, { id })) }).toMatchObject({ queued: 2, retryableFailed: 0 });
 
     await admin.mutation(api.campaigns.resume, { campaignId: id });
     expect(await scheduledWork(t)).toBe(1);

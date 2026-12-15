@@ -255,7 +255,7 @@ describe("5. pending in another campaign is its own reason", () => {
       await ctx.db.insert("campaignRecipients", { campaignId: b, guestId: g, phone: "966500000001", renderedName: "1", status: "queued", queuedAt: 1, updatedAt: 1 });
       return a;
     });
-    const got = (await admin.query(api.campaigns.get, { id }))!;
+    const got = (await admin.query(api.campaigns.failures, { id }))!;
     expect(got.notRetryable.pendingInOtherCampaign).toBe(1);
     expect(Object.values(got.notRetryable).reduce((x, y) => x + y, 0) + got.retryableFailed).toBe(1);
   });

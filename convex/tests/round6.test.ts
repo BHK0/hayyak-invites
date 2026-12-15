@@ -124,7 +124,7 @@ describe("2. possible sends are remembered per attempt", () => {
     expect(after.status).toBe("failed"); // B was rejected
     expect(after.resendWaiver).toBeUndefined(); // the approval is used up
     expect(await admin.mutation(api.campaigns.retryFailed, { campaignId: id })).toEqual({ requeued: 0, skippedDuplicates: 1 });
-    expect(await admin.query(api.campaigns.get, { id })).toMatchObject({ retryableFailed: 0, failedDuplicateBlocked: 1 });
+    expect(await admin.query(api.campaigns.failures, { id })).toMatchObject({ retryableFailed: 0, failedDuplicateBlocked: 1 });
     expect((await admin.query(api.campaigns.preview, { templateId: tpl, audience: ALL })).alreadySent).toBe(1);
   });
 
@@ -321,6 +321,6 @@ describe("7. UI data", () => {
     await t.action(internal.campaigns.work, { campaignId: id });
     const uncertain = (await rows(t, id)).find((r) => r.status === "uncertain")!;
     await admin.mutation(api.campaigns.resolveUncertain, { recipientId: uncertain._id, as: "failed_no_resend" });
-    expect(await admin.query(api.campaigns.get, { id })).toMatchObject({ retryableFailed: 1, failedClosedNoResend: 1, failedDuplicateBlocked: 0 });
+    expect(await admin.query(api.campaigns.failures, { id })).toMatchObject({ retryableFailed: 1, failedClosedNoResend: 1, failedDuplicateBlocked: 0 });
   });
 });

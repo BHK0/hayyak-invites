@@ -8,7 +8,7 @@ import type { MutationCtx } from "../_generated/server";
 import { parseWebhook, rsvpFromButton, type InboundMessage, type StatusEvent, type TemplateEvent } from "../lib/webhookParse";
 import { nextStatus, normalizeWebhookStatus } from "../lib/status";
 import { mapMetaTemplateStatus } from "../lib/templates";
-import { adjustCampaignCounts, audit, ensureSettings, markMirrorDirty, preview, reactionPreview, restorePreview } from "../lib/store";
+import { adjustCampaignCounts, audit, ensureSettings, markMirrorDirty, preview, reactionPreview, readMetaPhone, restorePreview } from "../lib/store";
 import { syncPhoneTicks } from "../lib/ticks";
 import { isTestModeOn, testRecipientSet } from "../lib/sendGuard";
 import { refreshInvitationMark } from "../lib/invitationMark";
@@ -68,7 +68,7 @@ export async function applyWebhook(ctx: MutationCtx, json: unknown, opts: ApplyO
   const parsed = parseWebhook(json, {
     phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID,
     wabaId: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID,
-    displayPhoneNumber: settings?.metaPhone?.displayPhoneNumber,
+    displayPhoneNumber: (await readMetaPhone(ctx, settings))?.displayPhoneNumber,
   });
   for (const m of parsed.messages) await handleInbound(ctx, m, opts);
   for (const s of parsed.statuses) await handleStatus(ctx, s);

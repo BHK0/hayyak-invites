@@ -12,7 +12,7 @@ import { userError } from "./lib/errors";
 import { maskPhone, normalizeSaudiMobile, toLocalForm } from "./lib/phone";
 import { isTestModeOn, MAX_TEST_RECIPIENTS, normalizeTestRecipient, testRecipientSet } from "./lib/sendGuard";
 import { CATEGORIES } from "./lib/categories";
-import { audit, defaultSettings, ensureSettings, readSettings, recountCampaign } from "./lib/store";
+import { audit, defaultSettings, ensureSettings, readMetaPhone, readSettings, recountCampaign } from "./lib/store";
 import { vRole } from "./schema";
 
 /** The exact phrase an admin must type to turn test mode OFF. */
@@ -68,7 +68,7 @@ export async function accountState(ctx: QueryCtx) {
   const settings = await ctx.db.query("settings").first();
   return {
     /** Polled from Meta every 30 min (read-only); null until the first poll. */
-    phone: settings?.metaPhone ?? null,
+    phone: await readMetaPhone(ctx, settings),
     displayName: name
       ? {
           decision: String(n.decision ?? ""),

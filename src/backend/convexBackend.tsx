@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ConvexReactClient,
   useAction,
@@ -7,8 +7,9 @@ import {
   useMutation,
   useQuery,
   type OptionalRestArgsOrSkip,
+  type WatchQueryOptions,
 } from "convex/react";
-import type { FunctionReference, FunctionReturnType } from "convex/server";
+import { getFunctionName, type ArgsAndOptions, type FunctionArgs, type FunctionReference, type FunctionReturnType } from "convex/server";
 import { ConvexAuthProvider, useAuthActions } from "@convex-dev/auth/react";
 import { useOauth, useSignInWithGoogle } from "@convex-dev/auth/methods/google/react";
 import { api } from "../../convex/_generated/api";
@@ -157,6 +158,80 @@ function useAuthedQuery<Q extends FunctionReference<"query">>(
   return useQuery(query, ...gated);
 }
 
+function sameAs(value: unknown): string | undefined {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return undefined; // not comparable: always treated as a change
+  }
+}
+
+/**
+ * A live query for the big screens that, while its data keeps changing (a campaign sending, a burst
+ * of WhatsApp status updates), runs on the server about once per `gapMs` instead of once per write.
+ * When things are quiet it is an ordinary live query and a change shows at once. When a second change
+ * follows within `gapMs`, it is shown and the subscription is let go for `gapMs`; then it subscribes
+ * again: an unchanged result (served from Convex's cache) means the burst is over and it stays live,
+ * a changed one is shown and it waits again. Auth-gated like useAuthedQuery.
+ */
+function useCoalescedQuery<Q extends FunctionReference<"query">>(
+  query: Q,
+  args: FunctionArgs<Q> | "skip",
+  gapMs = 4000,
+): FunctionReturnType<Q> | undefined {
+  const client = useConvex();
+  const ready = useAuthReady();
+  const key = ready && args !== "skip" ? `${getFunctionName(query)}:${JSON.stringify(args)}` : null;
+  const [state, setState] = useState<{ key: string; value?: FunctionReturnType<Q>; error?: unknown } | null>(null);
+  useEffect(() => {
+    if (!key || args === "skip") return;
+    let stop: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let shown: string | undefined;
+    let shownAt = -Infinity;
+    const subscribe = (resumed: boolean) => {
+      const watch = client.watchQuery(query, ...([args] as ArgsAndOptions<Q, WatchQueryOptions>));
+      let fresh = true; // the first result of this subscription
+      const onUpdate = () => {
+        let value: FunctionReturnType<Q> | undefined;
+        try {
+          value = watch.localQueryResult();
+        } catch (error) {
+          setState({ key, error });
+          return;
+        }
+        if (value === undefined) return;
+        const afterPause = resumed && fresh;
+        fresh = false;
+        const json = sameAs(value);
+        if (json !== undefined && json === shown) return; // nothing new: stay live
+        const now = Date.now();
+        const busy = afterPause || now - shownAt < gapMs;
+        shown = json;
+        shownAt = now;
+        setState({ key, value });
+        if (!busy) return;
+        // Changing fast: let go, and look again once the gap is over (however many writes land meanwhile).
+        stop?.();
+        stop = undefined;
+        timer = setTimeout(() => subscribe(true), gapMs);
+      };
+      stop = watch.onUpdate(onUpdate);
+      onUpdate();
+    };
+    subscribe(false);
+    return () => {
+      stop?.();
+      clearTimeout(timer);
+    };
+    // key stands for query + args
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, key, gapMs]);
+  if (!key || state?.key !== key) return undefined;
+  if (state.error !== undefined) throw state.error;
+  return state.value;
+}
+
 /** templateId -> Arabic title, for showing campaigns by their template's title. */
 function useTemplateTitles() {
   const list = useAuthedQuery(api.templates.list, {});
@@ -218,7 +293,7 @@ const backend: Backend = {
   },
 
   useDashboard() {
-    const d = useAuthedQuery(api.dashboard.get, {});
+    const d = useCoalescedQuery(api.dashboard.get, {});
     return useMemo(
       () =>
         d && {
@@ -238,9 +313,9 @@ const backend: Backend = {
   },
 
   // ONE live subscription to the whole guest list (shared by every caller); search and filters run here,
-  // so typing never re-reads the guests on the server.
+  // so typing never re-reads the guests on the server. Coalesced: a send updates many guests in a row.
   useGuests(f) {
-    const list = useAuthedQuery(api.guests.list, {});
+    const list = useCoalescedQuery(api.guests.list, {});
     const { search, category, rsvp, assigneeId } = f;
     return useMemo(
       () => list && filterGuests(list, { search, category, rsvp, assigneeId }).map((g) => ({ ...g, delivery: g.invitationDelivery })),
@@ -248,9 +323,9 @@ const backend: Backend = {
     );
   },
   useGuestCounts(f) {
-    const all = useAuthedQuery(api.guests.counts, {});
+    const all = useCoalescedQuery(api.guests.counts, {});
     const searching = !!(f.search?.trim() || f.rsvp);
-    const list = useAuthedQuery(api.guests.list, searching ? {} : "skip");
+    const list = useCoalescedQuery(api.guests.list, searching ? {} : "skip");
     const { search, rsvp } = f;
     return useMemo(() => {
       if (!searching) return all;
@@ -268,7 +343,7 @@ const backend: Backend = {
     }, [searching, all, list, search, rsvp]);
   },
   useAssignees(enabled = true) {
-    return useAuthedQuery(api.settings.assignees, enabled ? {} : "skip");
+    return useCoalescedQuery(api.settings.assignees, enabled ? {} : "skip");
   },
   useGuestActions() {
     const create = useMutation(api.guests.create);
@@ -320,17 +395,23 @@ const backend: Backend = {
   },
 
   useCampaigns() {
-    const list = useAuthedQuery(api.campaigns.list, {});
+    const list = useCoalescedQuery(api.campaigns.list, {}, 3000);
     const titles = useTemplateTitles();
     return useMemo(() => (list && titles ? list.map((c) => toCampaign(c, titles)) : undefined), [list, titles]);
   },
   useCampaign(id) {
-    const c = useAuthedQuery(api.campaigns.get, id ? { id: kid(id) } : "skip");
+    const c = useCoalescedQuery(api.campaigns.get, id ? { id: kid(id) } : "skip", 2000);
+    // The failed-row analysis is its own query, needed only when something failed.
+    const f = useCoalescedQuery(api.campaigns.failures, id && c && c.counts.failed > 0 ? { id: kid(id) } : "skip");
     const titles = useTemplateTitles();
-    return useMemo(() => (c === undefined || !titles ? undefined : c === null ? null : toCampaign(c, titles)), [c, titles]);
+    return useMemo(
+      () => (c === undefined || !titles ? undefined : c === null ? null : toCampaign({ ...c, ...(f ?? {}) }, titles)),
+      [c, f, titles],
+    );
   },
   useRecipients(id, status) {
-    const list = useAuthedQuery(api.campaigns.recipients, id ? { campaignId: kid(id), status } : "skip");
+    // Every status update of a send touches these rows: refreshed at most every few seconds.
+    const list = useCoalescedQuery(api.campaigns.recipients, id ? { campaignId: kid(id), status } : "skip", 5000);
     return useMemo(() => list?.map(toRecipient), [list]);
   },
   useCampaignActions() {
@@ -381,11 +462,11 @@ const backend: Backend = {
   // ONE live subscription to the whole inbox (chats, chips, banner), shared by the list, the chip row and
   // the shell; search and chip filters run here, so typing never re-reads the chats on the server.
   useConversations(search, filter) {
-    const res = useAuthedQuery(api.inbox.overview, {});
+    const res = useCoalescedQuery(api.inbox.overview, {}, 2500);
     return useMemo(() => res && filterChats(res.conversations, search, filter, res.mine), [res, search, filter]);
   },
   useInboxFilters() {
-    const res = useAuthedQuery(api.inbox.overview, {});
+    const res = useCoalescedQuery(api.inbox.overview, {}, 2500);
     return useMemo(() => {
       if (!res) return undefined;
       const list = res.chips;
@@ -530,7 +611,7 @@ const backend: Backend = {
   },
 
   useSheetStatus() {
-    return useAuthedQuery(api.sheet.status, {});
+    return useCoalescedQuery(api.sheet.status, {});
   },
   useSheetActions() {
     const importGuests = useAction(api.sheet.importGuests);

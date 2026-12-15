@@ -7,6 +7,7 @@ import { v } from "convex/values";
 import { internalMutation } from "./_generated/server";
 import { applyWebhook } from "./whatsapp/webhook";
 import { requireDevTools } from "./lib/devTools";
+import { readMetaPhone } from "./lib/store";
 
 const T = () => String(Math.floor(Date.now() / 1000));
 
@@ -31,7 +32,7 @@ export const simulate = internalMutation({
     const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID ?? "missing";
     const waba = process.env.WHATSAPP_BUSINESS_ACCOUNT_ID ?? "missing";
     // Our display number (from the read-only phone poll) so phone-scoped events pass the scope check.
-    const display = settings.metaPhone?.displayPhoneNumber ?? "15550000000";
+    const display = (await readMetaPhone(ctx, settings))?.displayPhoneNumber ?? "15550000000";
     const meta = { display_phone_number: display, phone_number_id: phoneNumberId };
     const msgs = (value: Record<string, unknown>, pid = phoneNumberId) => ({
       object: "whatsapp_business_account",

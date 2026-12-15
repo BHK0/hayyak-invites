@@ -71,6 +71,16 @@ export const vCampaignCounts = v.object({
   blocked: v.number(),
   uncertain: v.optional(v.number()),
 });
+export const vMetaPhone = v.object({
+  verifiedName: v.optional(v.string()),
+  displayPhoneNumber: v.optional(v.string()),
+  nameStatus: v.optional(v.string()),
+  newNameStatus: v.optional(v.string()),
+  qualityRating: v.optional(v.string()),
+  throughputLevel: v.optional(v.string()),
+  checkedAt: v.number(),
+  error: v.optional(v.string()),
+});
 export const vMessageKind = v.union(
   v.literal("text"),
   v.literal("template"),
@@ -183,18 +193,8 @@ export default defineSchema({
     lastMirrorChangedCells: v.optional(v.number()),
     importedAt: v.optional(v.number()),
     /** Last read-only poll of the phone number at Meta (fallback: account webhooks may not reach us). */
-    metaPhone: v.optional(
-      v.object({
-        verifiedName: v.optional(v.string()),
-        displayPhoneNumber: v.optional(v.string()),
-        nameStatus: v.optional(v.string()),
-        newNameStatus: v.optional(v.string()),
-        qualityRating: v.optional(v.string()),
-        throughputLevel: v.optional(v.string()),
-        checkedAt: v.number(),
-        error: v.optional(v.string()),
-      }),
-    ),
+    /** Legacy: moved to the metaPhone table (a poll every 30 min must not touch this row). */
+    metaPhone: v.optional(vMetaPhone),
     /** Set only by the dev seed; the dev clean-up helper refuses to run without it. */
     devSeededAt: v.optional(v.number()),
   }),
@@ -320,7 +320,8 @@ export default defineSchema({
     purpose: vTemplatePurpose,
     audience: vAudience,
     status: vCampaignStatus,
-    counts: vCampaignCounts,
+    /** Legacy: live counts are in campaignCounts (a status update must not touch this row). */
+    counts: v.optional(vCampaignCounts),
     skippedAlreadySent: v.number(),
     createdBy: v.string(),
     createdAt: v.number(),
@@ -339,6 +340,18 @@ export default defineSchema({
     templateReviewedButtons: v.optional(v.array(vTemplateButton)),
     templateChangePending: v.optional(v.boolean()),
   }).index("by_createdAt", ["createdAt"]),
+
+  /**
+   * One row per campaign: its live per-status counts. Kept apart from the campaign so the many
+   * status updates of a send do not re-run everything that reads the campaign itself.
+   */
+  campaignCounts: defineTable({
+    campaignId: v.id("campaigns"),
+    counts: vCampaignCounts,
+  }).index("by_campaign", ["campaignId"]),
+
+  /** One row: the last read-only poll of the phone number at Meta (apart from settings, read everywhere). */
+  metaPhone: defineTable(vMetaPhone.fields),
 
   campaignRecipients: defineTable({
     campaignId: v.id("campaigns"),

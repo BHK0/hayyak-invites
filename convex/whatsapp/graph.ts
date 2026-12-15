@@ -4,7 +4,8 @@
 import { v } from "convex/values";
 import { internalAction, internalMutation } from "../_generated/server";
 import { internal } from "../_generated/api";
-import { ensureSettings } from "../lib/store";
+import { readMetaPhone } from "../lib/store";
+import { vMetaPhone } from "../schema";
 
 export const GRAPH = "https://graph.facebook.com/v25.0";
 
@@ -126,23 +127,19 @@ export const accountInfo = internalAction({
   },
 });
 
-const vMetaPhone = v.object({
-  verifiedName: v.optional(v.string()),
-  displayPhoneNumber: v.optional(v.string()),
-  nameStatus: v.optional(v.string()),
-  newNameStatus: v.optional(v.string()),
-  qualityRating: v.optional(v.string()),
-  throughputLevel: v.optional(v.string()),
-  checkedAt: v.number(),
-  error: v.optional(v.string()),
-});
-
 export const saveMetaPhone = internalMutation({
   args: { phone: vMetaPhone },
   handler: async (ctx, { phone }) => {
-    const s = await ensureSettings(ctx);
-    const prev = s.metaPhone;
-    await ctx.db.patch(s._id, { metaPhone: phone.error ? { ...prev, ...phone, checkedAt: phone.checkedAt } : phone });
+    // Its own row: settings is read by nearly every screen, and this runs every 30 minutes.
+    const prev = await readMetaPhone(ctx);
+    const next = phone.error ? { ...prev, ...phone, checkedAt: phone.checkedAt } : phone;
+    const row = await ctx.db.query("metaPhone").first();
+    if (row) await ctx.db.replace(row._id, next);
+    else {
+      await ctx.db.insert("metaPhone", next);
+      const s = await ctx.db.query("settings").first();
+      if (s?.metaPhone) await ctx.db.patch(s._id, { metaPhone: undefined });
+    }
     if (phone.error) return;
     const changes: string[] = [];
     if (prev?.nameStatus !== phone.nameStatus) changes.push(`حالة اسم العرض: ${prev?.nameStatus ?? "—"} ← ${phone.nameStatus ?? "—"}`);
