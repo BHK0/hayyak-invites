@@ -57,6 +57,8 @@ export interface Backend {
   };
 
   useDashboard(): Dashboard | undefined;
+  /** Chats with unread messages the caller may see: the tab-bar badge on every page (a light query). */
+  useUnreadCount(): number | undefined;
 
   useGuests(filter: { search?: string; category?: string; rsvp?: Rsvp; assigneeId?: string }): Guest[] | undefined;
   /** admin only (pass false for others so nothing is requested) */

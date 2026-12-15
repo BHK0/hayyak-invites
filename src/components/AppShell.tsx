@@ -68,7 +68,7 @@ export function TestModeStrip({ on, settling = 0 }: { on: boolean; settling?: nu
 
 /** Unread conversations on the inbox tab; its own component so a failed read cannot break the shell. */
 function UnreadBadge({ className }: { className: string }) {
-  const unread = useBackend().useDashboard()?.unreadConversations ?? 0;
+  const unread = useBackend().useUnreadCount() ?? 0;
   if (unread <= 0) return null;
   return <span className={cx("num font-semibold text-white", className)}>{unread}</span>;
 }

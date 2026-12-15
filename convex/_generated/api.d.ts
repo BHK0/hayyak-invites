@@ -31,6 +31,7 @@ import type * as lib_google from "../lib/google.js";
 import type * as lib_greeting from "../lib/greeting.js";
 import type * as lib_hash from "../lib/hash.js";
 import type * as lib_invitationMark from "../lib/invitationMark.js";
+import type * as lib_listFilters from "../lib/listFilters.js";
 import type * as lib_media from "../lib/media.js";
 import type * as lib_metaErrors from "../lib/metaErrors.js";
 import type * as lib_mirror from "../lib/mirror.js";
@@ -90,6 +91,7 @@ declare const fullApi: ApiFromModules<{
   "lib/greeting": typeof lib_greeting;
   "lib/hash": typeof lib_hash;
   "lib/invitationMark": typeof lib_invitationMark;
+  "lib/listFilters": typeof lib_listFilters;
   "lib/media": typeof lib_media;
   "lib/metaErrors": typeof lib_metaErrors;
   "lib/mirror": typeof lib_mirror;

@@ -390,7 +390,8 @@ export default defineSchema({
     tick: v.optional(vConversationTick),
   })
     .index("by_phone", ["phone"])
-    .index("by_lastMessageAt", ["lastMessageAt"]),
+    .index("by_lastMessageAt", ["lastMessageAt"])
+    .index("by_unread", ["unreadCount"]),
 
   messages: defineTable({
     conversationId: v.id("conversations"),

@@ -12,6 +12,7 @@ import { audit, ensureConversation, markMirrorDirty, recountCampaign } from "./l
 import { guestGreeting, withTitle } from "./lib/greeting";
 import { vRsvp } from "./schema";
 import { guestInviteTick, invitationTemplateIds } from "./lib/ticks";
+import { filterGuests, guestMatchesSearch } from "./lib/listFilters";
 
 export { deliveryOf, type InvitationDelivery } from "./lib/ticks";
 
@@ -26,24 +27,12 @@ async function withConversation(ctx: QueryCtx, g: Doc<"guests">, invitation: () 
   return { ...guest, conversationId: conv?._id, invitationDelivery, assigneeName: owner?.name };
 }
 
-function matchesSearch(g: Doc<"guests">, search: string | undefined) {
-  const s = (search ?? "").trim();
-  if (!s) return true;
-  const digits = s.replace(/\D/g, "");
-  return (
-    g.name.includes(s) ||
-    (g.greetingName ?? "").includes(s) ||
-    (g.notes ?? "").includes(s) ||
-    (digits.length >= 3 && (g.phone.includes(digits) || ("0" + g.phone.slice(3)).includes(digits)))
-  );
-}
-
 /** Category chip counts for the current search/RSVP filter. Test guests are counted separately. */
 export const counts = query({
   args: { search: v.optional(v.string()), rsvp: v.optional(vRsvp) },
   handler: async (ctx, { search, rsvp }) => {
     await requireStaff(ctx);
-    const all = (await ctx.db.query("guests").collect()).filter((g) => (!rsvp || g.rsvp === rsvp) && matchesSearch(g, search));
+    const all = (await ctx.db.query("guests").collect()).filter((g) => (!rsvp || g.rsvp === rsvp) && guestMatchesSearch(g, search));
     const real = all.filter((g) => !g.isTest);
     return {
       total: real.length,
@@ -64,16 +53,13 @@ export const list = query({
   },
   handler: async (ctx, { search, category, rsvp, assigneeId }) => {
     await requireStaff(ctx);
-    let guests = category
+    const all = category
       ? await ctx.db
           .query("guests")
           .withIndex("by_category_order", (q) => q.eq("category", category))
           .collect()
       : await ctx.db.query("guests").collect();
-    if (rsvp) guests = guests.filter((g) => g.rsvp === rsvp);
-    // Owner filters cover real guests only (test guests never have an owner).
-    if (assigneeId) guests = guests.filter((g) => !g.isTest && (assigneeId === "none" ? !g.assigneeId : g.assigneeId === assigneeId));
-    guests = guests.filter((g) => matchesSearch(g, search));
+    const guests = filterGuests(all, { search, rsvp, assigneeId });
     // Test guests first (badge), then the sheet order.
     const sorted = [...guests.filter((g) => g.isTest), ...sortForSheet(guests.filter((g) => !g.isTest))];
     let inv: Promise<Set<string>> | undefined;

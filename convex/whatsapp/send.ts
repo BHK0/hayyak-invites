@@ -365,7 +365,7 @@ export const prepare = internalMutation({
       else await restorePreview(ctx, conversation._id);
     }
     await addEvent(ctx, messageId, status, "local", { errorCode, errorMessage });
-    await syncPhoneTicks(ctx, convPhone);
+    await syncPhoneTicks(ctx, convPhone, { guests: !!templateDoc });
 
     if (recipient) {
       if (status === "queued") {
@@ -413,7 +413,7 @@ export const beginDispatch = internalMutation({
     ): Promise<{ ok: false; code: string; message: string }> => {
       await ctx.db.patch(messageId, { status: "blocked", errorCode: code, errorMessage: reason, statusAt: now });
       await addEvent(ctx, messageId, "blocked", "local", { errorCode: code, errorMessage: reason });
-      await syncPhoneTicks(ctx, msg.phone);
+      await syncPhoneTicks(ctx, msg.phone, { guests: !!msg.templateId });
       if (recipient && recipientTo !== "untouched" && claimHolds(recipient, msg.attemptId, messageId)) {
         if (recipientTo === "queued") {
           await requeueClaim(ctx, recipient);
@@ -526,7 +526,7 @@ export const beginDispatch = internalMutation({
       await ctx.db.patch(recipient._id, { resendWaiverAttempt: msg.attemptId });
     }
     await addEvent(ctx, messageId, "dispatching", "local");
-    await syncPhoneTicks(ctx, msg.phone);
+    await syncPhoneTicks(ctx, msg.phone, { guests: !!msg.templateId });
     // Build the payload NOW, from the template as it is in this transaction (body parameter, ordered buttons
     // and their confirmed actions). Nothing prepared earlier is trusted for it.
     const payload =
@@ -638,7 +638,7 @@ export const record = internalMutation({
       }
     }
 
-    await syncPhoneTicks(ctx, msg.phone);
+    await syncPhoneTicks(ctx, msg.phone, { guests: !!msg.templateId });
     // The campaign's counts move with this one row (re-reading every row per send was the cost).
     if (r && recipientStatusBefore) {
       const after = (await ctx.db.get(r._id))?.status;

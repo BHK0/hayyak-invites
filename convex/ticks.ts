@@ -18,7 +18,7 @@ export const backfill = internalMutation({
       phase === "conversations"
         ? await ctx.db.query("conversations").paginate({ cursor, numItems: BATCH })
         : await ctx.db.query("guests").paginate({ cursor, numItems: BATCH });
-    for (const row of page.page) await syncPhoneTicks(ctx, row.phone, invitation);
+    for (const row of page.page) await syncPhoneTicks(ctx, row.phone, { invitation });
     if (!page.isDone) {
       await ctx.scheduler.runAfter(0, internal.ticks.backfill, { phase, cursor: page.continueCursor });
     } else if (phase === "conversations") {
