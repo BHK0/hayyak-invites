@@ -24,7 +24,7 @@ export function BodyWithName({ body, name }: { body: string; name?: string }) {
 
 export function NameChip() {
   return (
-    <span className="mx-px inline-flex items-center rounded bg-brass-soft px-0.5 leading-6 whitespace-nowrap text-[#6b4e12] ring-1 ring-brass/50">
+    <span className="mx-px inline-flex items-center rounded bg-brass-soft px-0.5 leading-6 whitespace-nowrap text-brass-ink ring-1 ring-brass/50">
       «اسم الضيف»
     </span>
   );
@@ -76,7 +76,7 @@ export function BubbleButtons({ buttons, muted }: { buttons: string[]; muted?: b
       {buttons.map((b, i) => (
         <span
           key={i}
-          className="flex min-h-10 items-center justify-center gap-1.5 border-t border-[#111b21]/10 px-3 text-[15px] font-medium text-wa-link select-none"
+          className="flex min-h-10 items-center justify-center gap-1.5 border-t border-wa-rule px-3 text-[15px] font-medium text-wa-link select-none"
         >
           <Reply className="size-4 shrink-0" aria-hidden />
           <span className="truncate">{b || "نص الزر"}</span>

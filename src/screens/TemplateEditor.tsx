@@ -218,7 +218,7 @@ function ButtonsSheet({ t, open, onClose }: { t: Template; open: boolean; onClos
                   onClick={() => setActions((xs) => xs.map((x, j) => (j === i ? a : x)))}
                   className={cx(
                     "min-h-11 rounded-lg border px-2 text-[14px]",
-                    actions[i] === a ? "border-pine bg-pine font-semibold text-white" : "border-line-strong bg-surface text-ink-2",
+                    actions[i] === a ? "border-pine bg-pine font-semibold text-on-pine" : "border-line-strong bg-surface text-ink-2",
                   )}
                 >
                   {a === "confirm" ? "تأكيد الحضور" : a === "decline" ? "اعتذار" : "بدون"}
@@ -282,7 +282,7 @@ function ReadOnlyTemplate({ t }: { t: Template }) {
               <ul className="space-y-1.5">
                 {t.buttons.map((x, i) => (
                   <li key={i} className="flex items-center gap-2 text-[15px]">
-                    <Reply className="size-4 shrink-0 text-[#027eb5]" aria-hidden />
+                    <Reply className="size-4 shrink-0 text-wa-link" aria-hidden />
                     <span className="font-medium">{x.text}</span>
                     {x.action !== "none" && <span className="text-[13px] text-muted">يسجّل {BUTTON_ACTION_LABEL[x.action]}</span>}
                   </li>

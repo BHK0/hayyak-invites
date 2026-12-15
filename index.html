@@ -1,10 +1,16 @@
 <!doctype html>
-<html lang="ar" dir="rtl">
+<html lang="ar" dir="rtl" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      // the saved theme before the first paint (dark unless light was chosen); see src/lib/theme.ts
+      try {
+        if (localStorage.getItem("hayyak-theme") === "light") document.documentElement.dataset.theme = "light";
+      } catch (e) {}
+    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#F5F7F6" />
+    <meta name="theme-color" content="#0e1513" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

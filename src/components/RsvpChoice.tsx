@@ -49,8 +49,8 @@ export function RsvpChoice({
   return (
     <div className={className}>
       <div role="radiogroup" aria-label="رد الضيف" className="flex gap-2">
-        {option("confirmed", "تأكيد", Check, "border-ok bg-ok text-white", "border-ok/40 bg-white text-ok hover:bg-ok-soft")}
-        {option("declined", "اعتذار", X, "border-no bg-no text-white", "border-no/40 bg-white text-no hover:bg-no-soft")}
+        {option("confirmed", "تأكيد", Check, "border-ok-solid bg-ok-solid text-white", "border-ok/40 bg-surface text-ok hover:bg-ok-soft")}
+        {option("declined", "اعتذار", X, "border-no-solid bg-no-solid text-white", "border-no/40 bg-surface text-no hover:bg-no-soft")}
       </div>
       {value !== "none" && (
         <button

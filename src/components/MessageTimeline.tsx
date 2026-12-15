@@ -13,9 +13,9 @@ const EVENT: Record<string, { label: string; icon: typeof Check; tone: string }>
   api_uncertain: { label: "غير مؤكدة: انقطع الاتصال", icon: HelpCircle, tone: "text-warn bg-warn-soft" },
   uncertain: { label: "غير مؤكدة", icon: HelpCircle, tone: "text-warn bg-warn-soft" },
   played: { label: "شُغّلت", icon: Eye, tone: "text-info bg-info-soft" },
-  sent: { label: "أُرسلت", icon: Check, tone: "text-[#667781] bg-[#eceeec]" },
-  delivered: { label: "وصلت", icon: CheckCheck, tone: "text-[#667781] bg-[#e4eef8]" },
-  read: { label: "قُرئت", icon: CheckCheck, tone: "text-[#1a8fd6] bg-[#cfe5f7]" },
+  sent: { label: "أُرسلت", icon: Check, tone: "text-wa-2 bg-wait-soft" },
+  delivered: { label: "وصلت", icon: CheckCheck, tone: "text-wa-2 bg-info-soft" },
+  read: { label: "قُرئت", icon: CheckCheck, tone: "text-wa-read bg-read-soft" },
   failed: { label: "فشلت", icon: XCircle, tone: "text-no bg-no-soft" },
   blocked: { label: "محجوبة", icon: Ban, tone: "text-ink-2 bg-sunk" },
 };

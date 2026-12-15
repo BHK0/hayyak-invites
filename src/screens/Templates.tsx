@@ -127,7 +127,7 @@ export function TemplatesScreen() {
               </Button>
               <Link
                 to="/templates/new"
-                className="inline-flex min-h-11 items-center gap-2 rounded-full bg-pine px-4 text-sm font-medium text-white hover:bg-pine-deep"
+                className="inline-flex min-h-11 items-center gap-2 rounded-full bg-pine px-4 text-sm font-medium text-on-pine hover:bg-pine-deep"
               >
                 <Plus className="size-5" aria-hidden />
                 قالب جديد
@@ -145,7 +145,7 @@ export function TemplatesScreen() {
           text="القالب نص تعتمده واتساب قبل أن تُرسل به الدعوات."
           action={
             isAdmin && (
-              <Link to="/templates/new" className="inline-flex min-h-12 items-center rounded-full bg-pine px-5 font-medium text-white">
+              <Link to="/templates/new" className="inline-flex min-h-12 items-center rounded-full bg-pine px-5 font-medium text-on-pine">
                 إنشاء قالب
               </Link>
             )

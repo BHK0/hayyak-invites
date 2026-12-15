@@ -3,6 +3,7 @@ import { CalendarDays, Mail, ShieldAlert } from "lucide-react";
 import { useBackend } from "../backend/context";
 import { Wordmark } from "../components/AppShell";
 import { Button } from "../components/ui";
+import { ThemeIconButton } from "../components/ThemeToggle";
 import { useToast } from "../components/toast";
 
 function GoogleMark() {
@@ -32,7 +33,10 @@ function Frame({ children }: { children: React.ReactNode }) {
             الجمعة 18 ديسمبر 2026
           </time>
         </div>
-        <div className="flex min-w-0 flex-col justify-center p-6 sm:p-8">{children}</div>
+        <div className="relative flex min-w-0 flex-col justify-center p-6 sm:p-8">
+          <ThemeIconButton className="absolute top-3 end-3" />
+          {children}
+        </div>
       </div>
     </main>
   );
