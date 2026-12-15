@@ -11,7 +11,7 @@ import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { requireDevTools } from "./lib/devTools";
 import { CATEGORIES } from "./lib/categories";
-import { ensureSettings, preview } from "./lib/store";
+import { ensureSettings, preview, recountCampaign } from "./lib/store";
 import { renderBody } from "./lib/templates";
 import { RSVP_BUTTONS, RSVP_TEXT } from "./lib/drafts";
 import { bootstrapCore } from "./bootstrap";
@@ -124,14 +124,12 @@ export const run = internalMutation({
     const approved = (await ctx.db.get(tApproved))!;
 
     // ---- campaigns ----
-    const counts0 = { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 };
     const c1 = await ctx.db.insert("campaigns", {
       templateId: tApproved,
       templateName: approved.name,
       purpose: "rsvp",
       audience: { kind: "category", category: CATEGORIES[0] },
       status: "done",
-      counts: counts0,
       skippedAlreadySent: 0,
       createdBy: "seed@example.invalid",
       createdAt: now - 4 * DAY,
@@ -146,7 +144,6 @@ export const run = internalMutation({
       audience: { kind: "category", category: CATEGORIES[1] },
       status: "paused",
       pausedReason: "توقّفت الحملة تلقائياً: واتساب طلب الإبطاء (حد الإرسال 130429). استأنفها بعد بضع دقائق.",
-      counts: counts0,
       skippedAlreadySent: 0,
       createdBy: "seed@example.invalid",
       createdAt: now - DAY,
@@ -207,15 +204,7 @@ export const run = internalMutation({
         updatedAt: now - DAY,
       });
     }
-    for (const c of [c1, c2]) {
-      const rows = await ctx.db
-        .query("campaignRecipients")
-        .withIndex("by_campaign_status", (q) => q.eq("campaignId", c))
-        .collect();
-      const counts = { ...counts0, total: rows.length };
-      for (const r of rows) counts[r.status]++;
-      await ctx.db.patch(c, { counts });
-    }
+    for (const c of [c1, c2]) await recountCampaign(ctx, c);
 
     // ---- conversations ----
     type Msg = { dir: "in" | "out"; kind: "text" | "template" | "button"; body: string; ago: number; payload?: string; by?: string; status?: string; wamid?: string; campaign?: Id<"campaigns">; template?: Id<"templates"> };
@@ -333,7 +322,7 @@ export const clearDev = internalMutation({
     const tables =
       scope === "guests"
         ? (["guests"] as const)
-        : (["guests", "campaignRecipients", "campaigns", "messageEvents", "messages", "conversations", "templates", "accountEvents", "assignees"] as const);
+        : (["guests", "campaignRecipients", "campaignCounts", "campaigns", "messageEvents", "messages", "conversations", "templates", "accountEvents", "assignees"] as const);
     for (const t of tables) {
       for (const row of await ctx.db.query(t).collect()) {
         await ctx.db.delete(row._id);

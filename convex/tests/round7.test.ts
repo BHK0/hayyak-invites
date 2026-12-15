@@ -325,7 +325,7 @@ describe("6. why failed rows are not retryable", () => {
       await ctx.db.insert("messages", { conversationId: conv, phone: "966500000005", direction: "out", kind: "template", body: "x", status: "read", waMessageId: "wamid.M5", templateId: tpl, createdAt: 1 });
       return c;
     });
-    const g = await admin.query(api.campaigns.get, { id });
+    const g = await admin.query(api.campaigns.failures, { id });
     expect(g!.notRetryable).toEqual({ closedNoResend: 1, deliveryFailedAfterAccept: 1, guestChanged: 1, mayHaveArrived: 1, sentInOtherCampaign: 1, pendingInOtherCampaign: 0 });
     expect(g!.retryableFailed).toBe(1);
     const sum = Object.values(g!.notRetryable).reduce((a, b) => a + b, 0) + g!.retryableFailed;

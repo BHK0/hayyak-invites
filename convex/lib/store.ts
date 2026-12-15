@@ -117,21 +117,64 @@ export function windowOpen(lastInboundAt: number | undefined, now: number): bool
   return lastInboundAt !== undefined && now - lastInboundAt < WINDOW_MS;
 }
 
+export type CampaignCounts = {
+  total: number;
+  queued: number;
+  sending: number;
+  sent: number;
+  delivered: number;
+  read: number;
+  failed: number;
+  blocked: number;
+  uncertain: number;
+};
+export const ZERO_COUNTS: CampaignCounts = { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 };
+
+async function countsRow(ctx: QueryCtx, campaignId: Id<"campaigns">) {
+  return await ctx.db
+    .query("campaignCounts")
+    .withIndex("by_campaign", (q) => q.eq("campaignId", campaignId))
+    .unique();
+}
+
+/**
+ * A campaign's live counts: from campaignCounts, or (campaigns made before that table) the copy
+ * still on the campaign row. Reads only the small counts row once it exists.
+ */
+export async function campaignCounts(ctx: QueryCtx, c: Doc<"campaigns">): Promise<CampaignCounts> {
+  const row = await countsRow(ctx, c._id);
+  return { ...ZERO_COUNTS, ...(row?.counts ?? c.counts) };
+}
+
+/** Store a campaign's counts in its counts row; the first write also clears the legacy copy on the campaign. */
+async function writeCounts(ctx: MutationCtx, campaignId: Id<"campaigns">, counts: CampaignCounts, row?: Doc<"campaignCounts"> | null) {
+  const existing = row === undefined ? await countsRow(ctx, campaignId) : row;
+  if (existing) {
+    await ctx.db.patch(existing._id, { counts });
+    return;
+  }
+  await ctx.db.insert("campaignCounts", { campaignId, counts });
+  const c = await ctx.db.get(campaignId);
+  if (c?.counts) await ctx.db.patch(campaignId, { counts: undefined });
+}
+
 /** Recompute a campaign's counts from its recipients (small campaigns: a few hundred rows). */
 export async function recountCampaign(ctx: MutationCtx, campaignId: Id<"campaigns">) {
   const rows = await ctx.db
     .query("campaignRecipients")
     .withIndex("by_campaign_status", (q) => q.eq("campaignId", campaignId))
     .collect();
-  const counts = { total: rows.length, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 };
+  const counts = { ...ZERO_COUNTS, total: rows.length };
   for (const r of rows) counts[r.status]++;
-  await ctx.db.patch(campaignId, { counts });
+  const row = await countsRow(ctx, campaignId);
+  if (!row || JSON.stringify({ ...ZERO_COUNTS, ...row.counts }) !== JSON.stringify(counts)) await writeCounts(ctx, campaignId, counts, row);
   return counts;
 }
 
 /**
  * Move one recipient between two statuses in its campaign's counts, without re-reading every row.
  * Exact as long as the counts were exact before (they are recounted on the rare paths).
+ * Touches only the campaign's counts row, never the campaign itself.
  */
 export async function adjustCampaignCounts(
   ctx: MutationCtx,
@@ -140,10 +183,29 @@ export async function adjustCampaignCounts(
   to: Doc<"campaignRecipients">["status"],
 ) {
   if (from === to) return;
-  const c = await ctx.db.get(campaignId);
-  if (!c) return;
-  const counts = { ...c.counts };
-  counts[from] = Math.max(0, (counts[from] ?? 0) - 1);
-  counts[to] = (counts[to] ?? 0) + 1;
-  await ctx.db.patch(campaignId, { counts });
+  const row = await countsRow(ctx, campaignId);
+  let counts: CampaignCounts;
+  if (row) {
+    counts = { ...ZERO_COUNTS, ...row.counts };
+  } else {
+    const c = await ctx.db.get(campaignId);
+    if (!c) return;
+    counts = { ...ZERO_COUNTS, ...c.counts };
+  }
+  counts[from] = Math.max(0, counts[from] - 1);
+  counts[to] = counts[to] + 1;
+  await writeCounts(ctx, campaignId, counts, row);
+}
+
+/** The last phone-number poll: its own row, or (before that row existed) the copy on settings. */
+export async function readMetaPhone(ctx: QueryCtx, settings?: Doc<"settings"> | null) {
+  const row = await ctx.db.query("metaPhone").first();
+  if (row) {
+    const { _id, _creationTime, ...phone } = row;
+    void _id;
+    void _creationTime;
+    return phone;
+  }
+  const s = settings === undefined ? await ctx.db.query("settings").first() : settings;
+  return s?.metaPhone ?? null;
 }

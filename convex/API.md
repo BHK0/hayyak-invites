@@ -14,6 +14,19 @@ Conventions
 - `(admin)` = admin only. Everything else = any allowed user (admin or member).
 - "query" = reactive (`useQuery`); "mutation" = `useMutation`; "action" = `useAction`.
 
+## Campaign counts and failures split (cheaper while sending)
+
+- `campaigns.get` no longer carries the failed-row analysis: `retryableFailed`, `notRetryable`, `failedClosedNoResend` and
+  `failedDuplicateBlocked` moved to the new query **`campaigns.failures({ id })`** (same shapes; `null` for an unknown
+  campaign). `campaigns.get` and `campaigns.list` still return `counts` (all nine statuses, `uncertain` always a number);
+  `get` keeps `queued` / `uncertain`.
+- Live counts are stored in `campaignCounts` (one row per campaign), so a send's status updates never rewrite the campaign
+  row. `campaigns.moveCountsOut` (internal, safe to re-run) gives every older campaign its row.
+- The phone-number poll is stored in its own `metaPhone` row (no longer on `settings`); `settings.get` → `account.phone` is
+  unchanged.
+- The web app reads the big lists (dashboard, guests, inbox, campaigns, owners, sheet status) with a coalescing live query:
+  instant when quiet, about one refresh per few seconds while the data keeps changing.
+
 ## Replies, reactions and the answer by hand (chat)
 
 - `inbox.sendText({ conversationId, text, replyTo? })` and `inbox.sendMedia({ …, replyTo? })`: `replyTo` is the id of an earlier

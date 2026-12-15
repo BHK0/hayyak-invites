@@ -40,7 +40,7 @@ async function expectConsistent(t: T, campaignId: Id<"campaigns">) {
       const rows = await ctx.db.query("messages").withIndex("by_conversation", (q) => q.eq("conversationId", c._id)).order("desc").take(8);
       expect(c.tick, c.phone).toEqual(conversationTickFrom(rows));
     }
-    const campaign = (await ctx.db.get(campaignId))!;
+    const campaign = { counts: (await ctx.db.query("campaignCounts").withIndex("by_campaign", (q) => q.eq("campaignId", campaignId)).unique())!.counts };
     const recipients = (await ctx.db.query("campaignRecipients").collect()).filter((r) => r.campaignId === campaignId);
     const counts: Record<string, number> = { total: recipients.length, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 };
     for (const r of recipients) counts[r.status]++;

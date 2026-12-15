@@ -11,7 +11,7 @@ import { stableHash } from "./lib/hash";
 import { errorArabic } from "./lib/metaErrors";
 import { isTestModeOn, testRecipientSet } from "./lib/sendGuard";
 import { sendEligibility } from "./lib/eligibility";
-import { adjustCampaignCounts, audit, recountCampaign } from "./lib/store";
+import { adjustCampaignCounts, audit, campaignCounts, recountCampaign } from "./lib/store";
 import { syncPhoneTicks } from "./lib/ticks";
 import { renderBody } from "./lib/templates";
 import { vAudience, vRecipientStatus } from "./schema";
@@ -138,49 +138,29 @@ export const list = query({
   args: {},
   handler: async (ctx) => {
     await requireStaff(ctx);
-    return await ctx.db.query("campaigns").withIndex("by_createdAt").order("desc").collect();
+    const rows = await ctx.db.query("campaigns").withIndex("by_createdAt").order("desc").collect();
+    return await Promise.all(rows.map(async (c) => ({ ...c, counts: await campaignCounts(ctx, c) })));
   },
 });
 
+/**
+ * One campaign, cheap: the campaign row, its counts row and its template. The failed-row analysis
+ * is campaigns.failures, so the many status updates of a send never re-run it.
+ */
 export const get = query({
   args: { id: v.id("campaigns") },
   handler: async (ctx, { id }) => {
     await requireStaff(ctx);
     const c = await ctx.db.get(id);
     if (!c) return null;
-    const byStatus = async (status: Doc<"campaignRecipients">["status"]) =>
-      await ctx.db
-        .query("campaignRecipients")
-        .withIndex("by_campaign_status", (q) => q.eq("campaignId", id).eq("status", status))
-        .collect();
-    const uncertain = (await byStatus("uncertain")).length;
-    const queued = (await byStatus("queued")).length;
-    // Why failed rows are (not) retryable. Sum of notRetryable + retryableFailed = failed count.
-    const notRetryable = {
-      closedNoResend: 0,
-      sentInOtherCampaign: 0,
-      pendingInOtherCampaign: 0,
-      mayHaveArrived: 0,
-      guestChanged: 0,
-      deliveryFailedAfterAccept: 0,
-    };
-    let retryableFailed = 0;
-    for (const r of await byStatus("failed")) {
-      const why = await whyNotRetryable(ctx, c, r);
-      if (why === "retryable") retryableFailed++;
-      else notRetryable[why]++;
-    }
+    const counts = await campaignCounts(ctx, c);
     const t = await ctx.db.get(c.templateId);
     const templateChangePending = c.status !== "done" && needsAcceptance(c, t);
     return {
       ...c,
-      uncertain,
-      queued,
-      retryableFailed,
-      notRetryable,
-      // kept for compatibility
-      failedClosedNoResend: notRetryable.closedNoResend,
-      failedDuplicateBlocked: notRetryable.sentInOtherCampaign + notRetryable.pendingInOtherCampaign + notRetryable.mayHaveArrived,
+      counts,
+      uncertain: counts.uncertain,
+      queued: counts.queued,
       templateChangePending,
       // Exactly what the admin accepts with acceptTemplateChange (the three values must be passed back).
       pendingTemplate:
@@ -198,6 +178,41 @@ export const get = query({
             }
           : null,
       templateVerifying: !!t && sendBlockedReason(t) === "verifying",
+    };
+  },
+});
+
+/** Why this campaign's failed rows are (not) retryable. notRetryable + retryableFailed = failed rows. */
+export const failures = query({
+  args: { id: v.id("campaigns") },
+  handler: async (ctx, { id }) => {
+    await requireStaff(ctx);
+    const c = await ctx.db.get(id);
+    if (!c) return null;
+    const notRetryable = {
+      closedNoResend: 0,
+      sentInOtherCampaign: 0,
+      pendingInOtherCampaign: 0,
+      mayHaveArrived: 0,
+      guestChanged: 0,
+      deliveryFailedAfterAccept: 0,
+    };
+    let retryableFailed = 0;
+    const failed = await ctx.db
+      .query("campaignRecipients")
+      .withIndex("by_campaign_status", (q) => q.eq("campaignId", id).eq("status", "failed"))
+      .collect();
+    for (const r of failed) {
+      const why = await whyNotRetryable(ctx, c, r);
+      if (why === "retryable") retryableFailed++;
+      else notRetryable[why]++;
+    }
+    return {
+      retryableFailed,
+      notRetryable,
+      // kept for compatibility
+      failedClosedNoResend: notRetryable.closedNoResend,
+      failedDuplicateBlocked: notRetryable.sentInOtherCampaign + notRetryable.pendingInOtherCampaign + notRetryable.mayHaveArrived,
     };
   },
 });
@@ -282,7 +297,6 @@ export const start = mutation({
       purpose: t.purpose,
       audience,
       status: "running",
-      counts: { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 },
       skippedAlreadySent: sel.alreadySent + sel.invitedAlready,
       createdBy: me.email,
       createdAt: now,
@@ -348,7 +362,13 @@ async function afterRequeue(ctx: MutationCtx, c: Doc<"campaigns">, n: number) {
 
 /** Schedule a worker for a running campaign unless one is already pending or running. */
 export async function ensureWorker(ctx: MutationCtx, campaignId: Id<"campaigns">): Promise<boolean> {
-  const jobs = await ctx.db.system.query("_scheduled_functions").collect();
+  // A worker is scheduled with a delay of at most a second and runs for minutes at most, so an active
+  // one was created recently: read the last hour of jobs, not the whole (ever-growing) history.
+  const since = Date.now() - 60 * 60 * 1000;
+  const jobs = await ctx.db.system
+    .query("_scheduled_functions")
+    .withIndex("by_creation_time", (q) => q.gt("_creationTime", since))
+    .collect();
   const active = jobs.some(
     (j) =>
       j.name.includes("campaigns") &&
@@ -757,5 +777,18 @@ export const sweepStaleClaims = internalMutation({
       if (await ensureWorker(ctx, c._id)) workersStarted++;
     }
     return { uncertain, notSent, workersStarted };
+  },
+});
+
+/** One-off (safe to re-run): give every campaign its counts row, recounted from its recipients. */
+export const moveCountsOut = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    let moved = 0;
+    for (const c of await ctx.db.query("campaigns").collect()) {
+      await recountCampaign(ctx, c._id);
+      moved++;
+    }
+    return { moved };
   },
 });
