@@ -22,7 +22,7 @@ export const HEADER_LABEL: Record<HeaderFormat | "NONE", string> = {
   TEXT: "نص",
   IMAGE: "صورة",
   VIDEO: "فيديو",
-  DOCUMENT: "ملف PDF",
+  DOCUMENT: "مستند",
   LOCATION: "موقع",
 };
 const HEADER_ICON: Record<HeaderFormat, typeof Type> = { TEXT: Type, IMAGE: ImageIcon, VIDEO: Video, DOCUMENT: FileText, LOCATION: MapPin };
@@ -192,7 +192,7 @@ function MediaHeader({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const rule = HEADER_MEDIA[header.format];
-  const what = header.format === "IMAGE" ? "صورة" : header.format === "VIDEO" ? "فيديو" : "ملف PDF";
+  const what = header.format === "IMAGE" ? "صورة" : header.format === "VIDEO" ? "فيديو" : "مستند PDF";
   const choose = async (f: File | undefined) => {
     if (!f) return;
     setError(null);
