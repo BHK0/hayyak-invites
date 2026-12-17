@@ -1,6 +1,6 @@
 // One-off repairs the lead runs from the CLI. Internal only.
 import { v } from "convex/values";
-import { internalMutation } from "./_generated/server";
+import { internalMutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { refreshInvitationMark } from "./lib/invitationMark";
 import { refreshSentMarks } from "./lib/sentMarks";

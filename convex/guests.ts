@@ -1,9 +1,10 @@
 import { v } from "convex/values";
-import { internalMutation, mutation, query } from "./_generated/server";
+import { query } from "./_generated/server";
+import { internalMutation, mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { requireAdmin, requireStaff } from "./lib/access";
-import { CATEGORIES, isCategory } from "./lib/categories";
+import { isCategory } from "./lib/categories";
 import { listAssignees, ownerAssigner } from "./lib/assignees";
 import { userError } from "./lib/errors";
 import { normalizeSaudiMobile } from "./lib/phone";
@@ -13,6 +14,7 @@ import { guestGreeting, withTitle } from "./lib/greeting";
 import { vRsvp } from "./schema";
 import { guestInviteTick, invitationTemplateIds } from "./lib/ticks";
 import { filterGuests, guestMatchesSearch } from "./lib/listFilters";
+import { guestCounts } from "./lib/listViews";
 
 export { deliveryOf, type InvitationDelivery } from "./lib/ticks";
 
@@ -33,14 +35,8 @@ export const counts = query({
   handler: async (ctx, { search, rsvp }) => {
     await requireStaff(ctx);
     const all = (await ctx.db.query("guests").collect()).filter((g) => (!rsvp || g.rsvp === rsvp) && guestMatchesSearch(g, search));
-    const real = all.filter((g) => !g.isTest);
-    return {
-      total: real.length,
-      byCategory: CATEGORIES.map((category) => ({ category, count: real.filter((g) => g.category === category).length })),
-      byAssignee: (await listAssignees(ctx)).map((a) => ({ assigneeId: a._id, name: a.name, count: real.filter((g) => g.assigneeId === a._id).length })),
-      unassigned: real.filter((g) => !g.assigneeId).length,
-      testGuests: all.length - real.length,
-    };
+    const c = guestCounts(all, (await listAssignees(ctx)).map((a) => ({ _id: a._id as string, name: a.name })));
+    return { ...c, byAssignee: c.byAssignee.map((x) => ({ ...x, assigneeId: x.assigneeId as Id<"assignees"> })) };
   },
 });
 

@@ -117,11 +117,19 @@ export async function priorSend(
     .withIndex("by_phone", (q) => q.eq("phone", args.phone))
     .collect();
   if (invitation && args.guest) {
-    const byGuest = await ctx.db
-      .query("messages")
-      .withIndex("by_guest", (q) => q.eq("guestId", args.guest!._id))
-      .collect();
-    for (const m of byGuest) if (!msgs.some((x) => x._id === m._id)) msgs.push(m);
+    // The guest's attempts to OTHER numbers (those to this number were read just above).
+    const g = args.guest._id;
+    const other = [
+      ...(await ctx.db
+        .query("messages")
+        .withIndex("by_guest_phone", (q) => q.eq("guestId", g).lt("phone", args.phone))
+        .collect()),
+      ...(await ctx.db
+        .query("messages")
+        .withIndex("by_guest_phone", (q) => q.eq("guestId", g).gt("phone", args.phone))
+        .collect()),
+    ];
+    for (const m of other) if (!msgs.some((x) => x._id === m._id)) msgs.push(m);
   }
   const waived = new Set(args.waiveMessageIds ?? []);
   for (const m of msgs) {
@@ -143,11 +151,18 @@ export async function priorSend(
     .withIndex("by_phone", (q) => q.eq("phone", args.phone))
     .collect();
   if (invitation && args.guest) {
-    const byGuest = await ctx.db
-      .query("campaignRecipients")
-      .withIndex("by_guest", (q) => q.eq("guestId", args.guest!._id))
-      .collect();
-    for (const r of byGuest) if (!rows.some((x) => x._id === r._id)) rows.push(r);
+    const g = args.guest._id;
+    const other = [
+      ...(await ctx.db
+        .query("campaignRecipients")
+        .withIndex("by_guest_phone", (q) => q.eq("guestId", g).lt("phone", args.phone))
+        .collect()),
+      ...(await ctx.db
+        .query("campaignRecipients")
+        .withIndex("by_guest_phone", (q) => q.eq("guestId", g).gt("phone", args.phone))
+        .collect()),
+    ];
+    for (const r of other) if (!rows.some((x) => x._id === r._id)) rows.push(r);
   }
   for (const r of rows) {
     if (r._id === args.excludeRecipientId) continue;

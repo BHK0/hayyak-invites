@@ -180,9 +180,25 @@ export const vInvitationDelivery = v.union(
   v.literal("uncertain"),
 );
 /** On guests: the invitation delivery for the number the guest had when it was computed. */
-export const vInviteTick = v.object({ phone: v.string(), delivery: vInvitationDelivery, liveDelivered: v.boolean() });
+/** The newest message a stored tick was computed from (a later message means: compute again). */
+const vTickNewest = v.optional(v.object({ id: v.id("messages"), at: v.number() }));
+export const vInviteTick = v.object({
+  phone: v.string(),
+  delivery: vInvitationDelivery,
+  liveDelivered: v.boolean(),
+  /** The messages behind `delivery` and `liveDelivered` (a status update of one of them moves the tick). */
+  latestId: v.optional(v.id("messages")),
+  liveId: v.optional(v.id("messages")),
+  newest: vTickNewest,
+});
 /** On conversations: the ticks of the chat-list line. */
-export const vConversationTick = v.object({ direction: v.optional(v.union(v.literal("in"), v.literal("out"))), status: v.optional(vMessageStatus) });
+export const vConversationTick = v.object({
+  direction: v.optional(v.union(v.literal("in"), v.literal("out"))),
+  status: v.optional(vMessageStatus),
+  /** The message the line shows, and the newest message the tick was computed from. */
+  messageId: v.optional(v.id("messages")),
+  newest: vTickNewest,
+});
 export const vGuestSource = v.union(v.literal("import"), v.literal("seed"), v.literal("manual"));
 
 export default defineSchema({
@@ -277,11 +293,14 @@ export default defineSchema({
     inviteTick: v.optional(vInviteTick),
     createdAt: v.number(),
     updatedAt: v.number(),
+    /** When the row last changed (stamped by functions.ts); the app syncs by it. */
+    syncAt: v.optional(v.number()),
   })
     .index("by_phone", ["phone"])
     .index("by_category_order", ["category", "order"])
     .index("by_assignee", ["assigneeId"])
-    .index("by_isTest", ["isTest"]),
+    .index("by_isTest", ["isTest"])
+    .index("by_syncAt", ["syncAt"]),
 
   templates: defineTable({
     name: v.string(),
@@ -354,7 +373,8 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_name", ["name"])
-    .index("by_status", ["status"]),
+    .index("by_status", ["status"])
+    .index("by_purpose", ["purpose"]),
 
   campaigns: defineTable({
     templateId: v.id("templates"),
@@ -381,7 +401,9 @@ export default defineSchema({
     templateReviewedBody: v.optional(v.string()),
     templateReviewedButtons: v.optional(v.array(vTemplateButton)),
     templateChangePending: v.optional(v.boolean()),
-  }).index("by_createdAt", ["createdAt"]),
+  })
+    .index("by_createdAt", ["createdAt"])
+    .index("by_status", ["status"]),
 
   /**
    * One row per campaign: its live per-status counts. Kept apart from the campaign so the many
@@ -425,10 +447,14 @@ export default defineSchema({
     readAt: v.optional(v.number()),
     failedAt: v.optional(v.number()),
     updatedAt: v.number(),
+    /** When the row last changed (stamped by functions.ts); the app syncs by it. */
+    syncAt: v.optional(v.number()),
   })
     .index("by_campaign_status", ["campaignId", "status"])
+    .index("by_campaign_syncAt", ["campaignId", "syncAt"])
     .index("by_campaign_guest", ["campaignId", "guestId"])
     .index("by_guest", ["guestId"])
+    .index("by_guest_phone", ["guestId", "phone"])
     .index("by_phone", ["phone"])
     .index("by_status_attemptAt", ["status", "attemptAt"])
     .index("by_waMessageId", ["waMessageId"]),
@@ -443,10 +469,26 @@ export default defineSchema({
     unreadCount: v.number(),
     /** Stored chat-list tick (lib/ticks.ts). */
     tick: v.optional(vConversationTick),
+    /** When the row last changed (stamped by functions.ts); the app syncs by it. */
+    syncAt: v.optional(v.number()),
   })
     .index("by_phone", ["phone"])
     .index("by_lastMessageAt", ["lastMessageAt"])
-    .index("by_unread", ["unreadCount"]),
+    .index("by_unread", ["unreadCount"])
+    .index("by_guest", ["guestId"])
+    .index("by_syncAt", ["syncAt"]),
+
+  /** A deleted row of a synced table (functions.ts), so the app's copy drops it too. Purged after 8 days. */
+  syncTombstones: defineTable({
+    table: v.string(),
+    docId: v.string(),
+    syncAt: v.number(),
+    campaignId: v.optional(v.id("campaigns")),
+    /** A deleted conversation's number (its guest's row changes with it). */
+    phone: v.optional(v.string()),
+  })
+    .index("by_table_syncAt", ["table", "syncAt"])
+    .index("by_campaign_syncAt", ["campaignId", "syncAt"]),
 
   messages: defineTable({
     conversationId: v.id("conversations"),
@@ -507,6 +549,7 @@ export default defineSchema({
     .index("by_status", ["status", "createdAt"])
     .index("by_phone", ["phone", "createdAt"])
     .index("by_guest", ["guestId"])
+    .index("by_guest_phone", ["guestId", "phone", "createdAt"])
     .index("by_waMessageId", ["waMessageId"]),
 
   // Full per-message history: local steps (queued, blocked, api_accepted, api_error) and

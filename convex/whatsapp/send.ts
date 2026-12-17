@@ -16,7 +16,8 @@
 //                  anything unclear (network, timeout, 5xx, 2xx without id) -> uncertain.
 import { syncPhoneTicks } from "../lib/ticks";
 import { v } from "convex/values";
-import { internalAction, internalMutation } from "../_generated/server";
+import { internalAction } from "../_generated/server";
+import { internalMutation } from "../functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
@@ -393,7 +394,8 @@ export const prepare = internalMutation({
       else await restorePreview(ctx, conversation._id);
     }
     await addEvent(ctx, messageId, status, "local", { errorCode, errorMessage });
-    await syncPhoneTicks(ctx, convPhone, { guests: !!templateDoc });
+    // A queued message moves the ticks when it is recorded (record syncs); one refused here does now.
+    if (status !== "queued") await syncPhoneTicks(ctx, convPhone, { guests: !!templateDoc });
 
     if (recipient) {
       if (status === "queued") {
@@ -560,7 +562,7 @@ export const beginDispatch = internalMutation({
       await ctx.db.patch(recipient._id, { resendWaiverAttempt: msg.attemptId });
     }
     await addEvent(ctx, messageId, "dispatching", "local");
-    await syncPhoneTicks(ctx, msg.phone, { guests: !!msg.templateId });
+    // No tick sync here: record (or, if the worker dies, the stale-claim sweep) settles this message and syncs.
     // Build the payload NOW, from the template as it is in this transaction (body parameter, ordered buttons
     // and their confirmed actions). Nothing prepared earlier is trusted for it.
     const payload =

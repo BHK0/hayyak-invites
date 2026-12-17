@@ -2,7 +2,7 @@
 // verified the email and the email is on the allowlist (ADMIN_EMAIL or allowedEmails).
 import { v } from "convex/values";
 import { vGoogleProfile } from "@convex-dev/auth/methods/google/server";
-import { internalMutation } from "./_generated/server";
+import { internalMutation } from "./functions";
 import { normalizeEmail, roleForEmail } from "./lib/access";
 import { userError } from "./lib/errors";
 import type { MutationCtx } from "./_generated/server";

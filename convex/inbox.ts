@@ -4,13 +4,13 @@
 // owner (assigneeId) is the owner linked to its email; anything outside the scope behaves exactly like
 // an id that does not exist. With no owner linked it sees nothing.
 import { v } from "convex/values";
-import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { action, internalQuery, query } from "./_generated/server";
+import { internalMutation, mutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { conversationInScope, requireAdmin, requireInboxAccess, requireStaff, type InboxScope } from "./lib/access";
 import { assigneeNames, listAssignees } from "./lib/assignees";
-import { CATEGORIES } from "./lib/categories";
 import { userError } from "./lib/errors";
 import { audit, markMirrorDirty, windowOpen } from "./lib/store";
 import { isSingleEmoji } from "./lib/templates";
@@ -28,6 +28,7 @@ import { TEMPLATE_UNCONFIRMED } from "./lib/templateContent";
 import { classifyUpload, MAX_CAPTION } from "./lib/media";
 import { conversationTick, syncPhoneTicks } from "./lib/ticks";
 import { filterChats } from "./lib/listFilters";
+import { inboxChips as viewChips } from "./lib/listViews";
 
 const vScope = v.union(v.literal("all"), v.literal("none"), v.object({ assigneeId: v.id("assignees") }));
 const vFilter = v.union(
@@ -128,30 +129,12 @@ export const conversations = query({
  * The chip row and the test-mode banner of the inbox, from the rows the caller may see.
  */
 async function inboxChips(ctx: QueryCtx, me: Awaited<ReturnType<typeof requireInboxAccess>>, rows: Row[]) {
-  const chips: {
-    kind: "all" | "unread" | "mine" | "category" | "assignee";
-    category?: string;
-    assigneeId?: Id<"assignees">;
-    name?: string;
-    count: number;
-  }[] = [
-    { kind: "all", count: rows.length },
-    { kind: "unread", count: rows.filter((c) => c.unreadCount > 0).length },
-  ];
-  const staff = me.role !== "inbox";
-  if (staff && me.assignee) {
-    chips.push({ kind: "mine", assigneeId: me.assignee.id, name: me.assignee.name, count: rows.filter((c) => c.assigneeId === me.assignee!.id).length });
-  }
-  for (const category of CATEGORIES) {
-    const n = rows.filter((c) => c.guestCategory === category).length;
-    if (n > 0) chips.push({ kind: "category", category, count: n });
-  }
-  if (me.role === "admin") {
-    for (const a of await listAssignees(ctx)) {
-      if (me.assignee && a._id === me.assignee.id) continue;
-      chips.push({ kind: "assignee", assigneeId: a._id, name: a.name, count: rows.filter((c) => c.assigneeId === a._id).length });
-    }
-  }
+  const owners = me.role === "admin" ? (await listAssignees(ctx)).map((a) => ({ _id: a._id as string, name: a.name })) : [];
+  const chips = viewChips(
+    rows.map((r) => ({ ...r, assigneeId: r.assigneeId as string | undefined })),
+    { role: me.role, mine: me.assignee ? { id: me.assignee.id as string, name: me.assignee.name } : null },
+    owners,
+  ).map((c) => ({ ...c, assigneeId: c.assigneeId as Id<"assignees"> | undefined }));
   // Inbox-only accounts cannot call settings.get: the test-mode banner data comes with the chips.
   const settings = await ctx.db.query("settings").first();
   const testMode = isTestModeOn(settings?.testMode);

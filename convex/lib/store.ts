@@ -34,9 +34,10 @@ export async function audit(ctx: MutationCtx, actorEmail: string, action: string
   await ctx.db.insert("auditLog", { at: Date.now(), actorEmail, action, detail });
 }
 
-export const MIRROR_DEBOUNCE_MS = 10_000;
+/** The sheet copy runs at most once per this window (each run reads every guest). */
+export const MIRROR_DEBOUNCE_MS = 90_000;
 
-/** Mark the sheet mirror dirty and schedule one coalesced run ~10s later (only when enabled). */
+/** Mark the sheet mirror dirty and schedule one coalesced run ~90s later (only when enabled). */
 export async function markMirrorDirty(ctx: MutationCtx) {
   const s = await ensureSettings(ctx);
   const now = Date.now();

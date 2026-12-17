@@ -1,7 +1,8 @@
 // Copies a file a guest sent us from Meta into our own storage. Read-only at Meta (GET only):
 // nothing here sends a message. Sending lives only in ./send.ts.
 import { v } from "convex/values";
-import { internalAction, internalMutation, internalQuery } from "../_generated/server";
+import { internalAction, internalQuery } from "../_generated/server";
+import { internalMutation } from "../functions";
 import { internal } from "../_generated/api";
 import { GRAPH } from "./graph";
 import { vMessageId } from "../schema";
