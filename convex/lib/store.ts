@@ -14,7 +14,6 @@ export function defaultSettings(): Omit<Doc<"settings">, "_id" | "_creationTime"
     autoReplyConfirmText: DEFAULT_CONFIRM_TEXT,
     autoReplyDeclineText: DEFAULT_DECLINE_TEXT,
     mirrorEnabled: false,
-    mirrorDirty: false,
   };
 }
 
@@ -34,20 +33,39 @@ export async function audit(ctx: MutationCtx, actorEmail: string, action: string
   await ctx.db.insert("auditLog", { at: Date.now(), actorEmail, action, detail });
 }
 
-/** The sheet copy runs at most once per this window (each run reads every guest). */
+/** The sheet copy runs at most once per this window. */
 export const MIRROR_DEBOUNCE_MS = 90_000;
+
+export async function readMirrorState(ctx: QueryCtx) {
+  return await ctx.db.query("mirrorState").first();
+}
+
+/** The mirror's bookkeeping row, created on first use (taking over the legacy values on the settings row). */
+export async function ensureMirrorState(ctx: MutationCtx): Promise<Doc<"mirrorState">> {
+  const existing = await readMirrorState(ctx);
+  if (existing) return existing;
+  const s = await readSettings(ctx);
+  const id = await ctx.db.insert("mirrorState", {
+    dirty: s?.mirrorDirty ?? false,
+    lastAt: s?.lastMirrorAt,
+    lastError: s?.lastMirrorError,
+    lastChangedCells: s?.lastMirrorChangedCells,
+  });
+  return (await ctx.db.get(id))!;
+}
 
 /** Mark the sheet mirror dirty and schedule one coalesced run ~90s later (only when enabled). */
 export async function markMirrorDirty(ctx: MutationCtx) {
   const s = await ensureSettings(ctx);
+  const m = await ensureMirrorState(ctx);
   const now = Date.now();
-  const patch: Partial<Doc<"settings">> = {};
-  if (!s.mirrorDirty) patch.mirrorDirty = true;
-  if (s.mirrorEnabled && !(s.mirrorScheduledFor && s.mirrorScheduledFor > now)) {
-    patch.mirrorScheduledFor = now + MIRROR_DEBOUNCE_MS;
+  const patch: Partial<Doc<"mirrorState">> = {};
+  if (!m.dirty) patch.dirty = true;
+  if (s.mirrorEnabled && !(m.scheduledFor && m.scheduledFor > now)) {
+    patch.scheduledFor = now + MIRROR_DEBOUNCE_MS;
     await ctx.scheduler.runAfter(MIRROR_DEBOUNCE_MS, internal.sheet.runMirror, {});
   }
-  if (Object.keys(patch).length > 0) await ctx.db.patch(s._id, patch);
+  if (Object.keys(patch).length > 0) await ctx.db.patch(m._id, patch);
 }
 
 export async function guestByPhone(ctx: QueryCtx, phone: string) {

@@ -8,11 +8,15 @@ import { getFunctionName, type FunctionReference } from "convex/server";
 
 export type Delta<R> = { full: boolean; rows: R[]; gone: string[]; cursor: number; key?: string };
 
-/** After this many changed rows (or this long), the subscription moves its cursor forward. */
-const ADVANCE_ROWS = 20;
+/**
+ * After this many changed rows (or this long), the subscription moves its cursor forward. Every run reads
+ * every row changed since the cursor, so a cursor left behind during a burst re-reads the same rows again
+ * and again: it moves early.
+ */
+const ADVANCE_ROWS = 5;
 const ADVANCE_MS = 2 * 60_000;
 /** Updates closer together than this are coalesced: one server run per gap while a burst lasts. */
-const GAP_MS = 2500;
+const GAP_MS = 3000;
 const STORAGE_PREFIX = "hayyak-sync:v1:";
 
 type SyncQuery = FunctionReference<"query", "public", Record<string, unknown>, Delta<{ _id: string }>>;
@@ -90,7 +94,9 @@ export class SyncFeed<R extends { _id: string }> {
       const changed = this.apply(value);
       const now = Date.now();
       const many = value.rows.length + value.gone.length > ADVANCE_ROWS;
-      if (value.full || many || now - this.watchingSince > ADVANCE_MS) {
+      // Only an answer that brought something new moves the cursor (the rows just before a fresh cursor
+      // come back unchanged, and must not move it again).
+      if (value.full || (changed && (many || now - this.watchingSince > ADVANCE_MS))) {
         // Move the cursor: the next answers hold only what changes from here on.
         this.watch(value.cursor);
         return;
@@ -107,17 +113,25 @@ export class SyncFeed<R extends { _id: string }> {
     onUpdate();
   }
 
-  /** Merge an answer into the copy; true when anything shown changed. */
+  /**
+   * Merge an answer into the copy; true when anything shown changed. A row the copy already holds as it is
+   * (the server sends again what changed just before the cursor) is no change.
+   */
   private apply(d: Delta<R>): boolean {
     const first = this.snapshot === undefined;
+    let changed = first || d.full;
     if (d.full) this.rows = new Map(d.rows.map((r) => [r._id, r]));
     else {
-      for (const r of d.rows) this.rows.set(r._id, r);
-      for (const id of d.gone) this.rows.delete(id);
+      for (const r of d.rows) {
+        const had = this.rows.get(r._id);
+        if (had && JSON.stringify(had) === JSON.stringify(r)) continue;
+        this.rows.set(r._id, r);
+        changed = true;
+      }
+      for (const id of d.gone) if (this.rows.delete(id)) changed = true;
     }
     this.cursor = d.cursor;
     this.key = d.key;
-    const changed = first || d.full || d.rows.length > 0 || d.gone.length > 0;
     if (changed) {
       this.emit();
       this.save();

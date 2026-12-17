@@ -239,7 +239,8 @@ export default defineSchema({
     autoReplyConfirmText: v.string(),
     autoReplyDeclineText: v.string(),
     mirrorEnabled: v.boolean(),
-    mirrorDirty: v.boolean(),
+    /** Legacy: the mirror's bookkeeping moved to mirrorState (it changes on every run; this row should not). */
+    mirrorDirty: v.optional(v.boolean()),
     mirrorScheduledFor: v.optional(v.number()),
     lastMirrorAt: v.optional(v.number()),
     lastMirrorError: v.optional(v.string()),
@@ -251,6 +252,19 @@ export default defineSchema({
     /** Set only by the dev seed; the dev clean-up helper refuses to run without it. */
     devSeededAt: v.optional(v.number()),
   }),
+
+  /** The sheet mirror's bookkeeping (one row), apart from the settings row that every screen reads. */
+  mirrorState: defineTable({
+    dirty: v.boolean(),
+    scheduledFor: v.optional(v.number()),
+    lastAt: v.optional(v.number()),
+    lastError: v.optional(v.string()),
+    lastChangedCells: v.optional(v.number()),
+    /** Guests changed after this (syncAt) may not be in the sheet yet. Unset: the next run is a full one. */
+    cursor: v.optional(v.number()),
+  }),
+  /** What the mirror last wrote, per guest row in sheet order (lib/mirror.ts WrittenRow, encoded; one row). */
+  mirrorRows: defineTable({ rows: v.string() }),
 
   auditLog: defineTable({
     at: v.number(),
@@ -447,6 +461,14 @@ export default defineSchema({
     readAt: v.optional(v.number()),
     failedAt: v.optional(v.number()),
     updatedAt: v.number(),
+    /**
+     * The campaign's template, purpose and test flag, copied at start (they never change on a campaign), so
+     * the duplicate rule reads only the rows of one template or purpose and never the campaign rows.
+     * Older rows without them are resolved through the campaign (lib/eligibility.ts).
+     */
+    templateId: v.optional(v.id("templates")),
+    purpose: v.optional(vTemplatePurpose),
+    testCampaign: v.optional(v.boolean()),
     /** When the row last changed (stamped by functions.ts); the app syncs by it. */
     syncAt: v.optional(v.number()),
   })
@@ -454,8 +476,10 @@ export default defineSchema({
     .index("by_campaign_syncAt", ["campaignId", "syncAt"])
     .index("by_campaign_guest", ["campaignId", "guestId"])
     .index("by_guest", ["guestId"])
-    .index("by_guest_phone", ["guestId", "phone"])
+    .index("by_guest_purpose", ["guestId", "purpose", "phone"])
     .index("by_phone", ["phone"])
+    .index("by_phone_template", ["phone", "templateId"])
+    .index("by_phone_purpose", ["phone", "purpose"])
     .index("by_status_attemptAt", ["status", "attemptAt"])
     .index("by_waMessageId", ["waMessageId"]),
 
@@ -548,8 +572,12 @@ export default defineSchema({
     .index("by_conversation", ["conversationId", "createdAt"])
     .index("by_status", ["status", "createdAt"])
     .index("by_phone", ["phone", "createdAt"])
+    // The duplicate rule and the invitation tick read only the template messages that matter (every
+    // template message carries its purpose).
+    .index("by_phone_template", ["phone", "templateId"])
+    .index("by_phone_purpose", ["phone", "templatePurpose", "createdAt"])
     .index("by_guest", ["guestId"])
-    .index("by_guest_phone", ["guestId", "phone", "createdAt"])
+    .index("by_guest_purpose", ["guestId", "templatePurpose", "phone"])
     .index("by_waMessageId", ["waMessageId"]),
 
   // Full per-message history: local steps (queued, blocked, api_accepted, api_error) and
@@ -589,7 +617,9 @@ export default defineSchema({
     error: v.string(),
     body: v.string(), // raw body (truncated to 900 KB)
     reprocessedAt: v.optional(v.number()),
-  }).index("by_at", ["at"]),
+  })
+    .index("by_at", ["at"])
+    .index("by_reprocessedAt", ["reprocessedAt"]),
 
   // Account-level webhooks (display name, quality/limits, account updates, alerts,
   // capabilities), template webhooks (as history) and any unhandled field.

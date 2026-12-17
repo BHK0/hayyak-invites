@@ -216,7 +216,10 @@ describe("owners and the inbox role", () => {
     await expect(admin.mutation(api.settings.setAssigneeEmail, { assigneeId: o.o3, email: "stranger@example.invalid" })).rejects.toThrow("قائمة المسموح");
     await admin.mutation(api.settings.setAssigneeEmail, { assigneeId: o.o3, email: ADMIN }); // ADMIN_EMAIL is allowed
     const list = await admin.query(api.settings.assignees, {});
-    expect(list.map((a) => [a.name, a.email ?? null, a.guestCount])).toEqual([
+    // The app counts each owner's guests from its synced guest list.
+    const rows = (await admin.query(api.sync.guests, {})).rows;
+    const guestCount = (id: string) => rows.filter((g) => !g.isTest && g.assigneeId === id).length;
+    expect(list.map((a) => [a.name, a.email ?? null, guestCount(a._id)])).toEqual([
       [INITIAL_ASSIGNEES[0], INBOX, 2],
       [INITIAL_ASSIGNEES[1], null, 1],
       [INITIAL_ASSIGNEES[2], ADMIN, 0],

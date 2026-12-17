@@ -91,11 +91,12 @@ function toCampaign(c: ServerCampaign, titles: Map<string, string | undefined>):
 }
 
 type ServerRecipient = FunctionReturnType<typeof api.sync.recipients>["rows"][number];
-function toRecipient(r: ServerRecipient): Recipient {
+function toRecipient(r: ServerRecipient, names: Map<string, string>): Recipient {
   return {
     _id: r._id,
     guestId: r.guestId,
-    name: r.name,
+    // the guest's current name (a renamed guest renames its row); the name it was sent with if it is gone
+    name: names.get(r.guestId) ?? r.renderedName,
     phone: r.phone,
     status: r.status,
     closedUncertain: r.noResend === true && r.status !== "uncertain",
@@ -369,7 +370,13 @@ const backend: Backend = {
     return useMemo(() => (rows && meta ? guestCounts(filterGuests(rows, { search, rsvp }), meta.owners) : undefined), [rows, meta, search, rsvp]);
   },
   useAssignees(enabled = true) {
-    return useCoalescedQuery(api.settings.assignees, enabled ? {} : "skip");
+    const list = useCoalescedQuery(api.settings.assignees, enabled ? {} : "skip");
+    // Counted here from the synced guest list (the same copy every screen shares).
+    const rows = useSyncedRows<GuestRow>(useConvex(), api.sync.guests, enabled ? {} : "skip", useCopyOwner(), true);
+    return useMemo(
+      () => (list && rows ? list.map((a) => ({ ...a, guestCount: rows.filter((g) => !g.isTest && g.assigneeId === a._id).length })) : undefined),
+      [list, rows],
+    );
   },
   useGuestActions() {
     const create = useMutation(api.guests.create);
@@ -435,9 +442,16 @@ const backend: Backend = {
   },
 
   useCampaigns() {
+    // The list changes only when a campaign starts, stops or ends; the counts (one small row each) with
+    // every send and delivery report.
     const list = useCoalescedQuery(api.campaigns.list, {}, 3000);
+    const counts = useCoalescedQuery(api.campaigns.counts, {}, 3000);
     const titles = useTemplateTitles();
-    return useMemo(() => (list && titles ? list.map((c) => toCampaign(c, titles)) : undefined), [list, titles]);
+    return useMemo(() => {
+      if (!list || !counts || !titles) return undefined;
+      const live = new Map(counts.map((c) => [c.campaignId as string, c.counts]));
+      return list.map((c) => toCampaign({ ...c, counts: live.get(c._id) ?? c.counts }, titles));
+    }, [list, counts, titles]);
   },
   useCampaign(id) {
     const c = useCoalescedQuery(api.campaigns.get, id ? { id: kid(id) } : "skip", 2000);
@@ -452,14 +466,16 @@ const backend: Backend = {
   useRecipients(id, status) {
     // The campaign's rows are a synced copy: a status update brings back that one row.
     const rows = useSyncedRows<ServerRecipient>(useConvex(), api.sync.recipients, id ? { campaignId: kid(id) } : "skip", useCopyOwner(), false);
+    const guests = useGuestRows();
     return useMemo(() => {
-      if (!rows) return undefined;
+      if (!rows || !guests) return undefined;
+      const names = new Map(guests.map((g) => [g._id as string, g.name]));
       // The order of the server's index: by status, then oldest first.
       const list = (status ? rows.filter((r) => r.status === status) : [...rows]).sort(
         (a, b) => (a.status < b.status ? -1 : a.status > b.status ? 1 : 0) || a._creationTime - b._creationTime,
       );
-      return list.map(toRecipient);
-    }, [rows, status]);
+      return list.map((r) => toRecipient(r, names));
+    }, [rows, guests, status]);
   },
   useCampaignActions() {
     const client = useConvex();
@@ -670,7 +686,10 @@ const backend: Backend = {
   },
 
   useSheetStatus() {
-    return useCoalescedQuery(api.sheet.status, {});
+    const st = useCoalescedQuery(api.sheet.status, {});
+    // Counted here from the synced guest list (the query no longer reads every guest).
+    const rows = useGuestRows();
+    return useMemo(() => st && { ...st, guestCount: rows ? rows.filter((g) => !g.isTest).length : 0 }, [st, rows]);
   },
   useSheetActions() {
     const importGuests = useAction(api.sheet.importGuests);

@@ -148,7 +148,7 @@ describe("guests and inbox views", () => {
     await guest(t, 42, { isTest: true });
     await t.run(async (ctx) => {
       const conv = await ctx.db.insert("conversations", { phone: "966500000001", lastMessageAt: 1, lastPreview: "", unreadCount: 0 });
-      await ctx.db.insert("messages", { conversationId: conv, phone: "966500000001", direction: "out", kind: "template", body: "x", status: "read", templateId: inv, createdAt: 1 });
+      await ctx.db.insert("messages", { conversationId: conv, phone: "966500000001", direction: "out", kind: "template", body: "x", status: "read", templateId: inv, templatePurpose: "invitation", createdAt: 1 });
     });
     const list = await admin.query(api.guests.list, {});
     const byPhone = Object.fromEntries(list.map((g) => [g.phone, g.invitationDelivery]));

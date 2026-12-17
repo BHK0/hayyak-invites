@@ -12,18 +12,18 @@ import { sortForSheet } from "./lib/mirror";
 import { audit, ensureConversation, markMirrorDirty, recountCampaign } from "./lib/store";
 import { guestGreeting, withTitle } from "./lib/greeting";
 import { vRsvp } from "./schema";
-import { guestInviteTick, invitationTemplateIds } from "./lib/ticks";
+import { guestInviteTick } from "./lib/ticks";
 import { filterGuests, guestMatchesSearch } from "./lib/listFilters";
 import { guestCounts } from "./lib/listViews";
 
 export { deliveryOf, type InvitationDelivery } from "./lib/ticks";
 
-async function withConversation(ctx: QueryCtx, g: Doc<"guests">, invitation: () => Promise<Set<string>>) {
+async function withConversation(ctx: QueryCtx, g: Doc<"guests">) {
   const conv = await ctx.db
     .query("conversations")
     .withIndex("by_phone", (q) => q.eq("phone", g.phone))
     .unique();
-  const invitationDelivery = conv ? (await guestInviteTick(ctx, g, invitation)).delivery : "none";
+  const invitationDelivery = conv ? (await guestInviteTick(ctx, g)).delivery : "none";
   const owner = g.assigneeId ? await ctx.db.get(g.assigneeId) : null;
   const { inviteTick: _tick, ...guest } = g;
   return { ...guest, conversationId: conv?._id, invitationDelivery, assigneeName: owner?.name };
@@ -58,9 +58,7 @@ export const list = query({
     const guests = filterGuests(all, { search, rsvp, assigneeId });
     // Test guests first (badge), then the sheet order.
     const sorted = [...guests.filter((g) => g.isTest), ...sortForSheet(guests.filter((g) => !g.isTest))];
-    let inv: Promise<Set<string>> | undefined;
-    const invitation = () => (inv ??= invitationTemplateIds(ctx));
-    return await Promise.all(sorted.map((g) => withConversation(ctx, g, invitation)));
+    return await Promise.all(sorted.map((g) => withConversation(ctx, g)));
   },
 });
 
@@ -69,7 +67,7 @@ export const get = query({
   handler: async (ctx, { id }) => {
     await requireStaff(ctx);
     const g = await ctx.db.get(id);
-    return g ? await withConversation(ctx, g, () => invitationTemplateIds(ctx)) : null;
+    return g ? await withConversation(ctx, g) : null;
   },
 });
 

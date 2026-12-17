@@ -15,12 +15,16 @@ import { conversationInScope, requireInboxAccess, requireStaff, type InboxScope 
 import { listAssignees } from "./lib/assignees";
 import { errorArabic } from "./lib/metaErrors";
 import { isTestModeOn, testRecipientSet } from "./lib/sendGuard";
-import { conversationTick, guestInviteTick, invitationTemplateIds } from "./lib/ticks";
+import { conversationTick, guestInviteTick } from "./lib/ticks";
 import { guestByPhone } from "./lib/store";
 import { inFlightLive } from "./settings";
 
-/** A write starts before its commit by less than this: the cursor stays this far behind "now". */
-export const SYNC_MARGIN_MS = 10_000;
+/**
+ * A write starts before its commit by less than this: the cursor stays this far behind "now". A mutation's
+ * code may run for at most a second, so a few seconds is ample; every run re-reads the rows changed within
+ * it, so it is kept short.
+ */
+export const SYNC_MARGIN_MS = 5_000;
 /** Tombstones are kept 8 days; an older cursor gets a full answer. */
 export const MAX_AGE_MS = 6 * 24 * 60 * 60 * 1000;
 const TOMBSTONE_KEEP_MS = 8 * 24 * 60 * 60 * 1000;
@@ -55,12 +59,12 @@ async function changedConversations(ctx: QueryCtx, since: number) {
 // ---------------- guests (staff) ----------------
 
 /** One guest as the guest list, its chips and the dashboard need it. */
-async function guestRow(ctx: QueryCtx, g: Doc<"guests">, invitation: () => Promise<Set<string>>) {
+async function guestRow(ctx: QueryCtx, g: Doc<"guests">) {
   const conv = await ctx.db
     .query("conversations")
     .withIndex("by_phone", (q) => q.eq("phone", g.phone))
     .unique();
-  const tick = await guestInviteTick(ctx, g, invitation);
+  const tick = await guestInviteTick(ctx, g);
   const { inviteTick: _tick, syncAt: _syncAt, ...guest } = g;
   void _tick;
   void _syncAt;
@@ -79,11 +83,9 @@ export const guests = query({
     await requireStaff(ctx);
     const now = Date.now();
     const cursor = now - SYNC_MARGIN_MS;
-    let inv: Promise<Set<string>> | undefined;
-    const invitation = () => (inv ??= invitationTemplateIds(ctx));
     if (fullNeeded(since, now)) {
       const all = await ctx.db.query("guests").collect();
-      return { full: true, rows: await Promise.all(all.map((g) => guestRow(ctx, g, invitation))), gone: [] as string[], cursor };
+      return { full: true, rows: await Promise.all(all.map((g) => guestRow(ctx, g))), gone: [] as string[], cursor };
     }
     const byId = new Map<Id<"guests">, Doc<"guests">>();
     for (const g of await changedGuests(ctx, since)) byId.set(g._id, g);
@@ -96,7 +98,7 @@ export const guests = query({
       if (g && !byId.has(g._id)) byId.set(g._id, g);
     }
     const gone = (await tombstones(ctx, "guests", since)).map((t) => t.docId).filter((id) => !byId.has(id as Id<"guests">));
-    return { full: false, rows: await Promise.all([...byId.values()].map((g) => guestRow(ctx, g, invitation))), gone, cursor: Math.max(since, cursor) };
+    return { full: false, rows: await Promise.all([...byId.values()].map((g) => guestRow(ctx, g))), gone, cursor: Math.max(since, cursor) };
   },
 });
 
@@ -192,13 +194,15 @@ export const meta = query({
 
 // ---------------- one campaign's recipients (staff) ----------------
 
-async function recipientRow(ctx: QueryCtx, r: Doc<"campaignRecipients">) {
-  const g = await ctx.db.get(r.guestId);
+/**
+ * One recipient row. The guest's current name is joined in the app from its synced guest list (reading
+ * the guest here cost a read per row, and every guest change re-ran the query).
+ */
+function recipientRow(r: Doc<"campaignRecipients">) {
   return {
     _id: r._id,
     _creationTime: r._creationTime,
     guestId: r.guestId,
-    name: g?.name ?? r.renderedName,
     renderedName: r.renderedName,
     phone: r.phone,
     status: r.status,
@@ -229,27 +233,19 @@ export const recipients = query({
         .query("campaignRecipients")
         .withIndex("by_campaign_status", (q) => q.eq("campaignId", campaignId))
         .collect();
-      return { full: true, rows: await Promise.all(all.map((r) => recipientRow(ctx, r))), gone: [] as string[], cursor };
+      return { full: true, rows: all.map(recipientRow), gone: [] as string[], cursor };
     }
     const changed = await ctx.db
       .query("campaignRecipients")
       .withIndex("by_campaign_syncAt", (q) => q.eq("campaignId", campaignId).gt("syncAt", since))
       .collect();
-    // A renamed guest renames its row.
-    for (const g of await changedGuests(ctx, since)) {
-      const r = await ctx.db
-        .query("campaignRecipients")
-        .withIndex("by_campaign_guest", (q) => q.eq("campaignId", campaignId).eq("guestId", g._id))
-        .first();
-      if (r && !changed.some((x) => x._id === r._id)) changed.push(r);
-    }
     const gone = (
       await ctx.db
         .query("syncTombstones")
         .withIndex("by_campaign_syncAt", (q) => q.eq("campaignId", campaignId).gt("syncAt", since))
         .collect()
     ).map((t) => t.docId);
-    return { full: false, rows: await Promise.all(changed.map((r) => recipientRow(ctx, r))), gone, cursor: Math.max(since, cursor) };
+    return { full: false, rows: changed.map(recipientRow), gone, cursor: Math.max(since, cursor) };
   },
 });
 

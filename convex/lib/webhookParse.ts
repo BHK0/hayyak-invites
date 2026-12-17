@@ -286,6 +286,12 @@ const TEMPLATE_FIELDS = new Set([
 /** Fields about one phone number: they must name OUR number. */
 export const PHONE_SCOPED_FIELDS = new Set(["phone_number_name_update", "phone_number_quality_update"]);
 
+/** Does this body hold a change that is checked against our display phone number? (Only then is it read.) Pure. */
+export function needsDisplayPhone(body: unknown): boolean {
+  const entries: Any[] = Array.isArray((body as Any)?.entry) ? (body as Any).entry : [];
+  return entries.some((e) => Array.isArray(e?.changes) && e.changes.some((c: Any) => PHONE_SCOPED_FIELDS.has(str(c?.field) ?? "")));
+}
+
 export type Ours = {
   phoneNumberId: string | undefined;
   wabaId: string | undefined;

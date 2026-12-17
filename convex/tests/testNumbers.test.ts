@@ -214,10 +214,10 @@ describe("answers given while testing never count", () => {
     const t = newT();
     const { g } = await setup(t);
     await t.run(async (ctx) => applyWebhook(ctx, press(REAL, "RSVP_CONFIRM", "wamid.P1")));
-    const after = await t.run(async (ctx) => ({ g: await ctx.db.get(g), s: await ctx.db.query("settings").first() }));
+    const after = await t.run(async (ctx) => ({ g: await ctx.db.get(g), m: await ctx.db.query("mirrorState").first() }));
     expect(after.g).toMatchObject({ rsvp: "none", testRsvp: "confirmed" });
     expect(after.g!.rsvpAt).toBeUndefined();
-    expect(after.s!.mirrorDirty).toBe(false);
+    expect(after.m?.dirty ?? false).toBe(false);
     // The thank-you is still sent (to the test number), tied to the test answer.
     const jobs = await t.run(async (ctx) => ctx.db.system.query("_scheduled_functions").collect());
     const job = jobs.find((j) => j.name.includes("send"));

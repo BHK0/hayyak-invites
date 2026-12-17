@@ -81,7 +81,7 @@ describe("sent marks of the confirmation and reminder messages", () => {
     expect(g.rsvpSheetUntick).toBe(true);
     expect(g.invitationSentAt).toBe(5); // the invitation's mark is not touched
     expect((await read(t, g2)).rsvpSentAt).toBeDefined();
-    expect((await t.run(async (ctx) => ctx.db.query("settings").first()))?.mirrorDirty).toBe(true);
+    expect((await t.run(async (ctx) => ctx.db.query("mirrorState").first()))?.dirty).toBe(true);
 
     await t.run(async (ctx) => applyWebhook(ctx, status(wamid, "delivered", now + 5)));
     g = await read(t, g1);

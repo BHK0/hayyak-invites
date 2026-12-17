@@ -277,7 +277,7 @@ describe("6. invitation reservation across templates", () => {
     await guest(t, 1);
     await t.run(async (ctx) => {
       const conv = await ctx.db.insert("conversations", { phone: "966500000001", lastMessageAt: 1, lastPreview: "", unreadCount: 0 });
-      await ctx.db.insert("messages", { conversationId: conv, phone: "966500000001", direction: "out", kind: "template", body: "x", status: "uncertain", templateId: invA, createdAt: 1 });
+      await ctx.db.insert("messages", { conversationId: conv, phone: "966500000001", direction: "out", kind: "template", body: "x", status: "uncertain", templateId: invA, templatePurpose: "invitation", createdAt: 1 });
     });
     const p = await admin.query(api.campaigns.preview, { templateId: invB, audience: ALL });
     expect(p).toMatchObject({ count: 0, alreadySent: 1 });
@@ -314,9 +314,9 @@ describe("7. test bookkeeping comes from the stored campaign", () => {
         skippedAlreadySent: 0, createdBy: ADMIN, createdAt: 1, testMode: true,
       });
       const conv = await ctx.db.insert("conversations", { phone: "x", lastMessageAt: 1, lastPreview: "", unreadCount: 0 });
-      await ctx.db.insert("messages", { conversationId: conv, phone: "966500000001", direction: "out", kind: "template", body: "x", status: "read", templateId: inv, campaignId: testC, createdAt: 1 });
-      await ctx.db.insert("messages", { conversationId: conv, phone: "966500000002", direction: "out", kind: "template", body: "x", status: "read", templateId: inv, campaignId: testC, createdAt: 1 });
-      await ctx.db.insert("messages", { conversationId: conv, phone: "966500000002", direction: "out", kind: "template", body: "x", status: "delivered", templateId: inv, createdAt: 2 });
+      await ctx.db.insert("messages", { conversationId: conv, phone: "966500000001", direction: "out", kind: "template", body: "x", status: "read", templateId: inv, templatePurpose: "invitation", campaignId: testC, createdAt: 1 });
+      await ctx.db.insert("messages", { conversationId: conv, phone: "966500000002", direction: "out", kind: "template", body: "x", status: "read", templateId: inv, templatePurpose: "invitation", campaignId: testC, createdAt: 1 });
+      await ctx.db.insert("messages", { conversationId: conv, phone: "966500000002", direction: "out", kind: "template", body: "x", status: "delivered", templateId: inv, templatePurpose: "invitation", createdAt: 2 });
     });
     expect(await t.mutation(internal.maintenance.clearTestInvitations, { dryRun: true })).toEqual({ dryRun: true, cleared: 1, keptReal: 1, keptNoMessages: 1 });
     expect((await t.run(async (ctx) => ctx.db.get(gTest)))!.invitationSentAt).toBe(5);
@@ -428,7 +428,7 @@ describe("12. effective cap and provider time", () => {
       await ctx.db.insert("accountEvents", { at: 200, receivedAt: 1, field: "phone_number_name_update", summary: "x", severity: "info", handled: true, raw: '{"decision":"APPROVED"}' });
       await ctx.db.insert("accountEvents", { at: 100, receivedAt: 2, field: "phone_number_name_update", summary: "y", severity: "warning", handled: true, raw: '{"decision":"PENDING"}' });
     });
-    expect((await admin.query(api.settings.get, {})).account.displayName!.decision).toBe("APPROVED");
+    expect((await admin.query(api.settings.account, {})).displayName!.decision).toBe("APPROVED");
   });
 });
 
@@ -442,9 +442,9 @@ describe("13. delivery state agrees with the chat; dashboard names both counts",
     await guest(t, 2, { invitationSentAt: 5 });
     const conv = await t.run(async (ctx) => {
       const c = await ctx.db.insert("conversations", { phone: "966500000001", lastMessageAt: 1, lastPreview: "", unreadCount: 0 });
-      await ctx.db.insert("messages", { conversationId: c, phone: "966500000001", direction: "out", kind: "template", body: "x", status: "delivered", waMessageId: "wamid.D1", templateId: inv, createdAt: 1 });
+      await ctx.db.insert("messages", { conversationId: c, phone: "966500000001", direction: "out", kind: "template", body: "x", status: "delivered", waMessageId: "wamid.D1", templateId: inv, templatePurpose: "invitation", createdAt: 1 });
       const c2 = await ctx.db.insert("conversations", { phone: "966500000002", lastMessageAt: 1, lastPreview: "", unreadCount: 0 });
-      await ctx.db.insert("messages", { conversationId: c2, phone: "966500000002", direction: "out", kind: "template", body: "x", status: "sent", waMessageId: "wamid.D2", templateId: inv, createdAt: 1 });
+      await ctx.db.insert("messages", { conversationId: c2, phone: "966500000002", direction: "out", kind: "template", body: "x", status: "sent", waMessageId: "wamid.D2", templateId: inv, templatePurpose: "invitation", createdAt: 1 });
       return c;
     });
     await t.mutation(internal.whatsapp.webhook.ingest, {
