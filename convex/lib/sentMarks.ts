@@ -11,6 +11,7 @@
 // and the mirror must remove it instead of reading it as a tick made by hand.
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
+import { purposeMessages } from "./invitationMark";
 
 export const SENT_PURPOSES = ["rsvp", "reminder"] as const;
 export type SentPurpose = (typeof SENT_PURPOSES)[number];
@@ -42,31 +43,15 @@ export async function refreshSentMarks(ctx: MutationCtx, guest: Doc<"guests">, n
   if (guest.isTest) return false;
   const open = SENT_PURPOSES.filter((p) => !guest[MARK[p].manual]);
   if (open.length === 0) return false;
-  const byPhone = await ctx.db
-    .query("messages")
-    .withIndex("by_phone", (q) => q.eq("phone", guest.phone))
-    .collect();
-  const byGuest = await ctx.db
-    .query("messages")
-    .withIndex("by_guest", (q) => q.eq("guestId", guest._id))
-    .collect();
-  const seen = new Set<string>();
-  const purposes = new Map<string, string | undefined>();
   const found: Record<SentPurpose, { count: number; live?: number }> = { rsvp: { count: 0 }, reminder: { count: 0 } };
-  for (const m of [...byPhone, ...byGuest]) {
-    if (seen.has(m._id)) continue;
-    seen.add(m._id);
-    if (m.direction !== "out" || !m.templateId || m.isTest) continue;
-    if (m.campaignId && (await ctx.db.get(m.campaignId))?.testMode) continue;
-    let purpose: string | undefined = m.templatePurpose;
-    if (!purpose) {
-      if (!purposes.has(m.templateId)) purposes.set(m.templateId, (await ctx.db.get(m.templateId))?.purpose);
-      purpose = purposes.get(m.templateId);
+  for (const purpose of open) {
+    for (const m of await purposeMessages(ctx, guest, purpose)) {
+      if (m.direction !== "out" || !m.templateId || m.isTest) continue;
+      if (m.isTest === undefined && m.campaignId && (await ctx.db.get(m.campaignId))?.testMode) continue;
+      const f = found[purpose];
+      f.count++;
+      if (COUNTS.has(m.status)) f.live = Math.min(f.live ?? Infinity, m.dispatchAt ?? m.createdAt);
     }
-    if (!isSentPurpose(purpose)) continue;
-    const f = found[purpose];
-    f.count++;
-    if (COUNTS.has(m.status)) f.live = Math.min(f.live ?? Infinity, m.dispatchAt ?? m.createdAt);
   }
   const patch: Record<string, number | boolean | undefined> = {};
   for (const p of open) {

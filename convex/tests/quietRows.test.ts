@@ -63,8 +63,8 @@ describe("quiet rows", () => {
     expect(await t.run(async (ctx) => ctx.db.get(id))).toEqual(before);
     const got = (await admin.query(api.campaigns.get, { id }))!;
     expect(got.counts).toMatchObject({ total: 2, sent: 0, read: 1, failed: 1, queued: 0 });
-    const [listed] = await admin.query(api.campaigns.list, {});
-    expect(listed.counts).toEqual(got.counts);
+    const [listed] = await admin.query(api.campaigns.counts, {});
+    expect(listed).toEqual({ campaignId: id, counts: got.counts });
     // Meta accepted the failed one, so it is not retried; the analysis says why.
     expect(await admin.query(api.campaigns.failures, { id })).toMatchObject({ retryableFailed: 0, notRetryable: { deliveryFailedAfterAccept: 1 } });
   });

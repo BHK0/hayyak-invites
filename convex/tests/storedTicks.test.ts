@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { conversationTickFrom, invitationTemplateIds, inviteTickFrom } from "../lib/ticks";
+import { conversationTickFrom, inviteTickFrom } from "../lib/ticks";
 import { ACCEPTED, ADMIN, approvedTemplate, guest, mockFetch, newT, settingsRow, setEnv, signIn, type T } from "./harness.helper";
 
 const ALL = { kind: "all" as const };
@@ -31,10 +31,9 @@ const status = (id: string, s: string, ts: number) => webhook({ statuses: [{ id,
 /** Every stored tick equals a fresh computation; the campaign counts equal a recount. */
 async function expectConsistent(t: T, campaignId: Id<"campaigns">) {
   await t.run(async (ctx) => {
-    const inv = await invitationTemplateIds(ctx);
     for (const g of await ctx.db.query("guests").collect()) {
       const rows = await ctx.db.query("messages").withIndex("by_phone", (q) => q.eq("phone", g.phone)).order("desc").take(50);
-      expect(g.inviteTick, g.phone).toEqual(inviteTickFrom(g.phone, rows, inv));
+      expect(g.inviteTick, g.phone).toEqual(inviteTickFrom(g.phone, rows));
     }
     for (const c of await ctx.db.query("conversations").collect()) {
       const rows = await ctx.db.query("messages").withIndex("by_conversation", (q) => q.eq("conversationId", c._id)).order("desc").take(8);
@@ -106,7 +105,7 @@ describe("stored ticks", () => {
     const g = await guest(t, 1);
     await t.run(async (ctx) => {
       const conv = await ctx.db.insert("conversations", { phone: "966500000001", lastMessageAt: 1, lastPreview: "", unreadCount: 0 });
-      await ctx.db.insert("messages", { conversationId: conv, phone: "966500000001", direction: "out", kind: "template", body: "x", status: "read", templateId: inv, createdAt: 1 });
+      await ctx.db.insert("messages", { conversationId: conv, phone: "966500000001", direction: "out", kind: "template", body: "x", status: "read", templateId: inv, templatePurpose: "invitation", createdAt: 1 });
       // a stale value for another number must never be shown
       await ctx.db.patch(g, { inviteTick: { phone: "966500000099", delivery: "failed", liveDelivered: false } });
     });

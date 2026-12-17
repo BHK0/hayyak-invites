@@ -111,15 +111,31 @@ export const get = query({
       autoReplyEnabled: s.autoReplyEnabled,
       autoReplyConfirmText: s.autoReplyConfirmText,
       autoReplyDeclineText: s.autoReplyDeclineText,
-      account: await accountState(ctx),
+      // Only the polled phone state: the app shows nothing else of the account here, and the rest
+      // (settings.account) reads a week of account events.
+      account: { phone: await readMetaPhone(ctx, s as Doc<"settings">) },
       /** Live messages already handed to WhatsApp while test mode is on (falls to 0 within 10 min). */
       testModeSettling: isTestModeOn(s.testMode) ? await inFlightLive(ctx) : 0,
       /** Signed webhook bodies that failed to process and were stored (admins only; null for members). */
       webhookFailures:
         me.role === "admin"
-          ? (await ctx.db.query("webhookFailures").collect()).filter((f) => f.reprocessedAt === undefined).length
+          ? (
+              await ctx.db
+                .query("webhookFailures")
+                .withIndex("by_reprocessedAt", (q) => q.eq("reprocessedAt", undefined))
+                .take(1000)
+            ).length
           : null,
     };
+  },
+});
+
+/** The account's state from the latest account webhooks and the phone poll. */
+export const account = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireStaff(ctx);
+    return await accountState(ctx);
   },
 });
 
@@ -504,15 +520,10 @@ export const assignees = query({
   args: {},
   handler: async (ctx) => {
     await requireAdmin(ctx);
+    // Each owner's guest count is worked out in the app, from its synced copy of the guest list
+    // (reading every guest here re-ran this query on every guest change).
     const owners = await listAssignees(ctx);
-    const guests = (await ctx.db.query("guests").collect()).filter((g) => !g.isTest);
-    return owners.map((a) => ({
-      _id: a._id,
-      name: a.name,
-      order: a.order,
-      email: a.email,
-      guestCount: guests.filter((g) => g.assigneeId === a._id).length,
-    }));
+    return owners.map((a) => ({ _id: a._id, name: a.name, order: a.order, email: a.email }));
   },
 });
 

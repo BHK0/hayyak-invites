@@ -152,10 +152,6 @@ export const save = mutation({
       // A header file the draft no longer uses goes (nothing was ever sent with a draft or a rejected template).
       const old = existing.header?.storageId;
       if (old && old !== t.header?.storageId) await dropFile(ctx, old, a.id);
-      // Which messages count as invitations changed: the stored ticks are recomputed.
-      if (existing.purpose !== a.purpose && (existing.purpose === "invitation" || a.purpose === "invitation")) {
-        await ctx.scheduler.runAfter(0, internal.ticks.backfill, {});
-      }
       await audit(ctx, me.email, "template.save", t.name);
       return a.id;
     }
@@ -214,7 +210,6 @@ export const remove = mutation({
     await ctx.db.delete(id);
     // A draft's header file was never sent; once at Meta, sent messages may still show it.
     if (t.status === "draft" && !t.metaTemplateId && t.header?.storageId) await dropFile(ctx, t.header.storageId, id);
-    if (t.purpose === "invitation") await ctx.scheduler.runAfter(0, internal.ticks.backfill, {});
     // Only removed from the app. A template already at Meta stays there.
     await audit(ctx, me.email, "template.remove", t.name);
     return null;

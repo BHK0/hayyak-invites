@@ -18,7 +18,10 @@ function redirectOrigins(): string[] {
   return [...origins];
 }
 
-const auth = setupConvexAuth({ component: components.auth });
+// The library's default access token lives one minute, so every open tab refreshed its session (a
+// database write) every minute. Who may do what is checked against the allowlist on every call
+// (lib/access.ts), so a longer-lived token changes no permission: one hour is the library's maximum.
+const auth = setupConvexAuth({ component: components.auth, accessTokenTtlSeconds: 60 * 60 });
 export const { signOut, refreshSession, isAuthenticated } = auth;
 
 export const { startSignInWithGoogle, completeSignInWithGoogle } = setupGoogle(auth, {

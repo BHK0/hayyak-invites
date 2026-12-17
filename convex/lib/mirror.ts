@@ -3,6 +3,7 @@
 // G اعتذر · H واتساب · I رقم الجوال · J الفئة · K الحالة · L الاسم في الرسالة · M ملاحظات.
 // We own B:G, I:J, L:M only. A, H and K hold array formulas and are never written or cleared.
 import { categoryIndex } from "./categories";
+import { stableHash } from "./hash";
 import { normalizeSaudiMobile, toLocalForm } from "./phone";
 import { MARK, SENT_PURPOSES, type SentPurpose } from "./sentMarks";
 
@@ -198,4 +199,99 @@ export function categoriesAreBlocks(categories: string[]): boolean {
     if (categoryIndex(seen[i]) < categoryIndex(seen[i - 1])) return false;
   }
   return true;
+}
+
+// ---------------- what the mirror last wrote (delta runs) ----------------
+//
+// After each run the mirror keeps, per guest row in sheet order, the guest's phone, a hash of the row it
+// wrote and a hash of the guest's place in the sort. The next run then reads only the guests changed since
+// (plus any row whose cells no longer match the hash: edited by hand) instead of every guest. Anything
+// that could move rows (a new or removed guest, a changed category, order or name, a sheet sorted by
+// hand) makes it a full run, which is exactly what every run used to be.
+
+export type WrittenRow = { phone: string; row: string; pos: string };
+
+const SEP = "\u0001";
+const short = (s: string) => stableHash(s).slice(0, 12);
+
+/** The row as the sheet holds it, in a form that equals rowSignature of the row the mirror would write. Pure. */
+export function cellsSignature(cells: Cell[]): string {
+  return LAYOUT.map(({ col, idx, kind }) => (col === "I" && typeof cells[idx] === "number" ? "#" : norm(cells[idx], kind))).join(SEP);
+}
+
+/** The row the mirror writes, in the same form. Pure. */
+export function rowSignature(row: MirrorRow): string {
+  return LAYOUT.map(({ col, kind }) => norm(row[col] as Cell, kind)).join(SEP);
+}
+
+export const rowHash = (sig: string) => short(sig);
+
+/** A guest's place in the sort (sortForSheet): category, order, name. Pure. */
+export function positionHash(g: Pick<MirrorGuest, "category" | "order" | "name">): string {
+  return short(`${categoryIndex(g.category)}${SEP}${g.order}${SEP}${g.name}`);
+}
+
+/** The non-test guests in sheet order with the row each gets. Pure. */
+export function rowsWithGuests<G extends MirrorGuest>(guests: G[]): { guest: G; row: MirrorRow }[] {
+  const sorted = sortForSheet(guests.filter((g) => !g.isTest));
+  const rows = buildMirrorRows(sorted);
+  return sorted.map((guest, i) => ({ guest, row: rows[i] }));
+}
+
+export function writtenFrom(rows: { guest: MirrorGuest; row: MirrorRow }[]): WrittenRow[] {
+  return rows.map(({ guest, row }) => ({ phone: guest.phone, row: rowHash(rowSignature(row)), pos: positionHash(guest) }));
+}
+
+export function encodeWritten(rows: WrittenRow[]): string {
+  return rows.map((r) => `${r.phone}:${r.row}:${r.pos}`).join(";");
+}
+
+export function decodeWritten(s: string): WrittenRow[] {
+  if (!s) return [];
+  return s.split(";").map((x) => {
+    const [phone, row, pos] = x.split(":");
+    return { phone, row, pos };
+  });
+}
+
+/** The sheet phone of a data row (stored form), or null. Pure. */
+export function sheetPhone(cells: Cell[]): string | null {
+  const raw = cells[COL.I];
+  return normalizeSaudiMobile(typeof raw === "number" ? String(raw) : norm(raw, "text"));
+}
+
+export type DeltaPlan =
+  | { full: string }
+  | {
+      /** Sheet row index (0-based in the data) of every guest to look at again. */
+      rowOf: Map<string, number>;
+      /** Phones whose sheet row no longer matches what the mirror wrote (edited by hand). */
+      edited: string[];
+    };
+
+/**
+ * Can this run be a delta run, and which rows does it look at? `changed` are the non-test guests changed
+ * since the last run (their current values). Pure.
+ */
+export function planDelta(current: Cell[][], written: WrittenRow[], changed: MirrorGuest[]): DeltaPlan {
+  const used = lastUsedRow(current) + 1;
+  if (used !== written.length) return { full: "row count" };
+  const rowOf = new Map<string, number>();
+  const edited: string[] = [];
+  for (let i = 0; i < written.length; i++) {
+    const cells = current[i] ?? [];
+    const w = written[i];
+    // A row that is not the guest written there (sorted, inserted or removed by hand): full.
+    if (sheetPhone(cells) !== w.phone) return { full: "rows moved" };
+    rowOf.set(w.phone, i);
+    if (rowHash(cellsSignature(cells)) !== w.row) edited.push(w.phone);
+  }
+  const pos = new Map(written.map((w) => [w.phone, w.pos]));
+  for (const g of changed) {
+    if (g.isTest) continue;
+    const p = pos.get(g.phone);
+    if (p === undefined) return { full: "new guest or number" };
+    if (p !== positionHash(g)) return { full: "guest moved" };
+  }
+  return { rowOf, edited };
 }

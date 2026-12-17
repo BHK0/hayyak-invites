@@ -12,7 +12,7 @@ import { stableHash } from "./lib/hash";
 import { errorArabic } from "./lib/metaErrors";
 import { isTestModeOn, testRecipientSet } from "./lib/sendGuard";
 import { sendEligibility } from "./lib/eligibility";
-import { adjustCampaignCounts, audit, campaignCounts, recountCampaign } from "./lib/store";
+import { adjustCampaignCounts, audit, campaignCounts, recountCampaign, ZERO_COUNTS } from "./lib/store";
 import { syncPhoneTicks } from "./lib/ticks";
 import { renderBody } from "./lib/templates";
 import { vAudience, vRecipientStatus } from "./schema";
@@ -135,12 +135,25 @@ async function loadTemplate(ctx: QueryCtx, templateId: Id<"templates">) {
   return t;
 }
 
+/**
+ * The campaigns, newest first, without their counts: those change with every send and every delivery
+ * report, and would re-run this whole list each time. The app joins them from `counts` below.
+ */
 export const list = query({
   args: {},
   handler: async (ctx) => {
     await requireStaff(ctx);
     const rows = await ctx.db.query("campaigns").withIndex("by_createdAt").order("desc").collect();
-    return await Promise.all(rows.map(async (c) => ({ ...c, counts: await campaignCounts(ctx, c) })));
+    return rows.map((c) => ({ ...c, counts: { ...ZERO_COUNTS, ...c.counts } }));
+  },
+});
+
+/** Every campaign's counts (one small row each): the live numbers of the campaign list. */
+export const counts = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireStaff(ctx);
+    return (await ctx.db.query("campaignCounts").collect()).map((r) => ({ campaignId: r.campaignId, counts: { ...ZERO_COUNTS, ...r.counts } }));
   },
 });
 
@@ -324,6 +337,9 @@ export const start = mutation({
         phone: g.phone,
         renderedName: greeting(g),
         status: "queued",
+        templateId,
+        purpose: t.purpose,
+        testCampaign: sel.testMode,
         queuedAt: now,
         updatedAt: now,
       });
@@ -786,6 +802,30 @@ export const sweepStaleClaims = internalMutation({
       if (await ensureWorker(ctx, c._id)) workersStarted++;
     }
     return { uncertain, notSent, workersStarted };
+  },
+});
+
+/**
+ * One-off (safe to re-run, one page per call): copy each older recipient row's campaign template,
+ * purpose and test flag onto the row (lib/eligibility.ts reads rows by them).
+ *   npx convex run campaigns:copyCampaignOntoRows '{}'   (repeat with the returned cursor until done)
+ */
+export const copyCampaignOntoRows = internalMutation({
+  args: { cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, { cursor }) => {
+    const page = await ctx.db.query("campaignRecipients").paginate({ cursor: cursor ?? null, numItems: 300 });
+    const campaigns = new Map<Id<"campaigns">, Doc<"campaigns"> | null>();
+    let copied = 0;
+    for (const r of page.page) {
+      if (r.templateId !== undefined) continue;
+      if (!campaigns.has(r.campaignId)) campaigns.set(r.campaignId, await ctx.db.get(r.campaignId));
+      const c = campaigns.get(r.campaignId);
+      if (!c) continue;
+      const copy = { templateId: c.templateId, purpose: c.purpose, testCampaign: c.testMode };
+      await ctx.db.patch(r._id, copy);
+      copied++;
+    }
+    return { copied, done: page.isDone, cursor: page.continueCursor };
   },
 });
 

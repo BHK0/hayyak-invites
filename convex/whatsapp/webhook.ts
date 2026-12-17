@@ -5,11 +5,11 @@ import { internalMutation } from "../functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
-import { parseWebhook, rsvpFromButton, type InboundMessage, type StatusEvent, type TemplateEvent } from "../lib/webhookParse";
+import { needsDisplayPhone, parseWebhook, rsvpFromButton, type InboundMessage, type StatusEvent, type TemplateEvent } from "../lib/webhookParse";
 import { nextStatus, normalizeWebhookStatus } from "../lib/status";
 import { mapMetaTemplateStatus } from "../lib/templates";
 import { adjustCampaignCounts, audit, ensureSettings, markMirrorDirty, preview, reactionPreview, readMetaPhone, restorePreview } from "../lib/store";
-import { syncPhoneTicks, syncTicksForStatus } from "../lib/ticks";
+import { isInvitationMessage, syncPhoneTicks, syncTicksForStatus } from "../lib/ticks";
 import { isTestModeOn, testRecipientSet } from "../lib/sendGuard";
 import { refreshInvitationMark } from "../lib/invitationMark";
 import { refreshSentMarks } from "../lib/sentMarks";
@@ -64,11 +64,12 @@ export const AUTO_REPLY_COOLDOWN_MS = 12 * 60 * 60 * 1000;
 export type ApplyOptions = { /** The dev simulator never schedules a send (no auto-reply). */ noSend?: boolean };
 
 export async function applyWebhook(ctx: MutationCtx, json: unknown, opts: ApplyOptions = {}) {
-  const settings = await ctx.db.query("settings").first();
+  // Our display number is read only for the account changes that are checked against it (never for
+  // the message and status webhooks that make up nearly all traffic).
   const parsed = parseWebhook(json, {
     phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID,
     wabaId: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID,
-    displayPhoneNumber: (await readMetaPhone(ctx, settings))?.displayPhoneNumber,
+    displayPhoneNumber: needsDisplayPhone(json) ? (await readMetaPhone(ctx))?.displayPhoneNumber : undefined,
   });
   for (const m of parsed.messages) await handleInbound(ctx, m, opts);
   for (const s of parsed.statuses) await handleStatus(ctx, s);
@@ -270,11 +271,12 @@ async function handleStatus(ctx: MutationCtx, s: StatusEvent) {
       patch.errorCode = s.errorCode;
       patch.errorMessage = s.errorDetails ?? s.errorMessage ?? s.errorTitle;
     }
-    if (s.pricingCategory) patch.pricingCategory = s.pricingCategory;
-    if (s.billable !== undefined) patch.billable = s.billable;
+    // Meta repeats the pricing on every status: written once, not on each.
+    if (s.pricingCategory && s.pricingCategory !== msg.pricingCategory) patch.pricingCategory = s.pricingCategory;
+    if (s.billable !== undefined && s.billable !== msg.billable) patch.billable = s.billable;
     if (Object.keys(patch).length) await ctx.db.patch(msg._id, patch);
     // Only this message changed: the stored ticks move from it alone when they can (lib/ticks.ts).
-    if (ns) await syncTicksForStatus(ctx, msg, ns, { guests: msg.direction === "out" && !!msg.templateId });
+    if (ns) await syncTicksForStatus(ctx, msg, ns, { guests: isInvitationMessage(msg) });
     // A real template message that failed (or one that turned out delivered after all): the guest's
     // "sent" mark for that message type and the sheet follow.
     if (ns && msg.direction === "out" && msg.templateId && !msg.isTest && (ns === "failed" || msg.status === "failed")) {

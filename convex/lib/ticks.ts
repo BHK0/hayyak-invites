@@ -40,39 +40,37 @@ export function deliveryOf(status: Doc<"messages">["status"] | undefined): Invit
 
 /** The dashboard counts the latest real invitation in one of these states. */
 const LIVE_STATUSES = new Set<string>(["sent", "delivered", "read", "failed", "uncertain", "dispatching", "queued"]);
-/** How far back the guest list looked for the latest invitation. */
+/** How far back the guest list looks for the latest invitation (invitations only). */
 const HISTORY = 50;
 /** How far back the chat list looked for its last line. */
 const CHAT_LINE = 8;
 
-export async function invitationTemplateIds(ctx: QueryCtx): Promise<Set<string>> {
-  const rows = await ctx.db
-    .query("templates")
-    .withIndex("by_purpose", (q) => q.eq("purpose", "invitation"))
-    .collect();
-  return new Set<string>(rows.map((t) => t._id));
+/** An outgoing invitation: every template message carries its template's purpose (send.ts writes it). */
+export function isInvitationMessage(m: Pick<Doc<"messages">, "direction" | "templateId" | "templatePurpose">): boolean {
+  return m.direction === "out" && !!m.templateId && m.templatePurpose === "invitation";
 }
 
-async function latestMessages(ctx: QueryCtx, phone: string, n: number) {
+/** A number's invitations, newest first: all the invitation tick is computed from. */
+async function invitationMessages(ctx: QueryCtx, phone: string) {
   return await ctx.db
     .query("messages")
-    .withIndex("by_phone", (q) => q.eq("phone", phone))
+    .withIndex("by_phone_purpose", (q) => q.eq("phone", phone).eq("templatePurpose", "invitation"))
     .order("desc")
-    .take(n);
+    .take(HISTORY);
 }
 
-/** Invitation delivery from a number's messages, newest first. Pure. */
-export function inviteTickFrom(phone: string, newestFirst: Doc<"messages">[], invitation: Set<string>): InviteTick {
-  const isInvitation = (m: Doc<"messages">) => m.direction === "out" && !!m.templateId && invitation.has(m.templateId);
+/** Invitation delivery from a number's messages (any of them, or only its invitations), newest first. Pure. */
+export function inviteTickFrom(phone: string, newestFirst: Doc<"messages">[]): InviteTick {
+  const invitations = newestFirst.filter(isInvitationMessage);
   // Guest list: the latest invitation that was not blocked (test sends included, as before).
-  const latest = newestFirst.find((m) => isInvitation(m) && m.status !== "blocked");
+  const latest = invitations.find((m) => m.status !== "blocked");
   // Dashboard: the latest real (non-test) invitation in a live state.
-  const live = newestFirst.find((m) => isInvitation(m) && !m.isTest && LIVE_STATUSES.has(m.status));
+  const live = invitations.find((m) => !m.isTest && LIVE_STATUSES.has(m.status));
   const tick: InviteTick = { phone, delivery: deliveryOf(latest?.status), liveDelivered: live?.status === "delivered" || live?.status === "read" };
   if (latest) tick.latestId = latest._id;
   if (live) tick.liveId = live._id;
-  // Only outgoing templates can move this tick: the newest of them is what it was computed from.
-  const newest = newestOf(newestFirst.filter((m) => m.direction === "out" && !!m.templateId));
+  // Only invitations can move this tick: the newest of them is what it was computed from.
+  const newest = newestOf(invitations);
   if (newest) tick.newest = newest;
   return tick;
 }
@@ -98,58 +96,54 @@ export function conversationTickFrom(newestFirst: Doc<"messages">[]): Conversati
 }
 
 /** A guest's invitation tick: the stored one when it is for the guest's current number, else computed. */
-export async function guestInviteTick(ctx: QueryCtx, g: Doc<"guests">, invitation: () => Promise<Set<string>>): Promise<InviteTick> {
+export async function guestInviteTick(ctx: QueryCtx, g: Doc<"guests">): Promise<InviteTick> {
   if (g.inviteTick && g.inviteTick.phone === g.phone) return g.inviteTick;
-  const inv = await invitation();
-  if (inv.size === 0) return { phone: g.phone, delivery: "none", liveDelivered: false };
-  return inviteTickFrom(g.phone, await latestMessages(ctx, g.phone, HISTORY), inv);
+  return inviteTickFrom(g.phone, await invitationMessages(ctx, g.phone));
 }
 
 /** A conversation's chat-list tick: stored, else computed. */
 export async function conversationTick(ctx: QueryCtx, c: Doc<"conversations">): Promise<ConversationTick> {
   if (c.tick) return c.tick;
-  const rows = await ctx.db
-    .query("messages")
-    .withIndex("by_conversation", (q) => q.eq("conversationId", c._id))
-    .order("desc")
-    .take(CHAT_LINE);
-  return conversationTickFrom(rows);
+  return conversationTickFrom(await chatLine(ctx, c._id));
+}
+
+/**
+ * The newest messages a chat-list tick needs: the newest one alone decides it unless it is a reaction
+ * (then the line looks further back, up to CHAT_LINE).
+ */
+async function chatLine(ctx: QueryCtx, conversationId: Id<"conversations">) {
+  const newest = (q: QueryCtx["db"]) =>
+    q
+      .query("messages")
+      .withIndex("by_conversation", (x) => x.eq("conversationId", conversationId))
+      .order("desc");
+  const top = await newest(ctx.db).take(1);
+  return top[0]?.kind === "reaction" ? await newest(ctx.db).take(CHAT_LINE) : top;
 }
 
 const sameTick = (a: object | undefined, b: object) => JSON.stringify(a ?? null) === JSON.stringify(b);
 
 /**
  * Recompute and store the ticks of one number's conversation and guest(s). Call after a message write.
- * `guests: false` (a message that is not an outgoing template: an incoming message, a chat text, a file,
- * a reaction) only updates the chat line: such a message cannot change the invitation tick.
+ * `guests: false` (a message that is not an outgoing invitation: an incoming message, a chat text, a file,
+ * a reaction, another template) only updates the chat line: such a message cannot change the invitation tick.
  */
-export async function syncPhoneTicks(ctx: MutationCtx, phone: string, opts: { guests?: boolean; invitation?: Set<string> } = {}) {
+export async function syncPhoneTicks(ctx: MutationCtx, phone: string, opts: { guests?: boolean } = {}) {
   const conv = await ctx.db
     .query("conversations")
     .withIndex("by_phone", (q) => q.eq("phone", phone))
     .unique();
-  if (opts.guests === false) {
-    if (!conv) return;
-    const rows = await ctx.db
-      .query("messages")
-      .withIndex("by_conversation", (q) => q.eq("conversationId", conv._id))
-      .order("desc")
-      .take(CHAT_LINE);
-    const tick = conversationTickFrom(rows);
-    if (!sameTick(conv.tick, tick)) await ctx.db.patch(conv._id, { tick });
-    return;
-  }
-  const rows = await latestMessages(ctx, phone, HISTORY);
   if (conv) {
-    const tick = conversationTickFrom(rows.filter((m) => m.conversationId === conv._id));
+    const tick = conversationTickFrom(await chatLine(ctx, conv._id));
     if (!sameTick(conv.tick, tick)) await ctx.db.patch(conv._id, { tick });
   }
+  if (opts.guests === false) return;
   const guests = await ctx.db
     .query("guests")
     .withIndex("by_phone", (q) => q.eq("phone", phone))
     .collect();
   if (guests.length === 0) return;
-  const tick = inviteTickFrom(phone, rows, opts.invitation ?? (await invitationTemplateIds(ctx)));
+  const tick = inviteTickFrom(phone, await invitationMessages(ctx, phone));
   for (const g of guests) if (!sameTick(g.inviteTick, tick)) await ctx.db.patch(g._id, { inviteTick: tick });
 }
 

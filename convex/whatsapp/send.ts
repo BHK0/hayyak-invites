@@ -5,8 +5,9 @@
 // a fetch to a /messages endpoint.
 //
 // Every call goes through three database steps:
-//   prepare        reads test mode, runs the guard and the duplicate rule, writes the message row
-//                  (queued, or blocked/failed with the reason).
+//   prepare        reads test mode, runs the guard, writes the message row (queued, or blocked/failed
+//                  with the reason). The duplicate rule runs once, at the gate below (the only place
+//                  it decides anything: it must hold at the moment of the fetch).
 //   beginDispatch  ONE atomic mutation immediately before fetch: re-reads test mode, re-runs the
 //                  guard on the payload's recipient, checks the message is still queued, the campaign
 //                  is running and (campaign sends) the recipient row is still this attempt's claim,
@@ -14,7 +15,7 @@
 //                  no fetch.
 //   record         stores Meta's answer: accepted -> sent; definite 4xx rejection -> failed;
 //                  anything unclear (network, timeout, 5xx, 2xx without id) -> uncertain.
-import { syncPhoneTicks } from "../lib/ticks";
+import { isInvitationMessage, syncPhoneTicks } from "../lib/ticks";
 import { v } from "convex/values";
 import { internalAction } from "../_generated/server";
 import { internalMutation } from "../functions";
@@ -237,6 +238,7 @@ export const prepare = internalMutation({
     // still be what the campaign reviewed. Otherwise the row goes back to the queue untouched.
     let recipient: Doc<"campaignRecipients"> | null = null;
     let campaign: Doc<"campaigns"> | null = null;
+    let campaignTemplate: Doc<"templates"> | null = null;
     if (args.recipientId) {
       recipient = await ctx.db.get(args.recipientId);
       campaign = args.campaignId ? await ctx.db.get(args.campaignId) : null;
@@ -248,6 +250,7 @@ export const prepare = internalMutation({
         return refusedEarly("campaign_paused", errorArabic("campaign_paused")!);
       }
       const tNow = await ctx.db.get(campaign.templateId);
+      campaignTemplate = tNow;
       if (!templateStillReviewed(campaign, tNow)) {
         await pauseForTemplateChange(ctx, campaign, tNow);
         await requeueClaim(ctx, recipient!);
@@ -299,7 +302,7 @@ export const prepare = internalMutation({
     } else if (args.content.type === "reaction") {
       body = args.content.emoji;
     } else {
-      templateDoc = await ctx.db.get(args.content.templateId);
+      templateDoc = campaignTemplate?._id === args.content.templateId ? campaignTemplate : await ctx.db.get(args.content.templateId);
       if (!templateDoc) {
         problem = { code: "no_template", message: "القالب غير موجود", status: "failed" };
       } else {
@@ -328,19 +331,7 @@ export const prepare = internalMutation({
     if (!problem && recipient && !guestNow) {
       problem = { code: "guest_changed", message: GUEST_CHANGED, status: "blocked" };
     }
-    // Duplicate rule for live sends (campaign rows and manual template sends).
-    if (!problem && guard.allowed && templateDoc && !isTest && !args.duplicateConfirmed) {
-      const guest = recipient ? guestNow : await ctx.db.query("guests").withIndex("by_phone", (q) => q.eq("phone", convPhone)).unique();
-      const el = await sendEligibility(ctx, {
-        phone: convPhone,
-        template: templateDoc,
-        guest,
-        stage: "dispatch",
-        excludeRecipientId: recipient?._id,
-        waiveMessageIds: waiverFor(recipient, args.attemptId),
-      });
-      if (!el.ok) problem = { code: el.code, message: errorArabic(el.code)!, status: "blocked" };
-    }
+    // The duplicate rule for live sends runs at the gate (beginDispatch), right before the fetch.
 
     const status = !guard.allowed ? "blocked" : problem ? problem.status : "queued";
     const errorCode = !guard.allowed ? "blocked" : problem?.code;
@@ -395,7 +386,7 @@ export const prepare = internalMutation({
     }
     await addEvent(ctx, messageId, status, "local", { errorCode, errorMessage });
     // A queued message moves the ticks when it is recorded (record syncs); one refused here does now.
-    if (status !== "queued") await syncPhoneTicks(ctx, convPhone, { guests: !!templateDoc });
+    if (status !== "queued") await syncPhoneTicks(ctx, convPhone, { guests: templateDoc?.purpose === "invitation" });
 
     if (recipient) {
       if (status === "queued") {
@@ -443,7 +434,7 @@ export const beginDispatch = internalMutation({
     ): Promise<{ ok: false; code: string; message: string }> => {
       await ctx.db.patch(messageId, { status: "blocked", errorCode: code, errorMessage: reason, statusAt: now });
       await addEvent(ctx, messageId, "blocked", "local", { errorCode: code, errorMessage: reason });
-      await syncPhoneTicks(ctx, msg.phone, { guests: !!msg.templateId });
+      await syncPhoneTicks(ctx, msg.phone, { guests: isInvitationMessage(msg) });
       if (recipient && recipientTo !== "untouched" && claimHolds(recipient, msg.attemptId, messageId)) {
         if (recipientTo === "queued") {
           await requeueClaim(ctx, recipient);
@@ -618,34 +609,38 @@ export const record = internalMutation({
     // The recipient row follows only if it is still this attempt's claim.
     const r = msg.recipientId ? await ctx.db.get(msg.recipientId) : null;
     const recipientStatusBefore = r?.status;
+    // The row as this mutation leaves it (followed here, not read again).
+    let row = r;
     // A resend approval covered exactly this attempt: it is used up now, whatever the outcome.
     if (r && r.resendWaiverAttempt && r.resendWaiverAttempt === msg.attemptId) {
       await ctx.db.patch(r._id, { resendWaiver: undefined, resendWaiverAttempt: undefined });
     }
     if (r && claimHolds(r, msg.attemptId, msg._id)) {
-      if (a.outcome === "accepted") {
-        await ctx.db.patch(r._id, { status: "sent", waMessageId: a.waMessageId, sentAt: now, errorCode: undefined, errorMessage: undefined, updatedAt: now });
-      } else if (a.outcome === "rejected") {
-        await ctx.db.patch(r._id, { status: "failed", errorCode: a.errorCode, errorMessage: a.errorMessage, failedAt: now, updatedAt: now });
-      } else {
-        await ctx.db.patch(r._id, { status: "uncertain", errorCode: a.errorCode, errorMessage: a.errorMessage, updatedAt: now });
-      }
+      const patch: Partial<Doc<"campaignRecipients">> =
+        a.outcome === "accepted"
+          ? { status: "sent", waMessageId: a.waMessageId, sentAt: now, errorCode: undefined, errorMessage: undefined, updatedAt: now }
+          : a.outcome === "rejected"
+            ? { status: "failed", errorCode: a.errorCode, errorMessage: a.errorMessage, failedAt: now, updatedAt: now }
+            : { status: "uncertain", errorCode: a.errorCode, errorMessage: a.errorMessage, updatedAt: now };
+      await ctx.db.patch(r._id, patch);
+      row = { ...r, ...patch };
     }
 
     // Invitation accepted => mark the guest. Never for test sends (stored on the message from the
     // campaign row / test send / test mode at prepare time). Campaign sends use the row's guestId.
     if (a.outcome === "accepted" && !msg.isTest && !a.isTestSend && msg.templateId) {
-      const t = await ctx.db.get(msg.templateId);
-      if (t?.purpose === "invitation" || isSentPurpose(t?.purpose)) {
+      // The purpose as stamped at dispatch (the template itself is not read again).
+      const purpose = msg.templatePurpose ?? (await ctx.db.get(msg.templateId))?.purpose;
+      if (purpose === "invitation" || isSentPurpose(purpose)) {
         const guest = r
           ? await ctx.db.get(r.guestId)
           : await ctx.db
               .query("guests")
               .withIndex("by_phone", (q) => q.eq("phone", msg.phone))
               .unique();
-        if (isSentPurpose(t?.purpose)) {
+        if (isSentPurpose(purpose)) {
           // The two later message types have their own marks (sheet columns of their own).
-          if (guest && (await markAccepted(ctx, guest, t.purpose, now)) && !guest.isTest) await markMirrorDirty(ctx);
+          if (guest && (await markAccepted(ctx, guest, purpose, now)) && !guest.isTest) await markMirrorDirty(ctx);
         } else if (guest && guest.invitationSentAt === undefined) {
           await ctx.db.patch(guest._id, { invitationSentAt: now, updatedAt: now });
           if (!guest.isTest) await markMirrorDirty(ctx);
@@ -666,19 +661,22 @@ export const record = internalMutation({
         const m = (await ctx.db.get(a.messageId))!;
         const ns = nextStatus(m.status, incoming);
         if (ns) await ctx.db.patch(a.messageId, { status: ns, statusAt: e.at, errorCode: e.errorCode ?? m.errorCode, errorMessage: e.errorMessage ?? m.errorMessage });
-        if (r) {
-          const rr = (await ctx.db.get(r._id))!;
+        if (row) {
+          const rr = row;
           const rs = nextStatus(rr.status, incoming);
-          if (rs) await ctx.db.patch(rr._id, { status: rs, updatedAt: now, errorCode: e.errorCode ?? rr.errorCode, errorMessage: e.errorMessage ?? rr.errorMessage });
+          if (rs) {
+            const patch = { status: rs, updatedAt: now, errorCode: e.errorCode ?? rr.errorCode, errorMessage: e.errorMessage ?? rr.errorMessage };
+            await ctx.db.patch(rr._id, patch);
+            row = { ...rr, ...patch };
+          }
         }
       }
     }
 
-    await syncPhoneTicks(ctx, msg.phone, { guests: !!msg.templateId });
+    await syncPhoneTicks(ctx, msg.phone, { guests: isInvitationMessage(msg) });
     // The campaign's counts move with this one row (re-reading every row per send was the cost).
-    if (r && recipientStatusBefore) {
-      const after = (await ctx.db.get(r._id))?.status;
-      if (after) await adjustCampaignCounts(ctx, r.campaignId, recipientStatusBefore, after);
+    if (r && recipientStatusBefore && row) {
+      await adjustCampaignCounts(ctx, r.campaignId, recipientStatusBefore, row.status);
     } else if (msg.campaignId) {
       await recountCampaign(ctx, msg.campaignId);
     }

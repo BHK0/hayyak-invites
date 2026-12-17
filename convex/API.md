@@ -22,7 +22,7 @@ Conventions
 - `sync.guests({ since? })` (staff), `sync.inbox({ since? })` (any inbox access, in scope) and
   `sync.recipients({ campaignId, since? })` (staff) answer `{ full, rows, gone, cursor, key? }`: no `since` (or one
   older than 6 days) = the whole list; otherwise only the rows changed since then, and the ids to drop. Ask next
-  with `since = cursor` (it stays 10 s behind, so a write that started earlier is never missed). `key` (inbox) names
+  with `since = cursor` (it stays 5 s behind, so a write that started earlier is never missed). `key` (inbox) names
   what the caller may see; when it changes, start over.
 - `sync.meta({})` (any inbox access): `{ role, mine, owners, testNumbers, testMode, testModeSettling }`, joined with
   the rows in the app (owner names, test-number badge, chips).
@@ -32,6 +32,34 @@ Conventions
   `dashboard.get`, `inbox.overview` and `campaigns.recipients` stay (same answers) but the app no longer uses them.
 - Stored ticks carry the message ids they come from; a status update moves them from that one message
   (`syncTicksForStatus`), reading the number's history only when they cannot prove the answer.
+
+## Reading only what matters (sends, sheet, lists)
+
+- **Duplicate rule** (`lib/eligibility.ts`): reads only the attempts that can matter, through indexes — for an invitation the
+  number's (and the guest's) invitation messages and invitation recipient rows, otherwise this template's. Every template
+  message carries `templatePurpose` (send.ts writes it). Recipient rows now copy their campaign's `templateId`, `purpose` and
+  test flag (`testCampaign`) at start; older rows are resolved through the campaign until
+  `campaigns.copyCampaignOntoRows` (internal, one page per call, repeat with the returned cursor) has copied them.
+  The rule runs once per send, at the gate (`beginDispatch`); `prepare` no longer runs it as well.
+- **Stored ticks**: the chat line is decided by the newest message alone (unless it is a reaction); the invitation tick by
+  the number's invitation messages only (`newest` = the newest invitation). A template's purpose change no longer
+  recomputes ticks (each message keeps the purpose it was sent with).
+- **Sheet mirror**: its bookkeeping moved from `settings` to `mirrorState` (so the settings row no longer changes on each
+  run); `mirrorRows` keeps what each run wrote (per row: phone, row hash, place-in-sort hash). A run then reads only the
+  guests changed since the last one plus the rows edited by hand, and writes only rows that differ. A new or removed
+  guest, a changed category/order/name, a sheet sorted by hand, a failed run, `syncNow`, `dryRun` and `verifyMirror` are
+  full runs (as every run used to be). `sheet.status` no longer returns `guestCount` (the app counts its synced guests).
+- **`settings.get`** → `account` holds only `phone` (all the app shows); the full account state is **`settings.account({})`**.
+  The unprocessed webhook-failure count reads only unprocessed rows (index).
+- **`settings.assignees`** no longer returns `guestCount`; the app counts each owner's guests from its synced guest list.
+- **`sync.recipients`** rows no longer carry `name` (it read the guest per row and re-ran on every guest change); the app
+  joins the guest's current name from its synced guests, falling back to `renderedName`.
+- **`campaigns.list`** no longer reads the counts rows (they change with every send and receipt); **`campaigns.counts({})`**
+  returns `{ campaignId, counts }[]` and the app joins them.
+- Webhooks read our display number only for the account changes checked against it, and write a message's pricing once.
+- Sign-in: the access token lives one hour (the library default was one minute, so every open tab refreshed its session
+  every minute). Permissions are still checked against the allowlist on every call.
+- `convex/tests/readBudget.test.ts` measures what each step of a send reads and fails if it grows back.
 
 ## Campaign counts and failures split (cheaper while sending)
 

@@ -79,6 +79,81 @@ const ORDER: PriorSend[] = ["none", "pending", "maybe", "sent"];
 
 export type PriorResult = { prior: PriorSend; otherInvitation: boolean };
 
+/**
+ * The attempts that can matter, read through indexes: for an invitation every invitation of this number
+ * (and of the guest at other numbers); otherwise this template's attempts to this number. Every template
+ * message carries its purpose (send.ts writes it), so nothing else of the number's history is read.
+ */
+async function attemptsFor(ctx: QueryCtx, phone: string, template: Doc<"templates">, guest: Doc<"guests"> | null | undefined) {
+  if (template.purpose !== "invitation") {
+    return await ctx.db
+      .query("messages")
+      .withIndex("by_phone_template", (q) => q.eq("phone", phone).eq("templateId", template._id))
+      .collect();
+  }
+  const out = await ctx.db
+    .query("messages")
+    .withIndex("by_phone_purpose", (q) => q.eq("phone", phone).eq("templatePurpose", "invitation"))
+    .collect();
+  if (guest) {
+    // The guest's invitations to OTHER numbers (those to this number were read just above).
+    const g = guest._id;
+    out.push(
+      ...(await ctx.db
+        .query("messages")
+        .withIndex("by_guest_purpose", (q) => q.eq("guestId", g).eq("templatePurpose", "invitation").lt("phone", phone))
+        .collect()),
+      ...(await ctx.db
+        .query("messages")
+        .withIndex("by_guest_purpose", (q) => q.eq("guestId", g).eq("templatePurpose", "invitation").gt("phone", phone))
+        .collect()),
+    );
+  }
+  return out;
+}
+
+/**
+ * The recipient rows that can matter: rows of this template (an invitation: of any invitation), plus older
+ * rows that do not carry their campaign's template yet (resolved through the campaign by the caller).
+ */
+async function rowsFor(ctx: QueryCtx, phone: string, template: Doc<"templates">, guest: Doc<"guests"> | null | undefined) {
+  if (template.purpose !== "invitation") {
+    const rows = [];
+    for (const t of [template._id, undefined]) {
+      rows.push(
+        ...(await ctx.db
+          .query("campaignRecipients")
+          .withIndex("by_phone_template", (q) => q.eq("phone", phone).eq("templateId", t))
+          .collect()),
+      );
+    }
+    return rows;
+  }
+  const rows = [];
+  for (const p of ["invitation", undefined] as const) {
+    rows.push(
+      ...(await ctx.db
+        .query("campaignRecipients")
+        .withIndex("by_phone_purpose", (q) => q.eq("phone", phone).eq("purpose", p))
+        .collect()),
+    );
+    if (guest) {
+      const g = guest._id;
+      rows.push(
+        ...(await ctx.db
+          .query("campaignRecipients")
+          .withIndex("by_guest_purpose", (q) => q.eq("guestId", g).eq("purpose", p).lt("phone", phone))
+          .collect()),
+        ...(await ctx.db
+          .query("campaignRecipients")
+          .withIndex("by_guest_purpose", (q) => q.eq("guestId", g).eq("purpose", p).gt("phone", phone))
+          .collect()),
+      );
+    }
+  }
+  return rows;
+}
+
 export async function priorSend(
   ctx: QueryCtx,
   args: {
@@ -94,13 +169,6 @@ export async function priorSend(
 ): Promise<PriorResult> {
   const invitation = args.template.purpose === "invitation";
   const cache = args.cache ?? new Map();
-  const templates = new Map<string, Doc<"templates"> | null>();
-  const purposeOf = async (m: Doc<"messages">) => {
-    if (m.templatePurpose) return m.templatePurpose;
-    if (!m.templateId) return undefined;
-    if (!templates.has(m.templateId)) templates.set(m.templateId, await ctx.db.get(m.templateId));
-    return templates.get(m.templateId)?.purpose;
-  };
   const campaignOf = async (id: Id<"campaigns">) => {
     if (!cache.has(id)) cache.set(id, await ctx.db.get(id));
     return cache.get(id) ?? null;
@@ -112,61 +180,19 @@ export async function priorSend(
   };
 
   // Attempts: by phone, and for invitations also by guest.
-  const msgs = await ctx.db
-    .query("messages")
-    .withIndex("by_phone", (q) => q.eq("phone", args.phone))
-    .collect();
-  if (invitation && args.guest) {
-    // The guest's attempts to OTHER numbers (those to this number were read just above).
-    const g = args.guest._id;
-    const other = [
-      ...(await ctx.db
-        .query("messages")
-        .withIndex("by_guest_phone", (q) => q.eq("guestId", g).lt("phone", args.phone))
-        .collect()),
-      ...(await ctx.db
-        .query("messages")
-        .withIndex("by_guest_phone", (q) => q.eq("guestId", g).gt("phone", args.phone))
-        .collect()),
-    ];
-    for (const m of other) if (!msgs.some((x) => x._id === m._id)) msgs.push(m);
-  }
   const waived = new Set(args.waiveMessageIds ?? []);
-  for (const m of msgs) {
+  for (const m of await attemptsFor(ctx, args.phone, args.template, args.guest)) {
     if (m._id === args.excludeMessageId || waived.has(m._id)) continue;
     if (m.direction !== "out" || !m.templateId || m.isTest) continue;
-    if (m.campaignId) {
-      const c = await campaignOf(m.campaignId);
-      if (c?.testMode) continue; // older rows without the isTest flag
-    }
-    const sameTemplate = m.templateId === args.template._id;
-    const matches = invitation ? (await purposeOf(m)) === "invitation" : sameTemplate;
-    if (!matches) continue;
-    consider(messageCountsAs(m), !sameTemplate);
+    // Rows from before the isTest flag: the campaign says whether it was a test.
+    if (m.isTest === undefined && m.campaignId && (await campaignOf(m.campaignId))?.testMode) continue;
+    consider(messageCountsAs(m), m.templateId !== args.template._id);
   }
 
   // Pending recipient rows (queued, or claimed and not yet handed over) in non-test campaigns.
-  const rows = await ctx.db
-    .query("campaignRecipients")
-    .withIndex("by_phone", (q) => q.eq("phone", args.phone))
-    .collect();
-  if (invitation && args.guest) {
-    const g = args.guest._id;
-    const other = [
-      ...(await ctx.db
-        .query("campaignRecipients")
-        .withIndex("by_guest_phone", (q) => q.eq("guestId", g).lt("phone", args.phone))
-        .collect()),
-      ...(await ctx.db
-        .query("campaignRecipients")
-        .withIndex("by_guest_phone", (q) => q.eq("guestId", g).gt("phone", args.phone))
-        .collect()),
-    ];
-    for (const r of other) if (!rows.some((x) => x._id === r._id)) rows.push(r);
-  }
-  for (const r of rows) {
+  for (const r of await rowsFor(ctx, args.phone, args.template, args.guest)) {
     if (r._id === args.excludeRecipientId) continue;
-    const c = await campaignOf(r.campaignId);
+    const c = r.templateId !== undefined ? { templateId: r.templateId, purpose: r.purpose, testMode: r.testCampaign } : await campaignOf(r.campaignId);
     if (!c || c.testMode) continue;
     const sameTemplate = c.templateId === args.template._id;
     if (!(invitation ? c.purpose === "invitation" : sameTemplate)) continue;

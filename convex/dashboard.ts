@@ -1,5 +1,5 @@
 import { query } from "./_generated/server";
-import { guestInviteTick, invitationTemplateIds } from "./lib/ticks";
+import { guestInviteTick } from "./lib/ticks";
 import { requireStaff } from "./lib/access";
 import { dashboardStats } from "./lib/listViews";
 import type { Id } from "./_generated/dataModel";
@@ -15,10 +15,8 @@ export const get = query({
 
     // The latest real invitation's delivery per guest: stored on the guest (lib/ticks.ts), so this live
     // query never reads message history.
-    let inv: Promise<Set<string>> | undefined;
-    const invitation = () => (inv ??= invitationTemplateIds(ctx));
     const delivered = new Map<string, boolean>();
-    for (const g of guests) delivered.set(g._id, (await guestInviteTick(ctx, g, invitation)).liveDelivered);
+    for (const g of guests) delivered.set(g._id, (await guestInviteTick(ctx, g)).liveDelivered);
 
     const owners = await listAssignees(ctx);
     const stats = dashboardStats(

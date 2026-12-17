@@ -13,13 +13,21 @@ import {
   buildMirrorRows,
   categoriesAreBlocks,
   COL,
+  decodeWritten,
   diffCells,
+  encodeWritten,
   FIRST_DATA_ROW,
   LAST_COLUMN,
   lastUsedRow,
+  planDelta,
   planTicks,
+  positionHash,
+  rowHash,
+  rowSignature,
+  rowsWithGuests,
   SHEET_TAB,
   withTickPlan,
+  writtenFrom,
   type MirrorGuest,
   type MirrorRow,
 } from "./lib/mirror";
@@ -28,7 +36,7 @@ import { parseImportRows } from "./lib/sheetImport";
 import { ownerAssigner } from "./lib/assignees";
 import { blockQueuedRows } from "./guests";
 import type { Doc } from "./_generated/dataModel";
-import { audit, defaultSettings, ensureSettings, markMirrorDirty, readSettings } from "./lib/store";
+import { audit, defaultSettings, ensureMirrorState, ensureSettings, markMirrorDirty, readMirrorState, readSettings } from "./lib/store";
 
 function sheetId(): string {
   const id = process.env.SHEET_ID;
@@ -63,20 +71,17 @@ export const status = query({
   handler: async (ctx) => {
     await requireStaff(ctx);
     const s = (await readSettings(ctx)) ?? defaultSettings();
-    const guests = await ctx.db
-      .query("guests")
-      .withIndex("by_isTest", (q) => q.eq("isTest", false))
-      .collect();
+    // The bookkeeping lives in mirrorState (legacy values on the settings row until the first run).
+    const m = await readMirrorState(ctx);
     return {
       configured: sheetsConfigured(),
       mirrorEnabled: s.mirrorEnabled,
-      mirrorDirty: s.mirrorDirty,
-      mirrorScheduledFor: s.mirrorScheduledFor,
-      lastMirrorAt: s.lastMirrorAt,
-      lastMirrorError: s.lastMirrorError,
-      lastMirrorChangedCells: s.lastMirrorChangedCells,
+      mirrorDirty: m ? m.dirty : (s.mirrorDirty ?? false),
+      mirrorScheduledFor: m ? m.scheduledFor : s.mirrorScheduledFor,
+      lastMirrorAt: m ? m.lastAt : s.lastMirrorAt,
+      lastMirrorError: m ? m.lastError : s.lastMirrorError,
+      lastMirrorChangedCells: m ? m.lastChangedCells : s.lastMirrorChangedCells,
       importedAt: s.importedAt,
-      guestCount: guests.length,
     };
   },
 });
@@ -86,7 +91,11 @@ export const setMirrorEnabled = mutation({
   handler: async (ctx, { on }) => {
     const me = await requireAdmin(ctx);
     const s = await ensureSettings(ctx);
-    await ctx.db.patch(s._id, { mirrorEnabled: on, mirrorScheduledFor: on ? s.mirrorScheduledFor : undefined });
+    await ctx.db.patch(s._id, { mirrorEnabled: on });
+    if (!on) {
+      const m = await ensureMirrorState(ctx);
+      if (m.scheduledFor !== undefined) await ctx.db.patch(m._id, { scheduledFor: undefined });
+    }
     await audit(ctx, me.email, on ? "mirror.on" : "mirror.off", on ? "تفعيل مزامنة الجدول" : "إيقاف مزامنة الجدول");
     if (on) await markMirrorDirty(ctx);
     return null;
@@ -95,68 +104,185 @@ export const setMirrorEnabled = mutation({
 
 // ---------------- mirror ----------------
 
-/** Snapshot the guests for a mirror run. A real run also clears the dirty flag first, so edits made during the run re-mark it. */
+function mirrorGuest(g: Doc<"guests">) {
+  return {
+    id: g._id,
+    name: g.name,
+    phone: g.phone,
+    category: g.category,
+    greetingName: g.greetingName,
+    notes: g.notes,
+    rsvp: g.rsvp,
+    invitationSentAt: g.invitationSentAt,
+    rsvpSentAt: g.rsvpSentAt,
+    rsvpSentManually: g.rsvpSentManually,
+    rsvpSheetUntick: g.rsvpSheetUntick,
+    reminderSentAt: g.reminderSentAt,
+    reminderSentManually: g.reminderSentManually,
+    reminderSheetUntick: g.reminderSheetUntick,
+    order: g.order,
+    isTest: g.isTest,
+  };
+}
+type SnapGuest = ReturnType<typeof mirrorGuest>;
+
+/** Changes this close to a run's start may still be committing: the next run looks at them again. */
+const MIRROR_MARGIN_MS = 10_000;
+/** A delta run needs every deletion since its cursor (tombstones are kept 8 days). */
+const MIRROR_MAX_DELTA_MS = 6 * 24 * 60 * 60 * 1000;
+
+/**
+ * Snapshot for a mirror run. A real run also clears the dirty flag first, so edits made during the run
+ * re-mark it. A delta snapshot holds only the guests changed since the last run and what that run wrote;
+ * a full one holds every guest.
+ */
 export const beginMirror = internalMutation({
-  args: { dryRun: v.boolean() },
-  handler: async (ctx, { dryRun }) => {
+  args: { dryRun: v.boolean(), full: v.optional(v.boolean()) },
+  handler: async (ctx, { dryRun, full }) => {
     const s = await ensureSettings(ctx);
-    if (!dryRun) await ctx.db.patch(s._id, { mirrorDirty: false, mirrorScheduledFor: undefined });
+    const m = dryRun ? await readMirrorState(ctx) : await ensureMirrorState(ctx);
+    if (!dryRun && m) await ctx.db.patch(m._id, { dirty: false, scheduledFor: undefined });
+    const now = Date.now();
+    const cursor = now - MIRROR_MARGIN_MS;
+    const since = m?.cursor;
+    const written = since !== undefined && !full ? await ctx.db.query("mirrorRows").first() : null;
+    const deleted =
+      since !== undefined &&
+      (await ctx.db
+        .query("syncTombstones")
+        .withIndex("by_table_syncAt", (q) => q.eq("table", "guests").gt("syncAt", since))
+        .first()) !== null;
+    if (written && since !== undefined && now - since < MIRROR_MAX_DELTA_MS && !deleted) {
+      const changed = await ctx.db
+        .query("guests")
+        .withIndex("by_syncAt", (q) => q.gt("syncAt", since))
+        .collect();
+      return { enabled: s.mirrorEnabled, mode: "delta" as const, guests: changed.filter((g) => !g.isTest).map(mirrorGuest), written: written.rows, cursor };
+    }
     const guests = await ctx.db
       .query("guests")
       .withIndex("by_isTest", (q) => q.eq("isTest", false))
       .collect();
-    return {
-      enabled: s.mirrorEnabled,
-      guests: guests.map((g) => ({
-        id: g._id,
-        name: g.name,
-        phone: g.phone,
-        category: g.category,
-        greetingName: g.greetingName,
-        notes: g.notes,
-        rsvp: g.rsvp,
-        invitationSentAt: g.invitationSentAt,
-        rsvpSentAt: g.rsvpSentAt,
-        rsvpSentManually: g.rsvpSentManually,
-        rsvpSheetUntick: g.rsvpSheetUntick,
-        reminderSentAt: g.reminderSentAt,
-        reminderSentManually: g.reminderSentManually,
-        reminderSheetUntick: g.reminderSheetUntick,
-        order: g.order,
-        isTest: g.isTest,
-      })),
-    };
+    return { enabled: s.mirrorEnabled, mode: "full" as const, guests: guests.map(mirrorGuest), written: "", cursor };
+  },
+});
+
+/** The guests of these numbers (non-test), for a delta run's rows edited by hand. */
+export const guestsByPhones = internalQuery({
+  args: { phones: v.array(v.string()) },
+  handler: async (ctx, { phones }) => {
+    const out: SnapGuest[] = [];
+    for (const phone of phones) {
+      const g = await ctx.db
+        .query("guests")
+        .withIndex("by_phone", (q) => q.eq("phone", phone))
+        .unique();
+      if (g && !g.isTest) out.push(mirrorGuest(g));
+    }
+    return out;
   },
 });
 
 export const finishMirror = internalMutation({
-  args: { error: v.optional(v.string()), changedCells: v.optional(v.number()) },
-  handler: async (ctx, { error, changedCells }) => {
-    const s = await ensureSettings(ctx);
+  args: {
+    error: v.optional(v.string()),
+    changedCells: v.optional(v.number()),
+    /** What this run left in the sheet, and the cursor it read up to (a dry or failed run stores nothing). */
+    written: v.optional(v.string()),
+    cursor: v.optional(v.number()),
+  },
+  handler: async (ctx, { error, changedCells, written, cursor }) => {
+    const m = await ensureMirrorState(ctx);
     if (error) {
-      await ctx.db.patch(s._id, { lastMirrorError: error, mirrorDirty: true });
-    } else {
-      await ctx.db.patch(s._id, { lastMirrorAt: Date.now(), lastMirrorError: undefined, lastMirrorChangedCells: changedCells });
+      // What the sheet holds now is unknown: the next run is a full one.
+      await ctx.db.patch(m._id, { lastError: error, dirty: true, cursor: undefined });
+      return;
     }
+    await ctx.db.patch(m._id, { lastAt: Date.now(), lastError: undefined, lastChangedCells: changedCells, ...(cursor !== undefined && written !== undefined ? { cursor } : {}) });
+    if (written === undefined) return;
+    const row = await ctx.db.query("mirrorRows").first();
+    if (!row) await ctx.db.insert("mirrorRows", { rows: written });
+    else if (row.rows !== written) await ctx.db.patch(row._id, { rows: written });
   },
 });
 
 type MirrorOutcome = { changedCells: number; rows: number; written: boolean };
+type MirrorResult = MirrorOutcome & { skipped?: string; state?: { written: string; cursor: number } };
+type Snap = { enabled: boolean; mode: "delta" | "full"; guests: SnapGuest[]; written: string; cursor: number };
+type Cell = string | number | boolean | null | undefined;
 
-async function mirrorCore(ctx: ActionCtx, opts: { dryRun: boolean; requireEnabled: boolean }): Promise<MirrorOutcome & { skipped?: string }> {
-  const snap = await ctx.runMutation(internal.sheet.beginMirror, { dryRun: opts.dryRun });
+/**
+ * A delta run: look again only at the guests changed since the last run and the rows edited by hand
+ * since, and write only the rows that differ. Null when it has to be a full run (lib/mirror.ts planDelta).
+ */
+async function deltaMirror(ctx: ActionCtx, id: string, current: Cell[][], snap: Snap, dryRun: boolean): Promise<MirrorResult | null> {
+  const written = decodeWritten(snap.written);
+  const plan = planDelta(current, written, snap.guests);
+  if ("full" in plan) return null;
+  const known = new Map(snap.guests.map((g) => [g.phone, g]));
+  const missing = plan.edited.filter((p) => !known.has(p));
+  if (missing.length > 0) for (const g of await ctx.runQuery(internal.sheet.guestsByPhones, { phones: missing })) known.set(g.phone, g);
+  // A row edited by hand whose guest is gone (or is now a test guest): a full run sorts it out.
+  if (plan.edited.some((p) => !known.has(p))) return null;
+  const rowsOf = (gs: SnapGuest[]) => gs.map((g) => current[plan.rowOf.get(g.phone)!] ?? []);
+  let guests = [...known.values()];
+  const ticks = planTicks(rowsOf(guests), guests);
+  guests = withTickPlan(guests, ticks);
+  if (!dryRun && ticks.adopt.length + ticks.release.length > 0) {
+    await ctx.runMutation(internal.sheet.applySheetTicks, ticks);
+    guests = await ctx.runQuery(internal.sheet.guestsByPhones, { phones: guests.map((g) => g.phone) });
+    if (guests.length !== known.size) return null;
+  }
+  const byPhone = new Map(written.map((w, i) => [w.phone, i]));
+  const ranges: Parameters<typeof writeValuesRaw>[1] = [];
+  let changedCells = 0;
+  for (const g of guests) {
+    // planDelta checked that the guest keeps its place: only the row's cells can change.
+    if (positionHash(g) !== written[byPhone.get(g.phone)!].pos) return null;
+    const i = plan.rowOf.get(g.phone)!;
+    const row = buildMirrorRows([g])[0];
+    const diff = diffCells([current[i] ?? []], [row]);
+    written[byPhone.get(g.phone)!] = { ...written[byPhone.get(g.phone)!], row: rowHash(rowSignature(row)) };
+    if (diff === 0) continue;
+    changedCells += diff;
+    const r = FIRST_DATA_ROW + i;
+    const b = blocks([row]);
+    ranges.push(
+      { range: a1(SHEET_TAB, `B${r}:G${r}`), values: b.BG },
+      { range: a1(SHEET_TAB, `I${r}:J${r}`), values: b.IJ },
+      { range: a1(SHEET_TAB, `L${r}:M${r}`), values: b.LM },
+    );
+  }
+  if (dryRun) return { changedCells, rows: written.length, written: false };
+  if (ranges.length > 0) await writeValuesRaw(id, ranges);
+  const withdrawn = guests.filter((g) => g.rsvpSheetUntick || g.reminderSheetUntick).map((g) => g.id);
+  if (withdrawn.length > 0) await ctx.runMutation(internal.sheet.clearSheetUnticks, { ids: withdrawn });
+  return { changedCells, rows: written.length, written: changedCells > 0, state: { written: encodeWritten(written), cursor: snap.cursor } };
+}
+
+async function mirrorCore(ctx: ActionCtx, opts: { dryRun: boolean; requireEnabled: boolean; full?: boolean }): Promise<MirrorResult> {
+  let snap: Snap = await ctx.runMutation(internal.sheet.beginMirror, { dryRun: opts.dryRun, full: opts.full });
   if (opts.requireEnabled && !snap.enabled) return { changedCells: 0, rows: 0, written: false, skipped: "disabled" };
   const id = sheetId();
   await requireLayout(id);
   const current = await readValues(id, a1(SHEET_TAB, DATA_RANGE));
+  if (snap.mode === "delta") {
+    const r = await deltaMirror(ctx, id, current, snap, opts.dryRun);
+    if (r) return r;
+    snap = await ctx.runMutation(internal.sheet.beginMirror, { dryRun: true, full: true });
+  }
   // The two later "sent" columns can be ticked by hand: those ticks are taken over before anything is written.
   const plan = planTicks(current, snap.guests);
   let guests: MirrorGuest[] = withTickPlan(snap.guests, plan);
+  let cursor = snap.cursor;
   if (!opts.dryRun && plan.adopt.length + plan.release.length > 0) {
     await ctx.runMutation(internal.sheet.applySheetTicks, plan);
-    guests = (await ctx.runMutation(internal.sheet.beginMirror, { dryRun: true })).guests;
+    const again = await ctx.runMutation(internal.sheet.beginMirror, { dryRun: true, full: true });
+    guests = again.guests;
+    cursor = again.cursor;
   }
-  const desired: MirrorRow[] = buildMirrorRows(guests);
+  const sorted = rowsWithGuests(guests);
+  const desired: MirrorRow[] = sorted.map((x) => x.row);
   const changedCells = diffCells(current, desired);
   const n = desired.length;
   if (opts.dryRun) return { changedCells, rows: n, written: false };
@@ -184,7 +310,7 @@ async function mirrorCore(ctx: ActionCtx, opts: { dryRun: boolean; requireEnable
   // The ticks the app withdrew (a message WhatsApp reported as failed) are out of the sheet now.
   const withdrawn = snap.guests.filter((g) => g.rsvpSheetUntick || g.reminderSheetUntick).map((g) => g.id);
   if (withdrawn.length > 0) await ctx.runMutation(internal.sheet.clearSheetUnticks, { ids: withdrawn });
-  return { changedCells, rows: n, written: changedCells > 0 };
+  return { changedCells, rows: n, written: changedCells > 0, state: { written: encodeWritten(writtenFrom(sorted)), cursor } };
 }
 
 const vTick = v.object({ phone: v.string(), purpose: v.union(v.literal("rsvp"), v.literal("reminder")) });
@@ -244,8 +370,8 @@ export const runMirror = internalAction({
   handler: async (ctx) => {
     try {
       const r = await mirrorCore(ctx, { dryRun: false, requireEnabled: true });
-      if (!r.skipped) await ctx.runMutation(internal.sheet.finishMirror, { changedCells: r.changedCells });
-      return r;
+      if (!r.skipped) await ctx.runMutation(internal.sheet.finishMirror, { changedCells: r.changedCells, ...r.state });
+      return { changedCells: r.changedCells, rows: r.rows, written: r.written, skipped: r.skipped };
     } catch (e) {
       await ctx.runMutation(internal.sheet.finishMirror, { error: errText(e) });
       return { error: errText(e) };
@@ -260,8 +386,9 @@ export const syncNow = action({
     const st = await ctx.runQuery(internal.sheet.mirrorEnabledInternal, {});
     if (!st) throw userError("فعّل مزامنة الجدول أولاً");
     try {
-      const r = await mirrorCore(ctx, { dryRun: false, requireEnabled: true });
-      await ctx.runMutation(internal.sheet.finishMirror, { changedCells: r.changedCells });
+      // Asked for by hand: a full run (it also takes over hand ticks anywhere in the sheet).
+      const r = await mirrorCore(ctx, { dryRun: false, requireEnabled: true, full: true });
+      await ctx.runMutation(internal.sheet.finishMirror, { changedCells: r.changedCells, ...r.state });
       return { changedCells: r.changedCells, rows: r.rows, written: r.written };
     } catch (e) {
       await ctx.runMutation(internal.sheet.finishMirror, { error: errText(e) });
@@ -275,7 +402,7 @@ export const dryRun = action({
   handler: async (ctx): Promise<MirrorOutcome> => {
     await requireAdmin(ctx);
     try {
-      const r = await mirrorCore(ctx, { dryRun: true, requireEnabled: false });
+      const r = await mirrorCore(ctx, { dryRun: true, requireEnabled: false, full: true });
       return { changedCells: r.changedCells, rows: r.rows, written: false };
     } catch (e) {
       throw userError(`تعذّرت قراءة الجدول: ${errText(e)}`);
@@ -298,7 +425,7 @@ export const verifyMirror = internalAction({
     const id = sheetId();
     const layout = await tabLayout(id);
     if (layout !== "new") return { layout };
-    const snap = await ctx.runMutation(internal.sheet.beginMirror, { dryRun: true });
+    const snap = await ctx.runMutation(internal.sheet.beginMirror, { dryRun: true, full: true });
     const current = await readValues(id, a1(SHEET_TAB, DATA_RANGE));
     const plan = planTicks(current, snap.guests);
     const desired = buildMirrorRows(withTickPlan(snap.guests, plan));
@@ -338,9 +465,9 @@ export const verifyMirror = internalAction({
 export const mirrorOnceInternal = internalAction({
   args: {},
   handler: async (ctx) => {
-    const r = await mirrorCore(ctx, { dryRun: false, requireEnabled: false });
-    await ctx.runMutation(internal.sheet.finishMirror, { changedCells: r.changedCells });
-    return r;
+    const r = await mirrorCore(ctx, { dryRun: false, requireEnabled: false, full: true });
+    await ctx.runMutation(internal.sheet.finishMirror, { changedCells: r.changedCells, ...r.state });
+    return { changedCells: r.changedCells, rows: r.rows, written: r.written };
   },
 });
 
@@ -513,7 +640,10 @@ export const dirtyAndEnabled = internalQuery({
   args: {},
   handler: async (ctx) => {
     const s = await readSettings(ctx);
-    return !!s && s.mirrorEnabled && s.mirrorDirty && !(s.mirrorScheduledFor && s.mirrorScheduledFor > Date.now());
+    const m = await readMirrorState(ctx);
+    const dirty = m ? m.dirty : !!s?.mirrorDirty;
+    const scheduledFor = m ? m.scheduledFor : s?.mirrorScheduledFor;
+    return !!s && s.mirrorEnabled && dirty && !(scheduledFor && scheduledFor > Date.now());
   },
 });
 

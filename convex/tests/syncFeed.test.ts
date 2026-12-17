@@ -91,4 +91,24 @@ describe("synced copy", () => {
     expect(f.active().map((s) => s.args)).toEqual([{ since: 150 }]);
     expect(feed.getSnapshot()).toHaveLength(25);
   });
+
+  it("rows sent again unchanged (just before a fresh cursor) are no change: no pause, no new cursor", () => {
+    const f = fakeClient();
+    const feed = new SyncFeed<Row>(f.client as never, {} as never, {}, null);
+    let renders = 0;
+    feed.subscribe(() => renders++);
+    f.answer({ full: true, rows: [{ _id: "a", v: 1 }], gone: [], cursor: 100 });
+    const rows = Array.from({ length: 8 }, (_, i) => ({ _id: `r${i}`, v: 1 }));
+    f.answer({ full: false, rows, gone: [], cursor: 150 });
+    expect(f.active().map((s) => s.args)).toEqual([{ since: 150 }]);
+    const before = renders;
+    // the fresh subscription's first answer repeats the same rows (still inside the server's margin)
+    f.answer({ full: false, rows, gone: [], cursor: 151 });
+    f.answer({ full: false, rows, gone: [], cursor: 152 });
+    expect(f.active().map((s) => s.args)).toEqual([{ since: 150 }]);
+    expect(renders).toBe(before);
+    // a real change among them is applied
+    f.answer({ full: false, rows: [...rows.slice(1), { _id: "r0", v: 2 }], gone: [], cursor: 153 });
+    expect(feed.getSnapshot()!.find((r) => r._id === "r0")).toEqual({ _id: "r0", v: 2 });
+  });
 });
