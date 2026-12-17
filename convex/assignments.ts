@@ -4,7 +4,7 @@
 //   npx convex run assignments:applyInitialSplit '{"overwrite":true}' (replaces every non-test guest's owner)
 // Deterministic (sheet order: fixed category order, then `order`) and idempotent. Non-test guests only.
 import { v } from "convex/values";
-import { internalMutation } from "./_generated/server";
+import { internalMutation } from "./functions";
 import type { Doc } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { CATEGORIES } from "./lib/categories";

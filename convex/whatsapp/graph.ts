@@ -2,7 +2,8 @@
 // GET helpers are read-only. createOrEditTemplate writes at Meta and is only reached
 // through the admin action templates.submit.
 import { v } from "convex/values";
-import { internalAction, internalMutation } from "../_generated/server";
+import { internalAction } from "../_generated/server";
+import { internalMutation } from "../functions";
 import { internal } from "../_generated/api";
 import { readMetaPhone } from "../lib/store";
 import { vMetaPhone } from "../schema";

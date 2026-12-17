@@ -110,6 +110,8 @@ describe("every public function checks access", () => {
     "inbox.ts:retryMedia",
     "inbox.ts:react",
     "inbox.ts:setGuestRsvp",
+    "sync.ts:inbox",
+    "sync.ts:meta",
   ].sort();
 
   function publicFunctions() {
@@ -182,5 +184,15 @@ describe("dev-only helpers are inert on production", () => {
     expect(code).not.toMatch(/db\.replace\(/);
     expect(code).not.toMatch(/testMode\s*:/);
     expect(code).toContain('if (!existingSettings) {');
+  });
+});
+
+describe("every write is stamped for the app's synced copies", () => {
+  it("mutations are built from functions.ts, never straight from _generated/server", () => {
+    const offenders = files
+      .filter((f) => f.rel !== "functions.ts")
+      .filter((f) => /import\s*\{[^}]*\b(mutation|internalMutation)\b[^}]*\}\s*from\s*"(\.\.?\/)+_generated\/server"/.test(f.text))
+      .map((f) => f.rel);
+    expect(offenders).toEqual([]);
   });
 });

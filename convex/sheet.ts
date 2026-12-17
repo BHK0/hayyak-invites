@@ -1,7 +1,8 @@
 // Google Sheet import and mirror. Columns A, H and K hold array formulas and are
 // never written or cleared: every write targets B:G, I:J or L:M only (layout: lib/mirror.ts).
 import { v } from "convex/values";
-import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { action, internalAction, internalQuery, query } from "./_generated/server";
+import { internalMutation, mutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { ActionCtx } from "./_generated/server";
 import { requireAdmin, requireStaff } from "./lib/access";

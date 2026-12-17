@@ -14,6 +14,25 @@ Conventions
 - `(admin)` = admin only. Everything else = any allowed user (admin or member).
 - "query" = reactive (`useQuery`); "mutation" = `useMutation`; "action" = `useAction`.
 
+## Synced copies: only what changed (`sync.*`)
+
+- Every write to `guests`, `conversations` and `campaignRecipients` stamps `syncAt` (mutations are built from
+  `convex/functions.ts`, never straight from `_generated/server`; a test enforces it). A delete leaves a row in
+  `syncTombstones` (purged after 8 days by a daily cron).
+- `sync.guests({ since? })` (staff), `sync.inbox({ since? })` (any inbox access, in scope) and
+  `sync.recipients({ campaignId, since? })` (staff) answer `{ full, rows, gone, cursor, key? }`: no `since` (or one
+  older than 6 days) = the whole list; otherwise only the rows changed since then, and the ids to drop. Ask next
+  with `since = cursor` (it stays 10 s behind, so a write that started earlier is never missed). `key` (inbox) names
+  what the caller may see; when it changes, start over.
+- `sync.meta({})` (any inbox access): `{ role, mine, owners, testNumbers, testMode, testModeSettling }`, joined with
+  the rows in the app (owner names, test-number badge, chips).
+- The web app keeps these copies (`src/backend/syncFeed.ts`; the guest list and inbox also in localStorage, cleared
+  on sign-out) and computes the guest list, its chips, the dashboard and the inbox chips from them with the pure
+  functions in `convex/lib/listFilters.ts` and `convex/lib/listViews.ts`. `guests.list`, `guests.counts`,
+  `dashboard.get`, `inbox.overview` and `campaigns.recipients` stay (same answers) but the app no longer uses them.
+- Stored ticks carry the message ids they come from; a status update moves them from that one message
+  (`syncTicksForStatus`), reading the number's history only when they cannot prove the answer.
+
 ## Campaign counts and failures split (cheaper while sending)
 
 - `campaigns.get` no longer carries the failed-row analysis: `retryableFailed`, `notRetryable`, `failedClosedNoResend` and

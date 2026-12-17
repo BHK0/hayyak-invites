@@ -16,4 +16,7 @@ crons.interval("poll phone number status", { minutes: 30 }, internal.whatsapp.gr
 // Claims older than any action can run become uncertain (or definite not-sent), never re-queued.
 crons.interval("sweep stale send claims", { minutes: 5 }, internal.campaigns.sweepStaleClaims, {});
 
+// The app's sync cursors are at most 6 days old; older tombstones are no longer needed.
+crons.daily("purge sync tombstones", { hourUTC: 1, minuteUTC: 10 }, internal.sync.purgeTombstones, {});
+
 export default crons;

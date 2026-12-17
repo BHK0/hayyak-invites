@@ -5,7 +5,7 @@
 // - draft templates: invitation / RSVP / reminder, each only if no template with that purpose exists;
 //   hayyak_test_rsvp only if no template has that name. Drafts are never submitted here.
 // - test guest (isTest): phone from WHATSAPP_TEST_RECIPIENT at run time, only if no guest has that phone.
-import { internalMutation } from "./_generated/server";
+import { internalMutation } from "./functions";
 import type { MutationCtx } from "./_generated/server";
 import { CATEGORIES } from "./lib/categories";
 import { PURPOSE_DRAFTS, TEST_DRAFT, TEST_GUEST_NAME, type DraftSpec } from "./lib/drafts";

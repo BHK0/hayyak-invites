@@ -4,7 +4,7 @@
 //   npx convex run devWebhook:simulate '{"scenario":"all"}'
 // Nothing here sends anything: an auto-reply, if enabled, goes through the send lock.
 import { v } from "convex/values";
-import { internalMutation } from "./_generated/server";
+import { internalMutation } from "./functions";
 import { applyWebhook } from "./whatsapp/webhook";
 import { requireDevTools } from "./lib/devTools";
 import { readMetaPhone } from "./lib/store";

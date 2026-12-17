@@ -1,7 +1,7 @@
 // Applies a verified webhook payload. Called by convex/http.ts only after the
 // X-Hub-Signature-256 check passed.
 import { v } from "convex/values";
-import { internalMutation } from "../_generated/server";
+import { internalMutation } from "../functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
@@ -9,7 +9,7 @@ import { parseWebhook, rsvpFromButton, type InboundMessage, type StatusEvent, ty
 import { nextStatus, normalizeWebhookStatus } from "../lib/status";
 import { mapMetaTemplateStatus } from "../lib/templates";
 import { adjustCampaignCounts, audit, ensureSettings, markMirrorDirty, preview, reactionPreview, readMetaPhone, restorePreview } from "../lib/store";
-import { syncPhoneTicks } from "../lib/ticks";
+import { syncPhoneTicks, syncTicksForStatus } from "../lib/ticks";
 import { isTestModeOn, testRecipientSet } from "../lib/sendGuard";
 import { refreshInvitationMark } from "../lib/invitationMark";
 import { refreshSentMarks } from "../lib/sentMarks";
@@ -273,7 +273,8 @@ async function handleStatus(ctx: MutationCtx, s: StatusEvent) {
     if (s.pricingCategory) patch.pricingCategory = s.pricingCategory;
     if (s.billable !== undefined) patch.billable = s.billable;
     if (Object.keys(patch).length) await ctx.db.patch(msg._id, patch);
-    if (ns) await syncPhoneTicks(ctx, msg.phone, { guests: msg.direction === "out" && !!msg.templateId });
+    // Only this message changed: the stored ticks move from it alone when they can (lib/ticks.ts).
+    if (ns) await syncTicksForStatus(ctx, msg, ns, { guests: msg.direction === "out" && !!msg.templateId });
     // A real template message that failed (or one that turned out delivered after all): the guest's
     // "sent" mark for that message type and the sheet follow.
     if (ns && msg.direction === "out" && msg.templateId && !msg.isTest && (ns === "failed" || msg.status === "failed")) {

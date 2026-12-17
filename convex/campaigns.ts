@@ -1,5 +1,6 @@
 import { v } from "convex/values";
-import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { action, internalAction, internalQuery, query } from "./_generated/server";
+import { internalMutation, mutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -772,8 +773,11 @@ export const sweepStaleClaims = internalMutation({
     for (const c of touched) await maybeFinish(ctx, c);
     // Worker recovery: a running campaign with queued rows and no worker gets one.
     let workersStarted = 0;
-    for (const c of await ctx.db.query("campaigns").collect()) {
-      if (c.status !== "running") continue;
+    // Only running campaigns (index): this cron runs every 5 minutes, busy or not.
+    for (const c of await ctx.db
+      .query("campaigns")
+      .withIndex("by_status", (q) => q.eq("status", "running"))
+      .collect()) {
       const q = await ctx.db
         .query("campaignRecipients")
         .withIndex("by_campaign_status", (x) => x.eq("campaignId", c._id).eq("status", "queued"))

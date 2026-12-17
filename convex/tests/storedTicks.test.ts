@@ -114,8 +114,8 @@ describe("stored ticks", () => {
     await t.mutation(internal.ticks.backfill, {});
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     const [row] = await t.run(async (ctx) => ctx.db.query("guests").collect());
-    expect(row.inviteTick).toEqual({ phone: "966500000001", delivery: "read", liveDelivered: true });
+    expect(row.inviteTick).toMatchObject({ phone: "966500000001", delivery: "read", liveDelivered: true });
     const [conv] = await t.run(async (ctx) => ctx.db.query("conversations").collect());
-    expect(conv.tick).toEqual({ direction: "out", status: "read" });
+    expect(conv.tick).toMatchObject({ direction: "out", status: "read" });
   });
 });

@@ -4,13 +4,24 @@
 // Every value here is recomputed from the messages of ONE phone after a write that can change it
 // (syncPhoneTicks). A row without a stored value (or a guest tick computed for another number) is
 // computed on the fly by the same functions, so the result never depends on the stored copy being there.
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 
 export type InvitationDelivery = "none" | "sending" | "sent" | "delivered" | "read" | "failed" | "uncertain";
 
-export type InviteTick = { phone: string; delivery: InvitationDelivery; liveDelivered: boolean };
-export type ConversationTick = { direction?: "in" | "out"; status?: Doc<"messages">["status"] };
+type Newest = { id: Id<"messages">; at: number };
+export type InviteTick = {
+  phone: string;
+  delivery: InvitationDelivery;
+  liveDelivered: boolean;
+  latestId?: Id<"messages">;
+  liveId?: Id<"messages">;
+  newest?: Newest;
+};
+export type ConversationTick = { direction?: "in" | "out"; status?: Doc<"messages">["status"]; messageId?: Id<"messages">; newest?: Newest };
+
+const newestOf = (newestFirst: Doc<"messages">[]): Newest | undefined =>
+  newestFirst[0] ? { id: newestFirst[0]._id, at: newestFirst[0].createdAt } : undefined;
 
 /** Map a message status to the guest list's invitation delivery state. Pure. */
 export function deliveryOf(status: Doc<"messages">["status"] | undefined): InvitationDelivery {
@@ -35,7 +46,11 @@ const HISTORY = 50;
 const CHAT_LINE = 8;
 
 export async function invitationTemplateIds(ctx: QueryCtx): Promise<Set<string>> {
-  return new Set<string>((await ctx.db.query("templates").collect()).filter((t) => t.purpose === "invitation").map((t) => t._id));
+  const rows = await ctx.db
+    .query("templates")
+    .withIndex("by_purpose", (q) => q.eq("purpose", "invitation"))
+    .collect();
+  return new Set<string>(rows.map((t) => t._id));
 }
 
 async function latestMessages(ctx: QueryCtx, phone: string, n: number) {
@@ -53,7 +68,13 @@ export function inviteTickFrom(phone: string, newestFirst: Doc<"messages">[], in
   const latest = newestFirst.find((m) => isInvitation(m) && m.status !== "blocked");
   // Dashboard: the latest real (non-test) invitation in a live state.
   const live = newestFirst.find((m) => isInvitation(m) && !m.isTest && LIVE_STATUSES.has(m.status));
-  return { phone, delivery: deliveryOf(latest?.status), liveDelivered: live?.status === "delivered" || live?.status === "read" };
+  const tick: InviteTick = { phone, delivery: deliveryOf(latest?.status), liveDelivered: live?.status === "delivered" || live?.status === "read" };
+  if (latest) tick.latestId = latest._id;
+  if (live) tick.liveId = live._id;
+  // Only outgoing templates can move this tick: the newest of them is what it was computed from.
+  const newest = newestOf(newestFirst.filter((m) => m.direction === "out" && !!m.templateId));
+  if (newest) tick.newest = newest;
+  return tick;
 }
 
 /**
@@ -62,14 +83,17 @@ export function inviteTickFrom(phone: string, newestFirst: Doc<"messages">[], in
  * go out is skipped, since the line shows the message before it.
  */
 export function conversationTickFrom(newestFirst: Doc<"messages">[]): ConversationTick {
-  const newest = newestFirst[0];
-  const reacted = newest?.kind === "reaction" && newest.body !== "" && newest.status !== "failed" && newest.status !== "blocked";
+  const top = newestFirst[0];
+  const reacted = top?.kind === "reaction" && top.body !== "" && top.status !== "failed" && top.status !== "blocked";
   const last = reacted ? undefined : newestFirst.slice(0, CHAT_LINE).find((m) => m.kind !== "reaction");
   const tick: ConversationTick = {};
   if (last) {
     tick.direction = last.direction;
     tick.status = last.status;
+    tick.messageId = last._id;
   }
+  const newest = newestOf(newestFirst);
+  if (newest) tick.newest = newest;
   return tick;
 }
 
@@ -127,4 +151,55 @@ export async function syncPhoneTicks(ctx: MutationCtx, phone: string, opts: { gu
   if (guests.length === 0) return;
   const tick = inviteTickFrom(phone, rows, opts.invitation ?? (await invitationTemplateIds(ctx)));
   for (const g of guests) if (!sameTick(g.inviteTick, tick)) await ctx.db.patch(g._id, { inviteTick: tick });
+}
+
+/** Was this message among the ones the stored tick was computed from? */
+function covered(newest: Newest | undefined, m: Doc<"messages">) {
+  return !!newest && (newest.id === m._id || m.createdAt < newest.at);
+}
+
+/**
+ * After a status update of ONE message (`before` = the message as it was; `next` = its new status):
+ * move the stored ticks from that message alone, without reading the number's history. Whenever the
+ * stored ticks cannot prove the answer (no ids yet, a newer message, a reaction, a status that leaves
+ * or enters what the ticks count), it falls back to syncPhoneTicks.
+ */
+export async function syncTicksForStatus(
+  ctx: MutationCtx,
+  before: Doc<"messages">,
+  next: Doc<"messages">["status"],
+  opts: { guests: boolean },
+) {
+  const full = () => syncPhoneTicks(ctx, before.phone, { guests: opts.guests });
+  if (before.kind === "reaction" || next === "blocked" || next === "received" || before.status === "blocked") return await full();
+  const conv = await ctx.db
+    .query("conversations")
+    .withIndex("by_phone", (q) => q.eq("phone", before.phone))
+    .unique();
+  const patches: Array<() => Promise<void>> = [];
+  if (conv) {
+    const t = conv.tick;
+    if (!t || !covered(t.newest, before)) return await full();
+    if (t.messageId === before._id && t.status !== next) {
+      const tick = { ...t, status: next };
+      patches.push(() => ctx.db.patch(conv._id, { tick }));
+    }
+  }
+  if (opts.guests) {
+    const guests = await ctx.db
+      .query("guests")
+      .withIndex("by_phone", (q) => q.eq("phone", before.phone))
+      .collect();
+    for (const g of guests) {
+      const t = g.inviteTick;
+      if (!t || t.phone !== g.phone || !covered(t.newest, before)) return await full();
+      // Not counted before (not live) and counted now, or the other way: compute again.
+      if (LIVE_STATUSES.has(before.status) !== LIVE_STATUSES.has(next)) return await full();
+      const tick = { ...t };
+      if (t.latestId === before._id) tick.delivery = deliveryOf(next);
+      if (t.liveId === before._id) tick.liveDelivered = next === "delivered" || next === "read";
+      if (!sameTick(t, tick)) patches.push(() => ctx.db.patch(g._id, { inviteTick: tick }));
+    }
+  }
+  for (const p of patches) await p();
 }

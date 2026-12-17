@@ -20,6 +20,9 @@ import { errorText } from "../lib/errors";
 import { clearSigningOut, markSigningOut } from "./authIntent";
 import { audienceCategories } from "../../convex/lib/audience";
 import { filterChats, filterGuests } from "../../convex/lib/listFilters";
+import { dashboardStats, guestCounts, inboxChips } from "../../convex/lib/listViews";
+import { sortForSheet } from "../../convex/lib/mirror";
+import { clearSyncedCopies, useSyncedRows } from "./syncFeed";
 import type { AccountEvent, Audience, Campaign, Me, MessageEvent, Recipient, SendOutcome, Template } from "../lib/types";
 
 const convex = new ConvexReactClient(import.meta.env.VITE_CONVEX_URL as string);
@@ -87,7 +90,7 @@ function toCampaign(c: ServerCampaign, titles: Map<string, string | undefined>):
   };
 }
 
-type ServerRecipient = FunctionReturnType<typeof api.campaigns.recipients>[number];
+type ServerRecipient = FunctionReturnType<typeof api.sync.recipients>["rows"][number];
 function toRecipient(r: ServerRecipient): Recipient {
   return {
     _id: r._id,
@@ -235,6 +238,32 @@ function useCoalescedQuery<Q extends FunctionReference<"query">>(
   return state.value;
 }
 
+/* ---------- synced copies (convex/sync.ts) ---------- */
+
+/** The signed-in account the copies belong to (null until known). */
+function useCopyOwner(): string | null {
+  const auth = useConvexAuth();
+  const me = useQuery(api.me.get, auth.isLoading ? "skip" : {});
+  const ready = useAuthReady();
+  return ready && me?.status === "signedIn" ? me.email : null;
+}
+
+type GuestRow = FunctionReturnType<typeof api.sync.guests>["rows"][number];
+type InboxRow = FunctionReturnType<typeof api.sync.inbox>["rows"][number];
+
+/** The whole guest list, kept in the app and updated with only the changed rows. */
+function useGuestRows() {
+  return useSyncedRows<GuestRow>(useConvex(), api.sync.guests, {}, useCopyOwner(), true);
+}
+/** Every chat the account may see, kept the same way. */
+function useInboxRows() {
+  return useSyncedRows<InboxRow>(useConvex(), api.sync.inbox, {}, useCopyOwner(), true);
+}
+/** Owners, test numbers, test mode and the caller: joined with the synced rows. */
+function useSyncMeta() {
+  return useCoalescedQuery(api.sync.meta, {});
+}
+
 /** templateId -> Arabic title, for showing campaigns by their template's title. */
 function useTemplateTitles() {
   const list = useAuthedQuery(api.templates.list, {});
@@ -274,6 +303,7 @@ const backend: Backend = {
       () => ({
         signOut: async () => {
           markSigningOut();
+          clearSyncedCopies();
           await authSignOut();
         },
         signInWithGoogle: async () => {
@@ -296,54 +326,47 @@ const backend: Backend = {
   },
 
   useDashboard() {
-    const d = useCoalescedQuery(api.dashboard.get, {});
-    return useMemo(
-      () =>
-        d && {
-          // "sent" = accepted by WhatsApp; "delivered" = reached the phone
-          totals: { ...d.totals, sent: d.totals.invitationAccepted, delivered: d.totals.invitationDelivered },
-          byCategory: d.byCategory.map((x) => ({ ...x, sent: x.invitationAccepted, delivered: x.invitationDelivered })),
-          byAssignee: d.byAssignee?.map((x) => ({ ...x, assigneeId: x.assigneeId as string, sent: x.invitationAccepted, delivered: x.invitationDelivered })),
-          unreadConversations: d.unreadConversations,
-          testMode: d.testMode,
-        },
-      [d],
-    );
+    const rows = useGuestRows();
+    const meta = useSyncMeta();
+    const unread = useAuthedQuery(api.inbox.unread, {});
+    return useMemo(() => {
+      if (!rows || !meta || unread === undefined) return undefined;
+      const d = dashboardStats(rows, meta.owners);
+      return {
+        // "sent" = accepted by WhatsApp; "delivered" = reached the phone
+        totals: { ...d.totals, sent: d.totals.invitationAccepted, delivered: d.totals.invitationDelivered },
+        byCategory: d.byCategory.map((x) => ({ ...x, sent: x.invitationAccepted, delivered: x.invitationDelivered })),
+        byAssignee: d.byAssignee.map((x) => ({ ...x, sent: x.invitationAccepted, delivered: x.invitationDelivered })),
+        unreadConversations: unread,
+        testMode: meta.testMode,
+      };
+    }, [rows, meta, unread]);
   },
 
   useUnreadCount() {
     return useAuthedQuery(api.inbox.unread, {});
   },
 
-  // ONE live subscription to the whole guest list (shared by every caller); search and filters run here,
-  // so typing never re-reads the guests on the server. Coalesced: a send updates many guests in a row.
+  // The guest list is the app's synced copy (only changed rows come from the server); search, filters,
+  // order, chips and the dashboard are all computed here from it.
   useGuests(f) {
-    const list = useCoalescedQuery(api.guests.list, {});
+    const rows = useGuestRows();
+    const meta = useSyncMeta();
     const { search, category, rsvp, assigneeId } = f;
-    return useMemo(
-      () => list && filterGuests(list, { search, category, rsvp, assigneeId }).map((g) => ({ ...g, delivery: g.invitationDelivery })),
-      [list, search, category, rsvp, assigneeId],
-    );
+    return useMemo(() => {
+      if (!rows || !meta) return undefined;
+      const names = new Map(meta.owners.map((o) => [o._id, o.name]));
+      const list = filterGuests(rows, { search, category, rsvp, assigneeId });
+      // Test guests first (badge), then the sheet order.
+      const sorted = [...list.filter((g) => g.isTest), ...sortForSheet(list.filter((g) => !g.isTest))];
+      return sorted.map((g) => ({ ...g, delivery: g.invitationDelivery, assigneeName: g.assigneeId ? names.get(g.assigneeId) : undefined }));
+    }, [rows, meta, search, category, rsvp, assigneeId]);
   },
   useGuestCounts(f) {
-    const all = useCoalescedQuery(api.guests.counts, {});
-    const searching = !!(f.search?.trim() || f.rsvp);
-    const list = useCoalescedQuery(api.guests.list, searching ? {} : "skip");
+    const rows = useGuestRows();
+    const meta = useSyncMeta();
     const { search, rsvp } = f;
-    return useMemo(() => {
-      if (!searching) return all;
-      if (!all || !list) return undefined;
-      // The same counts as guests.counts, for the rows the search and answer filter leave.
-      const rows = filterGuests(list, { search, rsvp });
-      const real = rows.filter((g) => !g.isTest);
-      return {
-        total: real.length,
-        byCategory: all.byCategory.map((c) => ({ category: c.category, count: real.filter((g) => g.category === c.category).length })),
-        byAssignee: all.byAssignee.map((a) => ({ ...a, count: real.filter((g) => g.assigneeId === a.assigneeId).length })),
-        unassigned: real.filter((g) => !g.assigneeId).length,
-        testGuests: rows.length - real.length,
-      };
-    }, [searching, all, list, search, rsvp]);
+    return useMemo(() => (rows && meta ? guestCounts(filterGuests(rows, { search, rsvp }), meta.owners) : undefined), [rows, meta, search, rsvp]);
   },
   useAssignees(enabled = true) {
     return useCoalescedQuery(api.settings.assignees, enabled ? {} : "skip");
@@ -427,9 +450,16 @@ const backend: Backend = {
     );
   },
   useRecipients(id, status) {
-    // Every status update of a send touches these rows: refreshed at most every few seconds.
-    const list = useCoalescedQuery(api.campaigns.recipients, id ? { campaignId: kid(id), status } : "skip", 5000);
-    return useMemo(() => list?.map(toRecipient), [list]);
+    // The campaign's rows are a synced copy: a status update brings back that one row.
+    const rows = useSyncedRows<ServerRecipient>(useConvex(), api.sync.recipients, id ? { campaignId: kid(id) } : "skip", useCopyOwner(), false);
+    return useMemo(() => {
+      if (!rows) return undefined;
+      // The order of the server's index: by status, then oldest first.
+      const list = (status ? rows.filter((r) => r.status === status) : [...rows]).sort(
+        (a, b) => (a.status < b.status ? -1 : a.status > b.status ? 1 : 0) || a._creationTime - b._creationTime,
+      );
+      return list.map(toRecipient);
+    }, [rows, status]);
   },
   useCampaignActions() {
     const client = useConvex();
@@ -476,29 +506,41 @@ const backend: Backend = {
     );
   },
 
-  // ONE live subscription to the whole inbox (chats, chips, banner), shared by the list, the chip row and
-  // the shell; search and chip filters run here, so typing never re-reads the chats on the server.
+  // The inbox is the app's synced copy of every chat the account may see; search, chips and filters run here.
   useConversations(search, filter) {
-    const res = useCoalescedQuery(api.inbox.overview, {}, 2500);
-    return useMemo(() => res && filterChats(res.conversations, search, filter, res.mine), [res, search, filter]);
+    const rows = useInboxRows();
+    const meta = useSyncMeta();
+    return useMemo(() => {
+      if (!rows || !meta) return undefined;
+      const names = new Map(meta.owners.map((o) => [o._id, o.name]));
+      const list = rows
+        .map((r) => ({
+          ...r,
+          assigneeName: r.assigneeId ? names.get(r.assigneeId) : undefined,
+          isTestNumber: meta.testNumbers.includes(r.phone),
+        }))
+        .sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+      return filterChats(list, search, filter, meta.mine?.id ?? null);
+    }, [rows, meta, search, filter]);
   },
   useInboxFilters() {
-    const res = useCoalescedQuery(api.inbox.overview, {}, 2500);
+    const rows = useInboxRows();
+    const meta = useSyncMeta();
     return useMemo(() => {
-      if (!res) return undefined;
-      const list = res.chips;
+      if (!rows || !meta) return undefined;
+      const list = inboxChips(rows, { role: meta.role, mine: meta.mine }, meta.owners);
       return {
-          // inbox-only accounts cannot read settings: the test-mode banner comes from here
-          testMode: res.testMode,
-          testModeSettling: res.testModeSettling,
-          unread: list.find((f) => f.kind === "unread")?.count ?? 0,
-          mine: list.find((f) => f.kind === "mine")?.count,
-          categories: list.filter((f) => f.kind === "category" && f.category).map((f) => ({ category: f.category!, count: f.count })),
-          assignees: list
-            .filter((f) => f.kind === "assignee" && f.assigneeId)
-            .map((f) => ({ assigneeId: f.assigneeId as string, name: f.name ?? "", count: f.count })),
+        // inbox-only accounts cannot read settings: the test-mode banner comes from here
+        testMode: meta.testMode,
+        testModeSettling: meta.testModeSettling,
+        unread: list.find((f) => f.kind === "unread")?.count ?? 0,
+        mine: list.find((f) => f.kind === "mine")?.count,
+        categories: list.filter((f) => f.kind === "category" && f.category).map((f) => ({ category: f.category!, count: f.count })),
+        assignees: list
+          .filter((f) => f.kind === "assignee" && f.assigneeId)
+          .map((f) => ({ assigneeId: f.assigneeId as string, name: f.name ?? "", count: f.count })),
       };
-    }, [res]);
+    }, [rows, meta]);
   },
   useMessages(conversationId) {
     return useAuthedQuery(api.inbox.messages, conversationId ? { conversationId: cid(conversationId), limit: 200 } : "skip");

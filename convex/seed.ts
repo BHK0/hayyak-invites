@@ -6,7 +6,7 @@
 // seed:clearDev refuses unless seed:run left its marker (settings.devSeededAt).
 // Both refuse unless the env var ALLOW_DEV_TOOLS is exactly "1" (set on dev only).
 import { v } from "convex/values";
-import { internalMutation } from "./_generated/server";
+import { internalMutation } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { requireDevTools } from "./lib/devTools";
