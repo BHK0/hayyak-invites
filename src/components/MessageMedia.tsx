@@ -194,7 +194,7 @@ function MediaCard({ media, onRetry }: { media: NonNullable<Message["media"]>; o
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 /** A voice note or sound file the WhatsApp way: play, a bar to seek on, the length. */
-function AudioPlayer({ src, mime, voice, label }: { src: string; mime?: string; voice: boolean; label: string }) {
+export function AudioPlayer({ src, mime, voice, label }: { src: string; mime?: string; voice: boolean; label: string }) {
   const el = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [at, setAt] = useState(0);

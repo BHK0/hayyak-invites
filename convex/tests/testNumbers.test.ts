@@ -224,7 +224,7 @@ describe("answers given while testing never count", () => {
     expect((job!.args[0] as { autoReplyFor: unknown }).autoReplyFor).toMatchObject({ guestId: g, rsvp: "confirmed", test: true });
     const calls = mockFetch([ACCEPTED("wamid.TY")]);
     const r = await t.action(internal.whatsapp.send.send, job!.args[0] as never);
-    expect(r.status).toBe("sent");
+    expect(r.status).toBe("accepted");
     expect((calls[0].body as { to: string }).to).toBe(REAL);
   });
 

@@ -68,6 +68,8 @@ export function sendProblem(r: SendOutcome): string | null {
   const reason = r.errorArabic ?? (r.errorMessage && /[\u0600-\u06FF]/.test(r.errorMessage) ? r.errorMessage : undefined);
   const why = reason ? `: ${reason}` : "";
   switch (r.status) {
+    case "accepted":
+    case "held":
     case "sent":
       return null;
     case "blocked":
@@ -120,7 +122,7 @@ export function useRun() {
     (r: SendOutcome, okText: string) => {
       const problem = sendProblem(r);
       if (problem) toast.error(new ConvexError(problem));
-      else toast.ok(okText);
+      else toast.ok(r.status === "held" ? "الرسالة قيد المراجعة لدى واتساب" : r.status === "accepted" ? "قبل واتساب الرسالة وبانتظار الإرسال" : okText);
     },
     [toast],
   );

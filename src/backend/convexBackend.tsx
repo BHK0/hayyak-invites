@@ -42,6 +42,11 @@ function toTemplate(t: ServerTemplate): Template {
     title: t.title,
     name: t.name,
     language: t.language,
+    editFrom: t.editFrom,
+    importReview: t.importReview,
+    ttlSeconds: t.ttlSeconds,
+    cards: t.cards,
+    cardUrls: t.cardUrls,
     metaCategory: t.metaCategory,
     purpose: t.purpose,
     bodyText: t.bodyText,
@@ -72,6 +77,9 @@ function toCampaign(c: ServerCampaign, titles: Map<string, string | undefined>):
     templateId: c.templateId,
     templateName: c.templateName,
     templateTitle: titles.get(c.templateId),
+    scheduledAt: c.scheduledAt,
+    expiresAt: c.expiresAt,
+    endReason: c.endReason,
     retryableFailed: "retryableFailed" in c ? (c.retryableFailed as number) : undefined,
     failedClosedNoResend: "failedClosedNoResend" in c ? (c.failedClosedNoResend as number) : undefined,
     failedDuplicateBlocked: "failedDuplicateBlocked" in c ? (c.failedDuplicateBlocked as number) : undefined,
@@ -81,7 +89,7 @@ function toCampaign(c: ServerCampaign, titles: Map<string, string | undefined>):
     purpose: c.purpose,
     audience: c.audience,
     status: c.status,
-    counts: { ...c.counts, uncertain: c.counts.uncertain ?? 0 },
+    counts: { ...c.counts, accepted: c.counts.accepted ?? 0, held: c.counts.held ?? 0, uncertain: c.counts.uncertain ?? 0 },
     createdBy: c.createdBy,
     createdAt: c.createdAt,
     testMode: c.testMode,
@@ -414,13 +422,18 @@ const backend: Backend = {
     const remove = useMutation(api.templates.remove);
     const submit = useAction(api.templates.submit);
     const refresh = useAction(api.templates.refresh);
+    const publishRsvp = useAction(api.templates.publishRsvp);
+    const importFromManager = useAction(api.templates.importFromManager);
     const acknowledge = useMutation(api.templates.acknowledgeContentChange);
     const uploadUrl = useMutation(api.templates.generateUploadUrl);
     return useMemo(
       () => ({
-        save: async ({ id, header, ...rest }) =>
+        publishRsvp: () => publishRsvp({ confirmed: true }),
+        importFromManager: () => importFromManager({}),
+        save: async ({ id, header, cards, ...rest }) =>
           save({
             ...rest,
+            cards: cards?.map(({ storageId, text, button, url }) => ({ storageId: storageId as Id<"_storage">, text, button, url })),
             title: rest.title || undefined,
             id: id ? tid(id) : undefined,
             header: header && { ...header, storageId: header.storageId as Id<"_storage"> | undefined },
@@ -435,9 +448,9 @@ const backend: Backend = {
         remove: (id) => remove({ id: tid(id) }),
         submit: (id) => submit({ id: tid(id) }),
         refresh: () => refresh({}),
-        acknowledgeContentChange: (id, revision, buttons) => acknowledge({ templateId: tid(id), revision, buttons }),
+        acknowledgeContentChange: (id, revision, buttons, importPurpose) => acknowledge({ templateId: tid(id), revision, buttons, importPurpose }),
       }),
-      [save, remove, submit, refresh, acknowledge, uploadUrl],
+      [save, remove, submit, refresh, publishRsvp, importFromManager, acknowledge, uploadUrl],
     );
   },
 
@@ -481,6 +494,7 @@ const backend: Backend = {
     const client = useConvex();
     const start = useMutation(api.campaigns.start);
     const pause = useMutation(api.campaigns.pause);
+    const cancel = useMutation(api.campaigns.cancel);
     const resume = useMutation(api.campaigns.resume);
     const retryFailed = useMutation(api.campaigns.retryFailed);
     const acceptTemplateChange = useMutation(api.campaigns.acceptTemplateChange);
@@ -488,23 +502,31 @@ const backend: Backend = {
     const testSend = useAction(api.campaigns.testSend);
     return useMemo(
       () => ({
-        preview: async (templateId, audience) => {
-          const p = await client.query(api.campaigns.preview, { templateId: tid(templateId), audience: aud(audience) });
+        report: (templateId, days) => client.action(api.whatsapp.graph.templateReport, { templateId: tid(templateId), days }),
+        preview: async (templateId, audience, timing) => {
+          await client.action(api.whatsapp.graph.preflight, {});
+          const p = await client.query(api.campaigns.preview, { templateId: tid(templateId), audience: aud(audience), ...timing });
           return {
             previewToken: p.previewToken,
+            health: p.health,
             count: p.count,
             audienceCount: p.audienceCount,
             alreadySent: p.alreadySent,
             skippedInvitedAlready: p.skippedInvitedAlready,
             testModeLimited: p.testModeLimited,
             samples: p.samples,
+            stopped: p.stopped, blocked: p.blocked, incomplete: p.incomplete,
             buttons: p.buttons,
           };
         },
         // previewToken ties the start to the preview the admin saw; a stale one is refused by the server
-        start: (templateId, audience, previewToken) => start({ templateId: tid(templateId), audience: aud(audience), previewToken: previewToken ?? "" }),
+        start: (templateId, audience, previewToken, timing) => start({ templateId: tid(templateId), audience: aud(audience), previewToken: previewToken ?? "", ...timing }),
+        cancel: (id) => cancel({ campaignId: kid(id) }),
         pause: (id) => pause({ campaignId: kid(id) }),
-        resume: (id) => resume({ campaignId: kid(id) }),
+        resume: async (id) => {
+          await client.action(api.whatsapp.graph.preflight, {});
+          return resume({ campaignId: kid(id) });
+        },
         retryFailed: (id) => retryFailed({ campaignId: kid(id) }),
         // send back exactly the snapshot that was shown; the server refuses if the template moved on
         acceptTemplateChange: (id, snap) => acceptTemplateChange({ campaignId: kid(id), ...snap }),
@@ -518,7 +540,7 @@ const backend: Backend = {
           }),
         testSend: async (templateId, sampleName) => toOutcome(await testSend({ templateId: tid(templateId), sampleName })),
       }),
-      [client, start, pause, resume, retryFailed, acceptTemplateChange, resolveUncertain, testSend],
+      [client, start, pause, cancel, resume, retryFailed, acceptTemplateChange, resolveUncertain, testSend],
     );
   },
 
@@ -568,6 +590,9 @@ const backend: Backend = {
   useInboxActions() {
     const markRead = useMutation(api.inbox.markRead);
     const sendText = useAction(api.inbox.sendText);
+    const sendChat = useAction(api.inbox.sendChat);
+    const shareActivity = useAction(api.whatsapp.send.shareActivity);
+    const setBlocked = useAction(api.whatsapp.send.setBlocked);
     const sendTemplate = useAction(api.inbox.sendTemplate);
     const generateUploadUrl = useMutation(api.inbox.generateUploadUrl);
     const sendMedia = useAction(api.inbox.sendMedia);
@@ -579,19 +604,24 @@ const backend: Backend = {
     return useMemo(
       () => ({
         markRead: (id) => markRead({ conversationId: cid(id) }),
-        sendText: async (id, text, replyTo) =>
-          toOutcome(await sendText({ conversationId: cid(id), text, replyTo: replyTo as Id<"messages"> | undefined })),
+        sendText: async (id, text, replyTo, previewUrl) =>
+          toOutcome(await sendText({ conversationId: cid(id), text, replyTo: replyTo as Id<"messages"> | undefined, previewUrl })),
+        sendChat: async (id, chat, replyTo) =>
+          toOutcome(await sendChat({ conversationId: cid(id), chat, replyTo: replyTo as Id<"messages"> | undefined })),
+        shareActivity: (messageId, typing) => shareActivity({ messageId: messageId as Id<"messages">, typing }),
+        setBlocked: (id, block) => setBlocked({ conversationId: cid(id), block }),
         react: async (messageId, emoji) => toOutcome(await react({ messageId: messageId as Id<"messages">, emoji })),
         setGuestRsvp: (id, rsvp) => setGuestRsvp({ conversationId: cid(id), rsvp }),
         sendTemplate: async (id, templateId, confirmDuplicate) =>
           toOutcome(await sendTemplate({ conversationId: cid(id), templateId: tid(templateId), confirmDuplicate })),
-        sendMedia: async (id, file, caption, replyTo) => {
+        sendMedia: async (id, file, caption, replyTo, as) => {
           const url = await generateUploadUrl({});
           const res = await fetch(url, { method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file });
           if (!res.ok) throw new Error("تعذّر رفع الملف؛ تحقق من الاتصال وحاول مرة أخرى");
           const { storageId } = (await res.json()) as { storageId: Id<"_storage"> };
           return toOutcome(
             await sendMedia({
+              as,
               conversationId: cid(id),
               storageId,
               caption: caption || undefined,
@@ -615,7 +645,7 @@ const backend: Backend = {
           return total;
         },
       }),
-      [markRead, sendText, sendTemplate, deleteConversation, deleteAll, generateUploadUrl, sendMedia, retryMedia, react, setGuestRsvp],
+      [markRead, sendText, sendChat, shareActivity, setBlocked, sendTemplate, deleteConversation, deleteAll, generateUploadUrl, sendMedia, retryMedia, react, setGuestRsvp],
     );
   },
   useDeleteAllPreview(enabled) {

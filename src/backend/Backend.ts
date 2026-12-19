@@ -6,6 +6,7 @@ import type {
   AuditEntry,
   Campaign,
   CampaignPreview,
+  CampaignTiming,
   Conversation,
   Dashboard,
   DeleteAllResult,
@@ -75,6 +76,8 @@ export interface Backend {
 
   useTemplates(): Template[] | undefined;
   useTemplateActions(): {
+    publishRsvp(): Promise<string>;
+    importFromManager(): Promise<{ imported: number; skipped: number }>;
     save(input: TemplateInput): Promise<string>;
     /** store a header picture, video or file; it is attached to the template when the draft is saved */
     uploadHeaderFile(file: File): Promise<{ storageId: string; url: string }>;
@@ -82,15 +85,17 @@ export interface Backend {
     submit(id: string): Promise<unknown>;
     refresh(): Promise<unknown>;
     /** acknowledge WhatsApp's change; when its buttons changed, each must come with an explicit action */
-    acknowledgeContentChange(id: string, revision: number, buttons?: TemplateButton[]): Promise<unknown>;
+    acknowledgeContentChange(id: string, revision: number, buttons?: TemplateButton[], importPurpose?: Template["purpose"]): Promise<unknown>;
   };
 
   useCampaigns(): Campaign[] | undefined;
   useCampaign(id: string | undefined): Campaign | null | undefined;
   useRecipients(campaignId: string | undefined, status?: RecipientStatus): Recipient[] | undefined;
   useCampaignActions(): {
-    preview(templateId: string, audience: Audience): Promise<CampaignPreview>;
-    start(templateId: string, audience: Audience, previewToken?: string): Promise<string>;
+    preview(templateId: string, audience: Audience, timing?: CampaignTiming): Promise<CampaignPreview>;
+    start(templateId: string, audience: Audience, previewToken?: string, timing?: CampaignTiming): Promise<string>;
+    cancel(id: string): Promise<unknown>;
+    report(templateId: string, days: 7 | 30 | 90): Promise<import("../../convex/lib/templateMetrics").TemplateReport>;
     pause(id: string): Promise<unknown>;
     resume(id: string): Promise<unknown>;
     retryFailed(id: string): Promise<{ requeued: number; skippedDuplicates?: number }>;
@@ -115,14 +120,17 @@ export interface Backend {
   useInboxActions(): {
     markRead(conversationId: string): Promise<unknown>;
     /** `replyTo`: the message of this conversation the text answers; the guest sees it quoted */
-    sendText(conversationId: string, text: string, replyTo?: string): Promise<SendOutcome>;
+    sendText(conversationId: string, text: string, replyTo?: string, previewUrl?: boolean): Promise<SendOutcome>;
+    sendChat(conversationId: string, chat: import("../../convex/lib/chat").ChatContent, replyTo?: string): Promise<SendOutcome>;
+    shareActivity(messageId: string, typing: boolean): Promise<boolean>;
+    setBlocked(conversationId: string, block: boolean): Promise<unknown>;
     /** put an emoji on a guest's message; an empty emoji takes ours off */
     react(messageId: string, emoji: string): Promise<SendOutcome>;
     /** record the guest's answer by hand (they said it in words or in person) */
     setGuestRsvp(conversationId: string, rsvp: Rsvp): Promise<unknown>;
     sendTemplate(conversationId: string, templateId: string, confirmDuplicate?: boolean): Promise<SendOutcome>;
     /** reply with a file (picture, video, sound, document); needs the open 24-hour window like text */
-    sendMedia(conversationId: string, file: File, caption?: string, replyTo?: string): Promise<SendOutcome>;
+    sendMedia(conversationId: string, file: File, caption?: string, replyTo?: string, as?: "voice" | "sticker"): Promise<SendOutcome>;
     /** try again to bring a guest's file from WhatsApp */
     retryMedia(messageId: string): Promise<unknown>;
     /** admin only: the conversation with its messages; refused when it holds a real template send */

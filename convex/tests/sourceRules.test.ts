@@ -31,15 +31,18 @@ describe("only one sender", () => {
   });
 
   it("no file other than whatsapp/send.ts mentions a /messages endpoint", () => {
-    const offenders = files.filter((f) => f.rel !== SENDER && /\/messages(?![A-Za-z0-9_])/.test(f.text)).map((f) => f.rel);
+    const offenders = files.filter((f) => f.rel !== SENDER && /\/(?:marketing_)?messages(?![A-Za-z0-9_])/.test(f.text)).map((f) => f.rel);
     expect(offenders).toEqual([]);
   });
 
-  it("send.ts holds exactly one fetch, and it targets /messages", () => {
+  it("send.ts alone dispatches messages, with a separate fixed read/block operation", () => {
     const send = files.find((f) => f.rel === SENDER)!.text;
-    const fetches = send.match(/\bfetch\(/g) ?? [];
-    expect(fetches.length).toBe(1);
-    expect(send).toMatch(/fetch\(`\$\{GRAPH\}\/\$\{phoneNumberId\}\/messages`/);
+    expect(send.match(/\bfetch\(/g)).toHaveLength(2);
+    expect(send).toContain('fetch(`${GRAPH}/${phoneNumberId}/${gate.endpoint}`');
+    expect(send).toContain('endpoint: marketing ? "marketing_messages" : "messages"');
+    expect(send).toContain('fetch(`${GRAPH}/${phoneNumberId}/${endpoint}`');
+    expect(send).toContain('const endpoint = signal ? "messages" : "block_users"');
+    expect(send).toContain('status: "read", message_id: op.messageId');
   });
 
   it("whatsapp/media.ts only reads from Meta: no POST, no body, two GETs", () => {
@@ -105,6 +108,8 @@ describe("every public function checks access", () => {
     "inbox.ts:messageEvents",
     "inbox.ts:markRead",
     "inbox.ts:sendText",
+    "inbox.ts:sendChat",
+    "whatsapp/send.ts:shareActivity",
     "inbox.ts:generateUploadUrl",
     "inbox.ts:sendMedia",
     "inbox.ts:retryMedia",

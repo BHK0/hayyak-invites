@@ -1,5 +1,5 @@
 // Keeps a guest's "invitation sent" mark (guests.invitationSentAt, sheet column «تم الإرسال») true to
-// what WhatsApp finally said. The mark is set when Meta accepts an invitation; if Meta later reports
+// what WhatsApp finally said. The mark is set when Meta confirms sending an invitation; if Meta later reports
 // that message as failed and no other real invitation reached (or may have reached) the guest, the
 // mark is cleared. A later "delivered" for the same message puts it back.
 import type { Doc } from "../_generated/dataModel";
@@ -22,7 +22,7 @@ export async function purposeMessages(ctx: QueryCtx, guest: Doc<"guests">, purpo
   return [...byPhone, ...byGuest.filter((m) => !seen.has(m._id))];
 }
 
-const COUNTS = new Set(["dispatching", "uncertain", "sent", "delivered", "read"]);
+const COUNTS = new Set(["sent", "delivered", "read"]);
 
 /** Returns true when the mark changed. A mark with no invitation message behind it (sheet import) is left alone. */
 export async function refreshInvitationMark(ctx: MutationCtx, guest: Doc<"guests">, now: number): Promise<boolean> {

@@ -20,7 +20,7 @@
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { stableHash } from "./hash";
-import { buttonType, normalizeButtonPhone, type ButtonType, type HeaderFormat, type TemplateButton } from "./templates";
+import { buttonType, normalizeButtonPhone, restoreBody, type ButtonType, type HeaderFormat, type TemplateButton } from "./templates";
 
 export function normalizeBody(text: string): string {
   return text.replace(/\r\n/g, "\n").trim();
@@ -30,7 +30,8 @@ export const sec = (ms: number) => Math.floor(ms / 1000);
 
 // ---------------- parsing ----------------
 
-export type MetaButton = { type: ButtonType; text: string; url?: string; phone?: string; code?: string };
+export type MetaButton = Omit<TemplateButton, "action" | "type"> & { type: ButtonType };
+type CardText = { text: string; button: string; url: string };
 export type ReadComponents =
   | {
       ok: true;
@@ -41,6 +42,7 @@ export type ReadComponents =
       buttons?: MetaButton[];
       header?: { format: HeaderFormat; text?: string };
       footer?: string;
+      cards?: CardText[];
     }
   | { ok: false };
 
@@ -57,6 +59,7 @@ export function readComponents(components: unknown): ReadComponents {
     let header: { format: HeaderFormat; text?: string } | undefined;
     let footer: string | undefined;
     const buttons: MetaButton[] = [];
+    let cards: CardText[] | undefined;
     for (const c of components) {
       if (!c || typeof c !== "object") return { ok: false };
       const o = c as Record<string, unknown>;
@@ -74,6 +77,18 @@ export function readComponents(components: unknown): ReadComponents {
       } else if (type === "FOOTER") {
         if (footer !== undefined || typeof o.text !== "string") return { ok: false };
         footer = o.text.trim();
+      } else if (type === "CAROUSEL") {
+        if (cards || !Array.isArray(o.cards) || o.cards.length < 2 || o.cards.length > 10) return { ok: false };
+        cards = [];
+        for (const card of o.cards) {
+          const parts = card?.components;
+          if (!Array.isArray(parts) || parts.length !== 3 || parts.some((p) => String(p?.type).toUpperCase() === "CAROUSEL")) return { ok: false };
+          const parsed = readComponents(parts);
+          if (!parsed.ok || parsed.header?.format !== "IMAGE" || parsed.buttons?.length !== 1) return { ok: false };
+          const button = parsed.buttons[0];
+          if (button.type !== "URL" || !button.url) return { ok: false };
+          cards.push({ text: parsed.body, button: button.text, url: button.url });
+        }
       } else if (type === "BUTTONS") {
         if (!Array.isArray(o.buttons)) return { ok: false };
         for (const x of o.buttons) {
@@ -89,14 +104,16 @@ export function readComponents(components: unknown): ReadComponents {
           if (bt === "QUICK_REPLY") buttons.push({ type: bt, text });
           else if (bt === "URL" && typeof btn.url === "string") buttons.push({ type: bt, text, url: btn.url.trim() });
           else if (bt === "PHONE_NUMBER" && typeof btn.phone_number === "string") buttons.push({ type: bt, text, phone: normalizeButtonPhone(btn.phone_number) });
-          else return { ok: false }; // flows, OTP, catalog…: not something this app can send
+          else if (bt === "FLOW" && /^\d{1,32}$/.test(String(btn.flow_id)) && String(btn.flow_action ?? "navigate").toLowerCase() === "navigate") {
+            buttons.push({ type: bt, text, flowId: String(btn.flow_id), flowScreen: typeof btn.navigate_screen === "string" ? btn.navigate_screen : undefined });
+          } else return { ok: false };
         }
       } else {
         return { ok: false };
       }
     }
     if (body === undefined) return { ok: false };
-    return { ok: true, body, labels: buttons.map((x) => x.text), buttons, header, footer };
+    return { ok: true, body, labels: buttons.map((x) => x.text), buttons, header, footer, cards };
   } catch {
     return { ok: false };
   }
@@ -113,6 +130,7 @@ export function sameButtons(ours: TemplateButton[], read: Extract<ReadComponents
     if (type === "COPY_CODE") return true;
     if (m.text !== b.text.trim()) return false;
     if (type === "URL") return (m.url ?? "") === (b.url ?? "").trim();
+    if (type === "FLOW") return m.flowId === b.flowId && (m.flowScreen ?? "FIRST_ENTRY_SCREEN") === (b.flowScreen ?? "FIRST_ENTRY_SCREEN");
     if (type === "PHONE_NUMBER") return (m.phone ?? "").replace(/\D/g, "") === (b.phone ?? "").replace(/\D/g, "");
     return true;
   });
@@ -120,26 +138,28 @@ export function sameButtons(ours: TemplateButton[], read: Extract<ReadComponents
 
 // ---------------- hashes / review snapshot ----------------
 
-type Content = Pick<Doc<"templates">, "bodyText" | "buttons" | "header" | "footer">;
+type Content = Pick<Doc<"templates">, "bodyText" | "buttons" | "header" | "footer" | "cards" | "ttlSeconds">;
 
 /** A quick reply hashes as it always did ([text, action]); other kinds add what they open or copy. */
 function buttonKey(b: TemplateButton): unknown[] {
   const type = buttonType(b);
+  if (type === "FLOW") return [b.text, b.action, type, b.flowId, b.flowScreen];
   return type === "QUICK_REPLY" ? [b.text, b.action] : [b.text, b.action, type, b.url ?? "", b.phone ?? "", b.code ?? ""];
 }
 /** Header and footer, only when present: a template with neither hashes exactly as before. */
-function extrasKey(t: Pick<Doc<"templates">, "header" | "footer">): string {
-  if (!t.header && !t.footer) return "";
+function extrasKey(t: Omit<Content, "bodyText" | "buttons">): string {
+  const extra = t.cards?.length || t.ttlSeconds ? JSON.stringify([t.ttlSeconds, t.cards?.map((c) => [c.storageId, c.text, c.url, c.button])]) : "";
+  if (!t.header && !t.footer) return extra;
   const h = t.header;
   const header = h ? [h.format, h.text ?? "", h.storageId ?? "", h.location ? [h.location.latitude, h.location.longitude, h.location.name ?? "", h.location.address ?? ""] : null] : null;
-  return "\u0000" + JSON.stringify([header, t.footer ?? ""]);
+  return "\u0000" + JSON.stringify([header, t.footer ?? ""]) + extra;
 }
 
 /** Hash of what a campaign reviewed: header, body, footer + ordered buttons and their actions. */
 export function contentHash(t: Content): string {
   return stableHash(normalizeBody(t.bodyText) + "\u0000" + JSON.stringify(t.buttons.map(buttonKey)) + extrasKey(t));
 }
-export function bodyHash(t: Pick<Doc<"templates">, "bodyText" | "header" | "footer">): string {
+export function bodyHash(t: Omit<Content, "buttons">): string {
   return stableHash(normalizeBody(t.bodyText) + extrasKey(t));
 }
 export function buttonsHash(t: Pick<Doc<"templates">, "buttons">): string {
@@ -170,6 +190,7 @@ export type SendBlockedReason = "buttons_changed" | "buttons_unreadable" | "veri
 
 /** Why an (otherwise APPROVED) template cannot be sent now, or null. */
 export function sendBlockedReason(t: Doc<"templates">): SendBlockedReason {
+  if (t.editFrom) return "verifying";
   const p = t.buttonsPending;
   if (p?.reason === "changed") return "buttons_changed";
   if (p?.reason === "unreadable") return "buttons_unreadable";
@@ -259,6 +280,13 @@ export async function applyRead(
   // A header of another kind than ours (a picture where we have none, a file where we have a place…)
   // cannot be sent from what we hold: block it like a read we cannot use.
   if (read.ok && (read.header?.format ?? null) !== (t.header?.format ?? null)) read = { ok: false };
+  if (read.ok) {
+    const body = restoreBody(read.body, t.bodyText);
+    const cards = t.cards ?? [];
+    const sameCards = cards.length === (read.cards?.length ?? 0) && (read.cards ?? []).every((c, i) =>
+      cards[i].text === c.text && cards[i].button === c.button && cards[i].url === c.url);
+    read = body === null || !sameCards ? { ok: false } : { ...read, body };
+  }
   if (!read.ok) {
     if (p?.reason !== "unreadable") {
       await ctx.db.patch(t._id, {

@@ -21,7 +21,7 @@ import type {
 export const MOCK_CARD =
   "data:image/svg+xml;utf8," +
   encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 520"><rect width="800" height="520" fill="#0f3d36"/><rect x="28" y="28" width="744" height="464" rx="18" fill="none" stroke="#c9a55a" stroke-width="3"/><rect x="44" y="44" width="712" height="432" rx="12" fill="none" stroke="#c9a55a" stroke-opacity=".45"/><text x="400" y="200" text-anchor="middle" font-family="Tahoma, Arial" font-size="64" fill="#e9d6a6">دعوة</text><text x="400" y="285" text-anchor="middle" font-family="Tahoma, Arial" font-size="34" fill="#fff">حفل تقاعد أبو خالد</text><text x="400" y="350" text-anchor="middle" font-family="Tahoma, Arial" font-size="26" fill="#c9d8d3">الجمعة 18 ديسمبر · بعد صلاة المغرب</text></svg>`,
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 520"><rect width="800" height="520" fill="#0f3d36"/><rect x="28" y="28" width="744" height="464" rx="18" fill="none" stroke="#c9a55a" stroke-width="3"/><rect x="44" y="44" width="712" height="432" rx="12" fill="none" stroke="#c9a55a" stroke-opacity=".45"/><text x="400" y="200" text-anchor="middle" font-family="Tahoma, Arial" font-size="42" fill="#e9d6a6">بكل محبة</text><text x="400" y="285" text-anchor="middle" font-family="Tahoma, Arial" font-size="54" fill="#fff">حفل تقاعد أبي خالد</text><text x="400" y="350" text-anchor="middle" font-family="Tahoma, Arial" font-size="36" fill="#c9d8d3">الجمعة 25 ديسمبر · بعد صلاة المغرب</text></svg>`,
   );
 
 const FIRST = [
@@ -81,7 +81,7 @@ function buildGuests(): Guest[] {
 }
 
 export const INVITE_BODY =
-  "السلام عليكم {{1}}،\n\nيسعدنا دعوتكم لحضور حفل تكريم والدنا بمناسبة تقاعده، وذلك مساء يوم الجمعة 18 ديسمبر 2026 بعد صلاة المغرب.\n\nحضوركم يسعدنا ويشرّفنا.";
+  "السلام عليكم {{1}}،\n\nيسعدنا دعوتكم لحضور حفل تكريم والدنا بمناسبة تقاعده، وذلك مساء يوم الجمعة 25 ديسمبر 2026 بعد صلاة المغرب.\n\nحضوركم يسعدنا ويشرّفنا.";
 
 function buildTemplates(): Template[] {
   return [
@@ -111,7 +111,7 @@ function buildTemplates(): Template[] {
       language: "ar",
       metaCategory: "UTILITY",
       purpose: "rsvp",
-      bodyText: "حيّاك الله {{1}}، نرجو تأكيد حضورك لحفل التقاعد يوم الجمعة 18 ديسمبر.",
+      bodyText: "حيّاك الله {{1}}، نرجو تأكيد حضورك لحفل التقاعد يوم الجمعة 25 ديسمبر.",
       exampleName: "أبو محمد",
       buttons: [
         { text: "تأكيد الحضور", action: "confirm" },
@@ -189,6 +189,7 @@ function buildConversations(guests: Guest[]): Conversation[] {
       phone: g.phone,
       guestId: g._id,
       guestName: g.name,
+      guestGreetingName: g.greetingName,
       guestCategory: g.category,
       profileName: g.name.split(" ")[0],
       lastInboundAt: last,
@@ -382,7 +383,7 @@ function buildCampaigns(guests: Guest[]): { campaigns: Campaign[]; recipients: R
     };
   });
   const count = (rs: Recipient[]) => {
-    const c = { total: rs.length, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 };
+    const c = { total: rs.length, queued: 0, sending: 0, accepted: 0, held: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 };
     for (const r of rs) c[r.status]++;
     return c;
   };
@@ -465,12 +466,12 @@ function buildCampaigns(guests: Guest[]): { campaigns: Campaign[]; recipients: R
           contentHash: "mock-h3",
           status: "APPROVED",
           bodyText:
-            "السلام عليكم {{1}}،\n\nيسعدنا دعوتكم لحضور حفل تكريم والدنا بمناسبة تقاعده، مساء الجمعة 18 ديسمبر 2026 بعد صلاة المغرب، في قاعة الفرح.\n\nحضوركم يسعدنا ويشرّفنا.",
+            "السلام عليكم {{1}}،\n\nيسعدنا دعوتكم لحضور حفل تكريم والدنا بمناسبة تقاعده، مساء الجمعة 25 ديسمبر 2026 بعد صلاة المغرب، في قاعة الفرح.\n\nحضوركم يسعدنا ويشرّفنا.",
           buttons: [],
           cause: ["content"],
           reviewed: {
             bodyText:
-              "السلام عليكم {{1}}،\n\nيسعدنا دعوتكم لحضور حفل تكريم والدنا بمناسبة تقاعده، وذلك مساء يوم الجمعة 18 ديسمبر 2026 بعد صلاة المغرب.\n\nحضوركم يسعدنا ويشرّفنا.",
+              "السلام عليكم {{1}}،\n\nيسعدنا دعوتكم لحضور حفل تكريم والدنا بمناسبة تقاعده، وذلك مساء يوم الجمعة 25 ديسمبر 2026 بعد صلاة المغرب.\n\nحضوركم يسعدنا ويشرّفنا.",
             buttons: [],
           },
         },
@@ -614,7 +615,7 @@ export function buildFixtures() {
       g.invitationSentAt ??= invite.createdAt;
       const st = invite.status;
       g.delivery =
-        st === "queued" || st === "dispatching" || st === "received" ? "sending" : st === "blocked" ? "none" : st;
+        st === "queued" || st === "held" || st === "accepted" || st === "dispatching" || st === "received" ? "sending" : st === "blocked" ? "none" : st;
     }
   }
   // the four organisers who each look after a share of the guests (made-up guests, real owner names)

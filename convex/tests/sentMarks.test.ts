@@ -41,6 +41,10 @@ async function sendToAll(t: T, admin: Awaited<ReturnType<typeof signIn>>["as"], 
   const p = await admin.query(api.campaigns.preview, { templateId, audience: { kind: "all" } });
   const id = await admin.mutation(api.campaigns.start, { templateId, audience: { kind: "all" }, previewToken: p.previewToken });
   await t.action(internal.campaigns.work, { campaignId: id });
+  const rows = await t.run(ctx => ctx.db.query("campaignRecipients").withIndex("by_campaign_status", q => q.eq("campaignId", id)).collect());
+  for (const r of rows) if (r.waMessageId) {
+    await t.run(ctx => applyWebhook(ctx, status(r.waMessageId!, "sent", Math.floor(Date.now()/1000), r.phone)));
+  }
   return id;
 }
 

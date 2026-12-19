@@ -1,4 +1,5 @@
 import { defineSchema, defineTable } from "convex/server";
+import { vChat } from "./lib/chat";
 import { v } from "convex/values";
 
 export const vRole = v.union(v.literal("admin"), v.literal("member"), v.literal("inbox"));
@@ -21,7 +22,17 @@ export const vTemplateStatus = v.union(
 );
 export const vButtonAction = v.union(v.literal("confirm"), v.literal("decline"), v.literal("none"));
 /** A template button. No `type` = a quick reply (how every older template stored it). */
-export const vButtonType = v.union(v.literal("QUICK_REPLY"), v.literal("URL"), v.literal("PHONE_NUMBER"), v.literal("COPY_CODE"));
+export const vButtonType = v.union(v.literal("QUICK_REPLY"), v.literal("URL"), v.literal("PHONE_NUMBER"), v.literal("COPY_CODE"), v.literal("FLOW"));
+export const vInviteDetails = v.object({
+  date: v.optional(v.string()),
+  time: v.optional(v.string()),
+  table: v.optional(v.string()),
+  partySize: v.optional(v.string()),
+  linkCode: v.optional(v.string()),
+});
+export const vCardText = v.object({ text: v.string(), button: v.string(), url: v.string() });
+export const vTemplateCardInput = v.object({ ...vCardText.fields, storageId: v.id("_storage") });
+export const vTemplateCard = v.object({ ...vTemplateCardInput.fields, mediaId: v.optional(v.string()), uploadedAt: v.optional(v.number()) });
 export const vTemplateButton = v.object({
   text: v.string(),
   /** Only a quick reply records an answer; every other kind is "none". */
@@ -33,10 +44,14 @@ export const vTemplateButton = v.object({
   phone: v.optional(v.string()),
   /** COPY_CODE: the code the guest copies. */
   code: v.optional(v.string()),
+  flowId: v.optional(v.string()),
+  flowScreen: v.optional(v.string()),
 });
 /** What a button looks like at Meta (types, texts and targets), without our actions. */
 export const vMetaButton = v.object({
   type: vButtonType,
+  flowId: v.optional(v.string()),
+  flowScreen: v.optional(v.string()),
   text: v.string(),
   url: v.optional(v.string()),
   phone: v.optional(v.string()),
@@ -63,6 +78,7 @@ export const vAudienceKind = v.union(
   v.literal("category"),
   v.literal("notSent"),
   v.literal("noAnswer"),
+  v.literal("invitedNoAnswer"),
   v.literal("confirmed"),
   v.literal("declined"),
   // the test numbers; only valid while test mode is on
@@ -88,6 +104,8 @@ export const vCampaignStatus = v.union(
   v.literal("done"),
 );
 export const vRecipientStatus = v.union(
+  v.literal("accepted"),
+  v.literal("held"),
   v.literal("queued"),
   v.literal("sending"),
   v.literal("uncertain"),
@@ -101,6 +119,8 @@ export const vCampaignCounts = v.object({
   total: v.number(),
   queued: v.number(),
   sending: v.number(),
+  accepted: v.optional(v.number()),
+  held: v.optional(v.number()),
   sent: v.number(),
   delivered: v.number(),
   read: v.number(),
@@ -115,6 +135,10 @@ export const vMetaPhone = v.object({
   newNameStatus: v.optional(v.string()),
   qualityRating: v.optional(v.string()),
   throughputLevel: v.optional(v.string()),
+  canSendMessage: v.optional(v.string()),
+  sipOnly: v.optional(v.boolean()),
+  messagingLimit: v.optional(v.string()),
+  marketingOnboardingStatus: v.optional(v.string()),
   checkedAt: v.number(),
   error: v.optional(v.string()),
 });
@@ -160,6 +184,8 @@ export const vLocation = v.object({
 });
 export const vContactCard = v.object({ name: v.string(), phones: v.array(v.string()) });
 export const vMessageStatus = v.union(
+  v.literal("accepted"),
+  v.literal("held"),
   v.literal("queued"),
   v.literal("dispatching"),
   v.literal("uncertain"),
@@ -273,7 +299,22 @@ export default defineSchema({
     detail: v.string(),
   }).index("by_at", ["at"]),
 
+  // Keys are phone digits or "bsuid:<id>". State survives chat and guest deletion.
+  whatsappIdentities: defineTable({
+    key: v.string(),
+    canonical: v.optional(v.string()),
+    historyFor: v.optional(v.string()),
+    target: v.optional(v.string()),
+    identityAt: v.optional(v.number()),
+    stopped: v.optional(v.boolean()),
+    preferenceAt: v.optional(v.number()),
+    blocked: v.optional(v.boolean()),
+  }).index("by_key", ["key"]).index("by_history", ["historyFor"]),
+
   guests: defineTable({
+    flowAnswers: v.optional(v.string()),
+    flowAnsweredAt: v.optional(v.number()),
+    inviteDetails: v.optional(vInviteDetails),
     name: v.string(),
     phone: v.string(), // 9665XXXXXXXX, unique (enforced in mutations via by_phone)
     category: v.string(),
@@ -312,11 +353,20 @@ export default defineSchema({
   })
     .index("by_phone", ["phone"])
     .index("by_category_order", ["category", "order"])
+    .index("by_linkCode", ["inviteDetails.linkCode"])
     .index("by_assignee", ["assigneeId"])
     .index("by_isTest", ["isTest"])
     .index("by_syncAt", ["syncAt"]),
 
   templates: defineTable({
+    importReview: v.optional(v.boolean()),
+    resetTtl: v.optional(v.boolean()),
+    ttlSeconds: v.optional(v.number()),
+    cards: v.optional(v.array(vTemplateCard)),
+    /** A changed template is unsendable until submitted and re-approved. */
+    editFrom: v.optional(v.union(v.literal("APPROVED"), v.literal("PAUSED"), v.literal("REJECTED"))),
+    approvedEdits: v.optional(v.array(v.number())),
+    submissionStartedAt: v.optional(v.number()),
     name: v.string(),
     /** Arabic display name for the UI; `name` is Meta's technical name. */
     title: v.optional(v.string()),
@@ -402,6 +452,10 @@ export default defineSchema({
     createdBy: v.string(),
     createdAt: v.number(),
     startedAt: v.optional(v.number()),
+    scheduledAt: v.optional(v.number()),
+    scheduledBy: v.optional(v.string()),
+    expiresAt: v.optional(v.number()),
+    endReason: v.optional(v.union(v.literal("expired"), v.literal("cancelled"))),
     finishedAt: v.optional(v.number()),
     pausedReason: v.optional(v.string()),
     testMode: v.boolean(),
@@ -436,6 +490,7 @@ export default defineSchema({
     guestId: v.id("guests"),
     phone: v.string(),
     renderedName: v.string(),
+    personalizationHash: v.optional(v.string()),
     status: vRecipientStatus,
     waMessageId: v.optional(v.string()),
     messageId: v.optional(v.id("messages")),
@@ -484,6 +539,8 @@ export default defineSchema({
     .index("by_waMessageId", ["waMessageId"]),
 
   conversations: defineTable({
+    blockedAt: v.optional(v.number()),
+    blockPendingAt: v.optional(v.number()),
     phone: v.string(), // digits; unique (enforced via by_phone)
     guestId: v.optional(v.id("guests")),
     profileName: v.optional(v.string()),
@@ -515,6 +572,8 @@ export default defineSchema({
     .index("by_campaign_syncAt", ["campaignId", "syncAt"]),
 
   messages: defineTable({
+    chat: v.optional(vChat),
+    previewUrl: v.optional(v.boolean()),
     conversationId: v.id("conversations"),
     phone: v.string(),
     direction: v.union(v.literal("in"), v.literal("out")),
@@ -562,6 +621,9 @@ export default defineSchema({
     actorUserId: v.optional(v.id("users")),
     /** Template sends: content hash and greeting at prepare; the payload is rebuilt at dispatch and must match. */
     preparedContentHash: v.optional(v.string()),
+    sampleData: v.optional(v.boolean()),
+    personalizationHash: v.optional(v.string()),
+    flowAnswers: v.optional(v.string()),
     greetingName: v.optional(v.string()),
     /** Auto-replies: the guest answer that triggered it (re-checked at dispatch). */
     autoReplyFor: v.optional(v.object({ guestId: v.id("guests"), rsvp: vRsvp, rsvpAt: v.optional(v.number()), test: v.optional(v.boolean()) })),
@@ -570,6 +632,7 @@ export default defineSchema({
     statusAt: v.optional(v.number()),
   })
     .index("by_conversation", ["conversationId", "createdAt"])
+    .index("by_direction_kind", ["direction", "kind", "createdAt"])
     .index("by_status", ["status", "createdAt"])
     .index("by_phone", ["phone", "createdAt"])
     // The duplicate rule and the invitation tick read only the template messages that matter (every

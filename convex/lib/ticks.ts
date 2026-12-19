@@ -30,6 +30,8 @@ export function deliveryOf(status: Doc<"messages">["status"] | undefined): Invit
     case "blocked":
     case "received":
       return "none";
+    case "accepted":
+    case "held":
     case "queued":
     case "dispatching":
       return "sending";
@@ -39,7 +41,7 @@ export function deliveryOf(status: Doc<"messages">["status"] | undefined): Invit
 }
 
 /** The dashboard counts the latest real invitation in one of these states. */
-const LIVE_STATUSES = new Set<string>(["sent", "delivered", "read", "failed", "uncertain", "dispatching", "queued"]);
+const LIVE_STATUSES = new Set<string>(["accepted", "held", "sent", "delivered", "read", "failed", "uncertain", "dispatching", "queued"]);
 /** How far back the guest list looks for the latest invitation (invitations only). */
 const HISTORY = 50;
 /** How far back the chat list looked for its last line. */

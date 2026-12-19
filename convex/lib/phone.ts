@@ -1,6 +1,8 @@
 // Phone helpers. Stored form is digits only, Saudi mobile: 9665XXXXXXXX (12 digits).
 // The sheet shows the local form 05XXXXXXXX.
 
+export const isBusinessId = (id: string) => /^bsuid:[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9]{1,128}$/.test(id);
+
 /** Keep digits only (drops "+", spaces, dashes, brackets, RTL marks...). Arabic-Indic digits are converted. */
 export function digitsOnly(input: string | null | undefined): string {
   if (input === null || input === undefined) return "";

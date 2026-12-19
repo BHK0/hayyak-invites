@@ -173,7 +173,7 @@ describe("owners and the inbox role", () => {
     }
     expect(await t.run(async (ctx) => (await ctx.db.get(ids.g2.c))!.unreadCount)).toBe(1);
     const calls = mockFetch([ACCEPTED("wamid.R1")]);
-    expect((await inbox.action(api.inbox.sendText, { conversationId: ids.g1.c, text: "أهلاً" })).status).toBe("sent");
+    expect((await inbox.action(api.inbox.sendText, { conversationId: ids.g1.c, text: "أهلاً" })).status).toBe("accepted");
     expect(calls).toHaveLength(1);
   });
 

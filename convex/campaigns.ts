@@ -4,7 +4,9 @@ import { internalMutation, mutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import { requireAdmin, requireStaff } from "./lib/access";
+import { grantForEmail, requireAdmin, requireStaff } from "./lib/access";
+import { readMetaPhone } from "./lib/store";
+import { portfolioLimit } from "./lib/templateMetrics";
 import { audienceCategories, matchesAudience } from "./lib/audience";
 import { isCategory } from "./lib/categories";
 import { userError } from "./lib/errors";
@@ -14,6 +16,8 @@ import { isTestModeOn, testRecipientSet } from "./lib/sendGuard";
 import { sendEligibility } from "./lib/eligibility";
 import { adjustCampaignCounts, audit, campaignCounts, recountCampaign, ZERO_COUNTS } from "./lib/store";
 import { syncPhoneTicks } from "./lib/ticks";
+import { renderPlan } from "./lib/personalization";
+import { restrictions } from "./lib/identity";
 import { renderBody } from "./lib/templates";
 import { vAudience, vRecipientStatus } from "./schema";
 import type { SendResult } from "./whatsapp/send";
@@ -103,11 +107,20 @@ async function selectRecipients(ctx: QueryCtx, template: Doc<"templates">, audie
   const eligible: Doc<"guests">[] = [];
   let alreadySent = 0;
   let invitedAlready = 0;
+  let stopped = 0, blocked = 0;
+  const incomplete: { name: string; phone: string; missing: string[] }[] = [];
   const cache = new Map<Id<"campaigns">, Doc<"campaigns"> | null>();
   for (const g of candidates) {
+    const restriction = await restrictions(ctx, g.phone, template.metaCategory === "MARKETING");
+    if (restriction === "marketing_stopped") { stopped++; continue; }
+    if (restriction) { blocked++; continue; }
     // Test-mode campaigns are exempt from the duplicate rule (they never count as sent either).
     const el = testMode ? ({ ok: true } as const) : await sendEligibility(ctx, { phone: g.phone, template, guest: g, cache, stage: "plan" });
-    if (el.ok) eligible.push(g);
+    if (el.ok) {
+      const { missing } = renderPlan(template, greeting(g), g);
+      if (missing.length) incomplete.push({ name: g.name, phone: g.phone, missing });
+      else eligible.push(g);
+    }
     else if (el.code === "already_invited") invitedAlready++;
     else alreadySent++;
   }
@@ -121,10 +134,10 @@ async function selectRecipients(ctx: QueryCtx, template: Doc<"templates">, audie
       stableHash(template.bodyText + "|" + JSON.stringify(template.buttons)),
       audience,
       // What the admin reviewed: each recipient's id, normalised phone and rendered greeting name.
-      eligible.map((g) => [g._id, g.phone, greeting(g)]),
+      eligible.map((g) => [g._id, g.phone, renderPlan(template, greeting(g), g).hash]),
     ]),
   );
-  return { testMode, eligible, alreadySent, invitedAlready, audienceCount: audienceGuests.length, token };
+  return { testMode, eligible, alreadySent, invitedAlready, stopped, blocked, incomplete, audienceCount: audienceGuests.length, token };
 }
 
 async function loadTemplate(ctx: QueryCtx, templateId: Id<"templates">) {
@@ -209,6 +222,7 @@ export const failures = query({
       pendingInOtherCampaign: 0,
       mayHaveArrived: 0,
       guestChanged: 0,
+      restricted: 0,
       deliveryFailedAfterAccept: 0,
     };
     let retryableFailed = 0;
@@ -272,25 +286,72 @@ export const recipients = query({
   },
 });
 
+const timing = { scheduledAt: v.optional(v.number()), expiresAt: v.optional(v.number()) };
+type Timing = Pick<Doc<"campaigns">, "scheduledAt" | "expiresAt">;
+const BLOCKED = "واتساب يمنع الإرسال حاليًا. راجع حالة الحساب في مدير واتساب ثم أعد المحاولة.";
+const CLOSED = "انتهت مهلة الحملة أو أُلغيت. أنشئ حملة جديدة للإرسال.";
+
+function reviewedPlan(token: string, { scheduledAt, expiresAt }: Timing) {
+  for (const at of [scheduledAt, expiresAt]) {
+    if (at !== undefined && (!Number.isSafeInteger(at) || at > 8640000000000000)) throw userError("تحقّق من تاريخ الإرسال");
+  }
+  const now = Date.now();
+  if (scheduledAt !== undefined && scheduledAt <= now) throw userError("اختر موعد إرسال في المستقبل");
+  if (expiresAt !== undefined && expiresAt <= (scheduledAt ?? now)) throw userError("حدّد نهاية المهلة بعد موعد الإرسال");
+  return scheduledAt === undefined && expiresAt === undefined ? token : stableHash(JSON.stringify([token, scheduledAt, expiresAt]));
+}
+
+async function accountBlocked(ctx: QueryCtx) {
+  return (await readMetaPhone(ctx))?.canSendMessage === "BLOCKED";
+}
+
+/** Only an estimate. Other senders share this limit and a service window may exempt a recipient. */
+async function reviewHealth(ctx: QueryCtx) {
+  const phone = await readMetaPhone(ctx);
+  const limit = portfolioLimit(phone?.messagingLimit);
+  let estimatedRemaining: number | undefined;
+  if (limit && !phone?.error) {
+    const recent = await ctx.db.query("messages")
+      .withIndex("by_direction_kind", q => q.eq("direction", "out").eq("kind", "template").gt("createdAt", Date.now() - 86400000))
+      .take(1501);
+    if (recent.length <= 1500) {
+      const reached = new Set(recent.filter(m => m.waMessageId && m.status !== "failed").map(m => m.phone));
+      estimatedRemaining = Math.max(0, limit - reached.size);
+    }
+  }
+  return {
+    blocked: phone?.canSendMessage === "BLOCKED",
+    status: phone?.error ? undefined : phone?.canSendMessage,
+    sipOnly: !phone?.error && phone?.sipOnly,
+    marketing: phone?.error ? undefined : phone?.marketingOnboardingStatus,
+    limit: phone?.error ? undefined : limit,
+    unlimited: !phone?.error && phone?.messagingLimit?.includes("UNLIMITED"),
+    estimatedRemaining,
+  };
+}
+
 /** Step 1 of sending: what would happen. Read-only. */
 export const preview = query({
-  args: { templateId: v.id("templates"), audience: vAudience },
-  handler: async (ctx, { templateId, audience }) => {
+  args: { templateId: v.id("templates"), audience: vAudience, ...timing },
+  handler: async (ctx, { templateId, audience, ...plan }) => {
     await requireAdmin(ctx);
     const t = await loadTemplate(ctx, templateId);
     const sel = await selectRecipients(ctx, t, audience);
     return {
-      previewToken: sel.token,
+      previewToken: reviewedPlan(sel.token, plan),
+      health: await reviewHealth(ctx),
       count: sel.eligible.length,
       alreadySent: sel.alreadySent,
       skippedInvitedAlready: sel.invitedAlready,
+      stopped: sel.stopped, blocked: sel.blocked, incomplete: sel.incomplete,
       audienceCount: sel.audienceCount,
       testModeLimited: sel.testMode,
       testModeNote: sel.testMode ? TEST_MODE_NOTE : undefined,
-      samples: sel.eligible.slice(0, 3).map((g) => ({
+      samples: sel.eligible.map((g) => ({
         name: g.name,
         phone: g.phone,
-        body: renderBody(t.bodyText, greeting(g)),
+        body: renderPlan(t, greeting(g), g).body,
+        urls: renderPlan(t, greeting(g), g).urls,
         headerText: t.header?.format === "TEXT" && t.header.text ? renderBody(t.header.text, greeting(g)) : undefined,
       })),
       buttons: t.buttons.map((b) => b.text),
@@ -300,12 +361,13 @@ export const preview = query({
 
 /** Step 2 of sending: needs the token of the preview the admin saw. */
 export const start = mutation({
-  args: { templateId: v.id("templates"), audience: vAudience, previewToken: v.string() },
-  handler: async (ctx, { templateId, audience, previewToken }) => {
+  args: { templateId: v.id("templates"), audience: vAudience, previewToken: v.string(), ...timing },
+  handler: async (ctx, { templateId, audience, previewToken, ...plan }) => {
     const me = await requireAdmin(ctx);
     const t = await loadTemplate(ctx, templateId);
     const sel = await selectRecipients(ctx, t, audience);
-    if (sel.token !== previewToken) throw userError(STALE_PREVIEW);
+    if (reviewedPlan(sel.token, plan) !== previewToken) throw userError(STALE_PREVIEW);
+    if (await accountBlocked(ctx)) throw userError(BLOCKED);
     if (sel.eligible.length === 0) {
       throw userError(sel.testMode ? "لا يوجد ضيف بأرقام التجربة؛ أضف رقم تجربة من الإعدادات أولاً" : "لا يوجد مستلمون لهذا الاختيار");
     }
@@ -315,11 +377,12 @@ export const start = mutation({
       templateName: t.name,
       purpose: t.purpose,
       audience,
-      status: "running",
+      status: plan.scheduledAt ? "queued" : "running",
+      ...plan,
       skippedAlreadySent: sel.alreadySent + sel.invitedAlready,
       createdBy: me.email,
       createdAt: now,
-      startedAt: now,
+      startedAt: plan.scheduledAt ? undefined : now,
       testMode: sel.testMode,
       // What the preview covered: the template's content revision and hash.
       ...reviewSnapshot(t),
@@ -336,6 +399,7 @@ export const start = mutation({
         guestId: g._id,
         phone: g.phone,
         renderedName: greeting(g),
+        personalizationHash: renderPlan(t, greeting(g), g).hash,
         status: "queued",
         templateId,
         purpose: t.purpose,
@@ -348,16 +412,19 @@ export const start = mutation({
     await audit(
       ctx,
       me.email,
-      "campaign.start",
+      plan.scheduledAt ? "campaign.schedule" : "campaign.start",
       `${t.title ?? t.name}: ${sel.eligible.length} مستلم${sel.testMode ? " (وضع التجربة)" : ""}، تخطّي ${sel.alreadySent + sel.invitedAlready} أُرسل لهم سابقاً`,
     );
-    await ctx.scheduler.runAfter(0, internal.campaigns.work, { campaignId });
+    if (plan.scheduledAt) await ctx.scheduler.runAt(plan.scheduledAt, internal.campaigns.launch, { campaignId });
+    else await ctx.scheduler.runAfter(0, internal.campaigns.work, { campaignId });
+    if (plan.expiresAt) await ctx.scheduler.runAt(plan.expiresAt, internal.campaigns.expire, { campaignId });
     return campaignId;
   },
 });
 
 /** A live campaign is never resumed or retried while test mode is on (it would only be blocked). */
 async function refuseLiveInTestMode(ctx: QueryCtx, c: Doc<"campaigns">) {
+  if (c.endReason || (c.expiresAt !== undefined && c.expiresAt <= Date.now())) throw userError(CLOSED);
   const s = await ctx.db.query("settings").first();
   const testModeNow = isTestModeOn(s?.testMode);
   if (!c.testMode && testModeNow) throw userError(TEST_MODE_BLOCKS_LIVE);
@@ -455,9 +522,16 @@ export const resume = mutation({
     if (needsAcceptance(c, tNow)) throw userError(TEMPLATE_CHANGE_PENDING);
     if (!templateSendable(tNow)) throw userError(TEMPLATE_VERIFYING);
     await refuseLiveInTestMode(ctx, c);
-    await ctx.db.patch(campaignId, { status: "running", pausedReason: undefined, finishedAt: undefined });
+    if (await accountBlocked(ctx)) throw userError(BLOCKED);
+    const waiting = !!c.scheduledAt && c.scheduledAt > Date.now();
+    await ctx.db.patch(campaignId, {
+      status: waiting ? "queued" : "running",
+      startedAt: waiting ? undefined : c.startedAt ?? Date.now(),
+      scheduledBy: waiting ? me.email : c.scheduledBy,
+      pausedReason: undefined, finishedAt: undefined,
+    });
     await audit(ctx, me.email, "campaign.resume", c.templateName);
-    await ensureWorker(ctx, campaignId);
+    if (!waiting) await ensureWorker(ctx, campaignId);
     return null;
   },
 });
@@ -466,9 +540,9 @@ export const resume = mutation({
 async function eligibleAgain(ctx: QueryCtx, c: Doc<"campaigns">, r: Doc<"campaignRecipients">, waiveMessageIds?: Id<"messages">[]) {
   const guest = await ctx.db.get(r.guestId);
   if (!guest || guest.phone !== r.phone) return false;
-  if (c.testMode) return true;
   const template = await ctx.db.get(c.templateId);
-  if (!template) return false;
+  if (!template || await restrictions(ctx, r.phone, template.metaCategory === "MARKETING")) return false;
+  if (c.testMode) return true;
   return (await sendEligibility(ctx, { phone: r.phone, template, guest, excludeRecipientId: r._id, waiveMessageIds, stage: "plan" })).ok;
 }
 
@@ -487,6 +561,7 @@ type NotRetryableReason =
   | "pendingInOtherCampaign"
   | "mayHaveArrived"
   | "guestChanged"
+  | "restricted"
   | "deliveryFailedAfterAccept";
 
 /** Classify a failed row: retryable, or the one reason it is not. */
@@ -495,9 +570,10 @@ async function whyNotRetryable(ctx: QueryCtx, c: Doc<"campaigns">, r: Doc<"campa
   if (r.waMessageId) return "deliveryFailedAfterAccept";
   const guest = await ctx.db.get(r.guestId);
   if (!guest || guest.phone !== r.phone) return "guestChanged";
-  if (c.testMode) return "retryable";
   const template = await ctx.db.get(c.templateId);
   if (!template) return "mayHaveArrived";
+  if (await restrictions(ctx, r.phone, template.metaCategory === "MARKETING")) return "restricted";
+  if (c.testMode) return "retryable";
   const el = await sendEligibility(ctx, { phone: r.phone, template, guest, excludeRecipientId: r._id, stage: "plan" });
   if (el.ok) return "retryable";
   return el.prior === "maybe" ? "mayHaveArrived" : el.prior === "pending" ? "pendingInOtherCampaign" : "sentInOtherCampaign";
@@ -646,6 +722,84 @@ export const testNumbers = internalQuery({
 
 // ---------------- worker ----------------
 
+/** A paused or cancelled campaign must never wake up when its scheduled start arrives. */
+async function launchDue(ctx: MutationCtx, c: Doc<"campaigns">) {
+  if (c.status !== "queued" || !c.scheduledAt || c.scheduledAt > Date.now()) return;
+  if (c.expiresAt && c.expiresAt <= Date.now()) return await closeQueue(ctx, c, "expired", "system");
+  const template = await ctx.db.get(c.templateId);
+  let reason: string | undefined;
+  if ((await grantForEmail(ctx.db, c.scheduledBy ?? c.createdBy))?.role !== "admin") reason = "لم يعد من جدْول الحملة مشرفًا";
+  else if (needsAcceptance(c, template)) reason = TEMPLATE_CHANGE_PENDING;
+  else if (!templateSendable(template)) reason = TEMPLATE_VERIFYING;
+  else if (await accountBlocked(ctx)) reason = BLOCKED;
+  else {
+    try {
+      await refuseLiveInTestMode(ctx, c);
+    } catch (err) {
+      if (!(err instanceof Error) || !("data" in err)) throw err;
+      reason = c.testMode ? TEST_CAMPAIGN_ONLY_IN_TEST_MODE : TEST_MODE_BLOCKS_LIVE;
+    }
+  }
+  if (reason) {
+    await ctx.db.patch(c._id, { status: "paused", pausedReason: reason });
+    await audit(ctx, "system", "campaign.pause", c.templateName);
+    return;
+  }
+  await ctx.db.patch(c._id, { status: "running", startedAt: Date.now() });
+  await audit(ctx, "system", "campaign.start", c.templateName);
+  await ctx.scheduler.runAfter(0, internal.campaigns.work, { campaignId: c._id });
+}
+
+export const launch = internalMutation({
+  args: { campaignId: v.id("campaigns") },
+  handler: async (ctx, { campaignId }) => {
+    const c = await ctx.db.get(campaignId);
+    if (c) await launchDue(ctx, c);
+  },
+});
+
+/** Release pending duplicate reservations. An attempt already dispatched to Meta keeps its own outcome. */
+async function closeQueue(ctx: MutationCtx, c: Doc<"campaigns">, reason: "expired" | "cancelled", actor: string) {
+  if (c.status === "done") return;
+  const now = Date.now();
+  const errorCode = "campaign_" + reason;
+  const errorMessage = reason === "expired" ? "انتهت مهلة الإرسال قبل وصول الدور" : "ألغى المشرف الإرسال";
+  for (const status of ["queued", "sending"] as const) {
+    const rows = await ctx.db.query("campaignRecipients").withIndex("by_campaign_status", q => q.eq("campaignId", c._id).eq("status", status)).collect();
+    for (const row of rows) {
+      if (row.messageId) {
+        const message = await ctx.db.get(row.messageId);
+        if (message && message.status !== "queued") continue;
+        if (message) {
+          await ctx.db.patch(message._id, { status: "blocked", errorMessage, errorCode, statusAt: now });
+          await ctx.db.insert("messageEvents", { messageId: message._id, status: "blocked", source: "local", at: now, receivedAt: now, matched: true, errorMessage, errorCode });
+          await syncPhoneTicks(ctx, row.phone);
+        }
+      }
+      await ctx.db.patch(row._id, { status: "blocked", errorCode, errorMessage, updatedAt: now, noResend: true });
+    }
+  }
+  await ctx.db.patch(c._id, { endReason: reason, status: "done", finishedAt: now, pausedReason: undefined });
+  await recountCampaign(ctx, c._id);
+  await audit(ctx, actor, "campaign." + reason, c.templateName);
+}
+
+export const expire = internalMutation({
+  args: { campaignId: v.id("campaigns") },
+  handler: async (ctx, { campaignId }) => {
+    const c = await ctx.db.get(campaignId);
+    if (c?.expiresAt && c.expiresAt <= Date.now()) await closeQueue(ctx, c, "expired", "system");
+  },
+});
+
+export const cancel = mutation({
+  args: { campaignId: v.id("campaigns") },
+  handler: async (ctx, { campaignId }) => {
+    const me = await requireAdmin(ctx);
+    await closeQueue(ctx, await getCampaignOrThrow(ctx, campaignId), "cancelled", me.email);
+  },
+});
+
 async function maybeFinish(ctx: MutationCtx, campaignId: Id<"campaigns">) {
   const c = await ctx.db.get(campaignId);
   if (!c) return;
@@ -661,6 +815,11 @@ export const claimOne = internalMutation({
   handler: async (ctx, { campaignId }) => {
     const c = await ctx.db.get(campaignId);
     if (!c || c.status !== "running") return null;
+    if (c.expiresAt && c.expiresAt <= Date.now()) {
+      await closeQueue(ctx, c, "expired", "system");
+      return null;
+    }
+    if (c.scheduledAt && c.scheduledAt > Date.now()) return null;
     const r = await ctx.db
       .query("campaignRecipients")
       .withIndex("by_campaign_status", (q) => q.eq("campaignId", campaignId).eq("status", "queued"))
@@ -677,6 +836,7 @@ export const claimOne = internalMutation({
 export const pauseForRateLimit = internalMutation({
   args: { campaignId: v.id("campaigns"), code: v.string() },
   handler: async (ctx, { campaignId, code }) => {
+    if ((await ctx.db.get(campaignId))?.status !== "running") return;
     await ctx.db.patch(campaignId, {
       status: "paused",
       pausedReason: `توقّفت الحملة تلقائياً: واتساب طلب الإبطاء (حد الإرسال ${code}). استأنفها بعد بضع دقائق.`,
@@ -749,7 +909,9 @@ export const sweepStaleClaims = internalMutation({
     for (const r of stale) {
       const msg = r.messageId ? await ctx.db.get(r.messageId) : null;
       touched.add(r.campaignId);
-      if (msg && (msg.status === "sent" || msg.status === "delivered" || msg.status === "read")) {
+      if (msg && (msg.status === "accepted" || msg.status === "held")) {
+        await ctx.db.patch(r._id, { status: msg.status, waMessageId: msg.waMessageId, updatedAt: now });
+      } else if (msg && (msg.status === "sent" || msg.status === "delivered" || msg.status === "read")) {
         await ctx.db.patch(r._id, { status: msg.status, waMessageId: msg.waMessageId, sentAt: msg.dispatchAt ?? now, updatedAt: now });
       } else if (msg && (msg.status === "failed" || msg.status === "blocked")) {
         await ctx.db.patch(r._id, { status: msg.status, errorCode: msg.errorCode, errorMessage: msg.errorMessage, failedAt: now, updatedAt: now });
@@ -789,7 +951,10 @@ export const sweepStaleClaims = internalMutation({
     for (const c of touched) await maybeFinish(ctx, c);
     // Worker recovery: a running campaign with queued rows and no worker gets one.
     let workersStarted = 0;
-    // Only running campaigns (index): this cron runs every 5 minutes, busy or not.
+    // Also recover a missed scheduled launch. launchDue checks the current status atomically.
+    for (const c of await ctx.db.query("campaigns").withIndex("by_status", q => q.eq("status", "queued")).collect()) {
+      await launchDue(ctx, c);
+    }
     for (const c of await ctx.db
       .query("campaigns")
       .withIndex("by_status", (q) => q.eq("status", "running"))

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
+  CalendarDays,
   Check,
   CheckCheck,
   ChevronDown,
@@ -38,6 +39,7 @@ import { RSVP_LABEL, RSVP_TONE, STATE_LABEL } from "../lib/labels";
 import { STATE_PILL, StateIcon } from "../components/status";
 import { RsvpChoice, rsvpNote } from "../components/RsvpChoice";
 import type { Guest, GuestInput, InviteDelivery, Rsvp } from "../lib/types";
+import { INVITE_FIELDS, type InviteDetails } from "../../convex/lib/templates";
 
 type RsvpFilter = "all" | Rsvp;
 const RSVP_FILTERS: Array<{ value: RsvpFilter; label: string }> = [
@@ -309,6 +311,29 @@ function DeliveryMark({ state }: { state: InviteDelivery }) {
 }
 
 const EMPTY: GuestInput = { name: "", phone: "", category: CATEGORIES[0], greetingName: "", notes: "", rsvp: "none" };
+const INVITE_EXAMPLES = { date: "الخميس، 24 ديسمبر", time: "8 مساءً", table: "12", partySize: "3", linkCode: "VIP-204" };
+
+/** Keep custom Arabic wording editable even after choosing a date or time from the phone. */
+function InvitePicker({ kind, onPick }: { kind: "date" | "time"; onPick(text: string): void }) {
+  const Icon = kind === "date" ? CalendarDays : Clock;
+  return (
+    <span className="absolute inset-y-0 end-0 grid w-12 place-items-center rounded-xl text-pine focus-within:ring-2">
+      <Icon className="size-[18px]" aria-hidden />
+      <input type={kind} aria-label={`اختيار ${INVITE_FIELDS[kind]}`}
+        className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+        onClick={(e) => e.currentTarget.showPicker?.()}
+        onChange={(e) => {
+          const value = e.currentTarget.value;
+          if (!value) return;
+          const isDate = kind === "date";
+          const chosen = new Date(isDate ? value + "T12:00" : "2000-01-01T" + value);
+          onPick(new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", isDate
+            ? { weekday: "long", day: "numeric", month: "long", year: "numeric" }
+            : { hour: "numeric", minute: "2-digit", hour12: true }).format(chosen));
+        }} />
+    </span>
+  );
+}
 
 function GuestSheet({
   guest,
@@ -335,6 +360,7 @@ function GuestSheet({
           category: g.category,
           assigneeId: g.assigneeId ?? null,
           greetingName: g.greetingName ?? "",
+          inviteDetails: g.inviteDetails,
           notes: g.notes ?? "",
           rsvp: g.rsvp,
         }
@@ -377,6 +403,7 @@ function GuestSheet({
       open={!!guest}
       onClose={onClose}
       title={isNew ? "ضيف جديد" : "بيانات الضيف"}
+      subtitle={g && <span className="block truncate font-medium text-ink-2">{g.name} · <bdi>{toLocalPhone(g.phone)}</bdi></span>}
       footer={
         <div className="flex gap-2">
           <Button className="flex-1" busy={busy === "save"} onClick={save}>
@@ -489,6 +516,40 @@ function GuestSheet({
             />
           )}
         </Field>
+        <details className="group rounded-xl border border-line px-3">
+          <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between py-3 text-base font-semibold text-pine-ink [&::-webkit-details-marker]:hidden">تفاصيل الدعوة والرابط الخاص<ChevronDown className="size-5 group-open:rotate-180" aria-hidden /></summary>
+          <div className="grid grid-cols-2 gap-3 pb-4">
+            {(Object.keys(INVITE_FIELDS) as (keyof InviteDetails)[]).map((key) => (
+              <div key={key} className={cx("min-w-0", key !== "table" && key !== "partySize" && "col-span-2")}>
+                <Field label={INVITE_FIELDS[key]} hint={key === "linkCode" ? "اختر رمزًا فريدًا يُضاف إلى نهاية رابط الدعوة." : undefined}>
+                  {(id) => (
+                    <div className="relative">
+                      <input id={id} className={cx("field text-ink placeholder:text-[15px] placeholder:text-muted/85", (key === "date" || key === "time") && "pe-12")}
+                        dir={key === "linkCode" && form.inviteDetails?.linkCode ? "ltr" : "rtl"} maxLength={128} placeholder={`مثال ${INVITE_EXAMPLES[key]}`}
+                        inputMode={key === "partySize" ? "numeric" : "text"}
+                        value={form.inviteDetails?.[key] ?? ""} autoComplete="off"
+                        onChange={(e) => set("inviteDetails", { ...form.inviteDetails, [key]: e.target.value })} />
+                      {(key === "date" || key === "time") && <InvitePicker kind={key} onPick={(value) => set("inviteDetails", { ...form.inviteDetails, [key]: value })} />}
+                    </div>
+                  )}
+                </Field>
+              </div>
+            ))}
+          </div>
+        </details>
+        {g?.flowAnswers && (
+          <details className="group rounded-xl border border-line px-3">
+            <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between py-3 text-base font-semibold text-pine-ink [&::-webkit-details-marker]:hidden">آخر رد على نموذج واتساب<ChevronDown className="size-5 group-open:rotate-180" aria-hidden /></summary>
+            <dl className="space-y-2 pb-3 text-sm">
+              {Object.entries(JSON.parse(g.flowAnswers) as Record<string, unknown>).map(([key, value]) => (
+                <div key={key} className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                  <dt className="text-muted">{new Map([["rsvp", "الحضور"], ["attendance", "الحضور"], ["companions", "عدد المرافقين"], ["names", "أسماء المرافقين"], ["transport", "النقل"], ["notes", "ملاحظات"]]).get(key) ?? key}</dt>
+                  <dd dir="auto">{value === "confirmed" ? "تأكيد" : value === "declined" ? "اعتذار" : typeof value === "string" ? value : JSON.stringify(value)}</dd>
+                </div>
+              ))}
+            </dl>
+          </details>
+        )}
         <Field label="ملاحظات">
           {(id) => <textarea id={id} rows={2} className="field" value={form.notes ?? ""} onChange={(e) => set("notes", e.target.value)} />}
         </Field>
@@ -510,11 +571,11 @@ function GuestSheet({
         )}
 
         {g && (
-          <div className="flex flex-wrap gap-2 border-t border-line pt-4">
+          <div className="flex flex-wrap gap-2 border-t border-line pt-4 pb-2">
             {g.conversationId ? (
               <Link
                 to={`/inbox/${g.conversationId}`}
-                className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-line-strong px-3.5 text-[14px] font-medium text-pine hover:bg-pine-soft"
+                className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-pine-soft px-3.5 text-[15px] font-semibold text-pine-ink ring-1 ring-pine/50 ring-inset hover:bg-sunk"
               >
                 <MessageCircle className="size-[18px]" aria-hidden />
                 فتح المحادثة
@@ -523,6 +584,7 @@ function GuestSheet({
               <Button
                 size="sm"
                 variant="secondary"
+                className="!rounded-xl"
                 busy={busy === "openChat"}
                 icon={<MessageCircle className="size-[18px]" />}
                 onClick={async () => {
@@ -538,15 +600,14 @@ function GuestSheet({
               </Button>
             )}
             {isAdmin && !g.isTest && (
-              <Button
-                size="sm"
-                variant="danger"
-                className="ms-auto"
-                icon={<Trash2 className="size-[18px]" />}
+              <button
+                type="button"
+                className="ms-auto inline-flex min-h-11 items-center gap-2 rounded-xl px-3.5 text-sm font-medium text-no hover:bg-no-soft"
                 onClick={() => setConfirmDelete(true)}
               >
+                <Trash2 className="size-[17px] text-no" aria-hidden />
                 حذف الضيف
-              </Button>
+              </button>
             )}
           </div>
         )}

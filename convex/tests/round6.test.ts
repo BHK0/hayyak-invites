@@ -306,7 +306,7 @@ describe("7. UI data", () => {
     }
     expect(data).toMatchObject({ code: "duplicate", reason: "other_invitation" });
     await expect(member.action(api.inbox.sendTemplate, { conversationId: conv, templateId: invB, confirmDuplicate: true })).rejects.toThrow(INVITATION_CONFIRM_ADMIN_ONLY);
-    expect((await admin.action(api.inbox.sendTemplate, { conversationId: conv, templateId: invB, confirmDuplicate: true })).status).toBe("sent");
+    expect((await admin.action(api.inbox.sendTemplate, { conversationId: conv, templateId: invB, confirmDuplicate: true })).status).toBe("accepted");
   });
 
   it("campaigns.get explains failed vs retryable", async () => {

@@ -144,7 +144,7 @@ describe("sending a file", () => {
     await t.run(async (ctx) => ctx.db.patch(conversationId, { lastInboundAt: Date.now() }));
     const again = await t.run(async (ctx) => ctx.storage.store(new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" })));
     const r = await admin.action(api.inbox.sendMedia, { conversationId, storageId: again, caption: "تفضل" });
-    expect(r.status).toBe("sent");
+    expect(r.status).toBe("accepted");
     expect(calls).toHaveLength(1);
     const body = calls[0].body as { to: string; type: string; image: { link: string; caption: string } };
     expect(body).toMatchObject({ to: FROM, type: "image", image: { caption: "تفضل" } });
@@ -274,6 +274,8 @@ describe("an invitation WhatsApp reports as failed", () => {
     await t.action(internal.campaigns.work, { campaignId: c1 });
     expect(calls).toHaveLength(2);
     const marked = () => t.run(async (ctx) => (await ctx.db.query("guests").collect()).filter((g) => g.invitationSentAt !== undefined).length);
+    expect(await marked()).toBe(0);
+    for (const id of ["wamid.A1", "wamid.A2"]) await t.run(ctx => applyWebhook(ctx, status(id, "sent", Date.now())));
     expect(await marked()).toBe(2);
 
     const failedId = (calls.find((c) => (c.body as { to: string }).to === FROM) ? await t.run(async (ctx) => (await ctx.db.query("messages").withIndex("by_phone", (q) => q.eq("phone", FROM)).collect())[0].waMessageId) : "")!;
@@ -293,6 +295,7 @@ describe("an invitation WhatsApp reports as failed", () => {
     await t.action(internal.campaigns.work, { campaignId: c2 });
     expect(calls).toHaveLength(3);
     expect((calls[2].body as { to: string }).to).toBe(FROM);
+    await t.run(ctx => applyWebhook(ctx, status("wamid.A3", "sent", Date.now())));
     expect(await marked()).toBe(2);
   });
 

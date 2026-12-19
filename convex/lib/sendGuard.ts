@@ -1,6 +1,6 @@
 // The pure recipient guard used by the send lock (convex/whatsapp/send.ts).
 // Fail closed: anything unexpected means "refuse".
-import { digitsOnly } from "./phone";
+import { digitsOnly, isBusinessId } from "./phone";
 
 export type GuardInput = {
   /** The raw value read from the settings row. Only the literal `false` means test mode is off. */
@@ -62,6 +62,10 @@ export function checkRecipient(input: GuardInput): GuardResult {
     const test = normalizeTestRecipient(input.testRecipient);
     // A missing or malformed test recipient refuses everything, even with test mode off.
     if (!test) return { allowed: false, reason: GUARD_REASONS.noTestRecipient };
+    if (input.recipient?.startsWith("bsuid:")) {
+      if (!isBusinessId(input.recipient)) return { allowed: false, reason: GUARD_REASONS.badRecipient };
+      return isTestModeOn(input.testMode) ? { allowed: false, reason: GUARD_REASONS.testModeOnly } : { allowed: true };
+    }
     const to = digitsOnly(input.recipient);
     if (to.length < 8 || to.length > 15) return { allowed: false, reason: GUARD_REASONS.badRecipient };
     if (isTestModeOn(input.testMode)) {

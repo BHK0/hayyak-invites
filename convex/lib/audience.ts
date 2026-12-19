@@ -1,5 +1,5 @@
 // Pure audience selection for campaigns.
-export type AudienceKind = "all" | "category" | "notSent" | "noAnswer" | "confirmed" | "declined" | "test" | "failed";
+export type AudienceKind = "all" | "category" | "notSent" | "noAnswer" | "invitedNoAnswer" | "confirmed" | "declined" | "test" | "failed";
 export type Audience = {
   kind: AudienceKind;
   /** kind "category", older campaigns: the one category */
@@ -39,6 +39,8 @@ export function matchesAudience(g: AudienceGuest, a: Audience): boolean {
       return g.invitationSentAt === undefined;
     case "noAnswer":
       return g.rsvp === "none";
+    case "invitedNoAnswer":
+      return g.invitationSentAt !== undefined && g.rsvp === "none";
     case "confirmed":
       return g.rsvp === "confirmed";
     case "declined":

@@ -11,7 +11,7 @@ import { normalizeSaudiMobile } from "./lib/phone";
 import { sortForSheet } from "./lib/mirror";
 import { audit, ensureConversation, markMirrorDirty, recountCampaign } from "./lib/store";
 import { guestGreeting, withTitle } from "./lib/greeting";
-import { vRsvp } from "./schema";
+import { vInviteDetails, vRsvp } from "./schema";
 import { guestInviteTick } from "./lib/ticks";
 import { filterGuests, guestMatchesSearch } from "./lib/listFilters";
 import { guestCounts } from "./lib/listViews";
@@ -72,6 +72,7 @@ export const get = query({
 });
 
 const vGuestInput = {
+  inviteDetails: v.optional(vInviteDetails),
   name: v.string(),
   phone: v.string(),
   category: v.string(),
@@ -81,6 +82,19 @@ const vGuestInput = {
   /** Owner; null = none. On update, omit to keep the current owner. */
   assigneeId: v.optional(v.union(v.id("assignees"), v.null())),
 };
+
+async function cleanInviteDetails(ctx: MutationCtx, details?: Doc<"guests">["inviteDetails"], except?: Id<"guests">) {
+  if (!details) return;
+  const data: Record<string, string> = {};
+  for (const [k, text] of Object.entries(details)) if (text?.trim()) data[k] = text.trim();
+  if (Object.values(data).some((v) => v.length > 128 || /[\r\n\t]| {5}/.test(v))) throw userError("تفاصيل الدعوة سطر واحد لكل حقل، حتى 128 حرفًا");
+  if (data.linkCode) {
+    if (!/^[a-zA-Z0-9_-]+$/.test(data.linkCode)) throw userError("رمز الرابط يقبل حروفًا إنجليزية وأرقامًا وشرطة وشرطة سفلية فقط");
+    const other = await ctx.db.query("guests").withIndex("by_linkCode", (q) => q.eq("inviteDetails.linkCode", data.linkCode)).first();
+    if (other && other._id !== except) throw userError("رمز الدعوة مستخدم لضيف آخر");
+  }
+  return Object.keys(data).length ? data : undefined;
+}
 
 async function checkAssignee(ctx: MutationCtx, id: Id<"assignees"> | null | undefined) {
   if (id && !(await ctx.db.get(id))) throw userError("المسؤول غير موجود");
@@ -164,6 +178,7 @@ export const create = mutation({
     const rsvp = input.rsvp ?? "none";
     const id = await ctx.db.insert("guests", {
       ...c,
+      inviteDetails: await cleanInviteDetails(ctx, input.inviteDetails),
       rsvp,
       rsvpAt: rsvp !== "none" ? now : undefined,
       rsvpSource: rsvp !== "none" ? "manual" : undefined,
@@ -195,6 +210,7 @@ export const update = mutation({
     // Explicitly clear optional text fields that were emptied.
     patch.greetingName = c.greetingName;
     patch.notes = c.notes;
+    if (input.inviteDetails) patch.inviteDetails = await cleanInviteDetails(ctx, input.inviteDetails, id);
     if (c.category !== g.category) patch.order = await nextOrder(ctx, c.category);
     if (input.rsvp && input.rsvp !== g.rsvp) {
       patch.rsvp = input.rsvp;

@@ -1,0 +1,58 @@
+{
+  "version": "7.3",
+  "screens": [
+    {
+      "id": "RSVP",
+      "title": "الرد على الدعوة",
+      "terminal": true,
+      "success": true,
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "response",
+            "children": [
+              {
+                "type": "RadioButtonsGroup",
+                "name": "rsvp",
+                "label": "هل ستشاركنا المناسبة؟",
+                "required": true,
+                "data-source": [
+                  { "id": "confirmed", "title": "سأحضر بإذن الله" },
+                  { "id": "declined", "title": "أعتذر عن الحضور" }
+                ]
+              },
+              { "type": "TextInput", "name": "companions", "label": "عدد المرافقين", "input-type": "number" },
+              { "type": "TextArea", "name": "names", "label": "أسماء المرافقين" },
+              {
+                "type": "RadioButtonsGroup",
+                "name": "transport",
+                "label": "هل تحتاج إلى وسيلة نقل؟",
+                "data-source": [
+                  { "id": "yes", "title": "نعم" },
+                  { "id": "no", "title": "لا" }
+                ]
+              },
+              { "type": "TextArea", "name": "notes", "label": "ملاحظات للمنظّمين" },
+              {
+                "type": "Footer",
+                "label": "إرسال الرد",
+                "on-click-action": {
+                  "name": "complete",
+                  "payload": {
+                    "rsvp": "${form.rsvp}",
+                    "companions": "${form.companions}",
+                    "names": "${form.names}",
+                    "transport": "${form.transport}",
+                    "notes": "${form.notes}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

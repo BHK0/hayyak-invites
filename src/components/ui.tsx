@@ -339,7 +339,7 @@ export function Segmented<T extends string>({
           onClick={() => onChange(o.value)}
           className={cx(
             "min-h-10 flex-1 rounded-lg px-2 text-[14px] transition-colors",
-            value === o.value ? "bg-surface font-semibold text-ink shadow-sm" : "text-ink-2",
+            value === o.value ? "bg-pine-soft font-semibold text-pine-ink ring-1 ring-pine ring-inset" : "text-ink-2",
           )}
         >
           {o.label}
@@ -408,12 +408,12 @@ export function Sheet({
         aria-modal="true"
         aria-label={title}
         className={cx(
-          "anim-sheet relative flex max-h-[92dvh] w-full flex-col rounded-t-sheet bg-surface shadow-2xl outline-none md:rounded-sheet",
+          "anim-sheet relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-sheet bg-surface shadow-2xl outline-none md:rounded-sheet",
           wide ? "md:max-w-2xl" : "md:max-w-lg",
         )}
       >
         <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-line-strong md:hidden" aria-hidden />
-        <div className="flex items-start justify-between gap-2 px-5 pt-3 pb-3 md:pt-5">
+        <div className="relative z-10 flex shrink-0 items-start justify-between gap-2 border-b border-line bg-surface px-5 pt-3 pb-3 after:pointer-events-none after:absolute after:inset-x-0 after:top-full after:h-4 after:bg-linear-to-b after:from-surface after:from-50% after:to-transparent md:pt-5">
           <div className="min-w-0 pt-1.5">
             <h2 className="text-[19px] leading-7 font-bold [overflow-wrap:anywhere]">{title}</h2>
             {subtitle && <p className="mt-0.5 text-[14px] leading-6 text-muted">{subtitle}</p>}
@@ -422,10 +422,10 @@ export function Sheet({
             <X className="size-5" />
           </IconButton>
         </div>
-        <div ref={body} className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">
+        <div ref={body} className="min-h-0 flex-1 scroll-py-4 overflow-y-auto overscroll-contain px-5 pt-4 pb-5">
           {children}
         </div>
-        {footer && <div className="pb-safe border-t border-line px-5 py-3">{footer}</div>}
+        {footer && <div className="shrink-0 border-t border-line px-5 pt-3 pb-[calc(0.875rem+env(safe-area-inset-bottom))]">{footer}</div>}
       </div>
     </div>,
     document.body,

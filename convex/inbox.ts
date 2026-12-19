@@ -5,7 +5,7 @@
 // an id that does not exist. With no owner linked it sees nothing.
 import { v } from "convex/values";
 import { action, internalQuery, query } from "./_generated/server";
-import { internalMutation, mutation } from "./functions";
+import { mutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -25,7 +25,8 @@ import { ConvexError } from "convex/values";
 import { isTestModeOn, testRecipientSet } from "./lib/sendGuard";
 import { inFlightLive } from "./settings";
 import { TEMPLATE_UNCONFIRMED } from "./lib/templateContent";
-import { classifyUpload, MAX_CAPTION } from "./lib/media";
+import { canCaption, classifyUpload, MAX_CAPTION, specialMediaError } from "./lib/media";
+import { chatError, vChat } from "./lib/chat";
 import { conversationTick, syncPhoneTicks } from "./lib/ticks";
 import { filterChats } from "./lib/listFilters";
 import { inboxChips as viewChips } from "./lib/listViews";
@@ -57,6 +58,7 @@ type Row = {
   isTestNumber: boolean;
   guestRsvp?: Doc<"guests">["rsvp"];
   profileName?: string;
+  blockedAt?: number;
   lastInboundAt?: number;
   lastMessageAt: number;
   lastPreview: string;
@@ -91,6 +93,7 @@ async function visibleConversations(ctx: QueryCtx, scope: InboxScope): Promise<R
       isTestNumber: testSet.includes(c.phone),
       guestRsvp: g?.rsvp,
       profileName: c.profileName,
+      blockedAt: c.blockedAt,
       lastInboundAt: c.lastInboundAt,
       lastMessageAt: c.lastMessageAt,
       lastPreview: c.lastPreview,
@@ -292,6 +295,8 @@ export const messages = query({
       location: m.location,
       contacts: m.contacts,
       buttons: m.buttons,
+      listLabel: m.chat?.kind === "list" ? m.chat.label : undefined,
+      linkUrl: m.chat?.kind === "url" ? m.chat.url : undefined,
       buttonTypes: m.buttonTypes,
       headerText: m.headerText,
       footer: m.footer,
@@ -367,6 +372,10 @@ export const DELETE_ALL_PHRASE = "حذف كل الرسائل";
  * NON-TEST template attempt that counts for the duplicate rule (that record is what stops a second send).
  */
 async function deletable(ctx: QueryCtx, conversationId: Id<"conversations">) {
+  const c = await ctx.db.get(conversationId);
+  if (c?.blockedAt || (c?.blockPendingAt && c.blockPendingAt > Date.now() - 60_000)) {
+    return { ok: false as const, reason: "ألغِ حظر جهة الاتصال قبل حذف المحادثة", msgs: [] };
+  }
   const msgs = await ctx.db
     .query("messages")
     .withIndex("by_conversation", (q) => q.eq("conversationId", conversationId))
@@ -613,8 +622,8 @@ export const setGuestRsvp = mutation({
 });
 
 export const sendText = action({
-  args: { conversationId: v.id("conversations"), text: v.string(), replyTo: v.optional(v.id("messages")) },
-  handler: async (ctx, { conversationId, text, replyTo }): Promise<SendResult> => {
+  args: { conversationId: v.id("conversations"), text: v.string(), replyTo: v.optional(v.id("messages")), previewUrl: v.optional(v.boolean()) },
+  handler: async (ctx, { conversationId, text, replyTo, previewUrl }): Promise<SendResult> => {
     const me = await requireInboxAccess(ctx);
     const body = text.trim();
     if (!body) throw userError("الرسالة فارغة");
@@ -624,7 +633,26 @@ export const sendText = action({
     if (!c.windowOpen) throw userError("مرّت 24 ساعة على آخر رسالة من هذا الرقم؛ لا يمكن إرسال نص حر، أرسل قالباً معتمداً");
     return await ctx.runAction(internal.whatsapp.send.send, {
       to: c.phone,
-      content: { type: "text", text: body, replyTo },
+      content: { type: "text", text: body, replyTo, previewUrl },
+      sentByEmail: me.email,
+      actorUserId: me.userId,
+      conversationId,
+    });
+  },
+});
+
+export const sendChat = action({
+  args: { conversationId: v.id("conversations"), chat: vChat, replyTo: v.optional(v.id("messages")) },
+  handler: async (ctx, { conversationId, chat, replyTo }): Promise<SendResult> => {
+    const me = await requireInboxAccess(ctx);
+    const c = await ctx.runQuery(internal.inbox.conversationForSend, { conversationId, scope: me.scope });
+    if (!c) throw userError(NOT_FOUND);
+    if (!c.windowOpen) throw userError("مرّت 24 ساعة على آخر رسالة من هذا الرقم؛ أرسل قالبًا معتمدًا");
+    const invalid = chatError(chat);
+    if (invalid) throw userError(invalid);
+    return await ctx.runAction(internal.whatsapp.send.send, {
+      to: c.phone,
+      content: { type: "interactive", chat, replyTo },
       sentByEmail: me.email,
       actorUserId: me.userId,
       conversationId,
@@ -659,37 +687,35 @@ export const storageUrlsInternal = internalQuery({
   },
 });
 
-export const dropUpload = internalMutation({
-  args: { storageId: v.id("_storage") },
-  handler: async (ctx, { storageId }) => {
-    await ctx.storage.delete(storageId).catch(() => {});
-  },
-});
-
 /** Reply with a file (picture, video, sound or document). Same rules as a text reply: open 24-hour window, same send lock. */
 export const sendMedia = action({
   args: {
+    as: v.optional(v.union(v.literal("voice"), v.literal("sticker"))),
     conversationId: v.id("conversations"),
     storageId: v.id("_storage"),
     caption: v.optional(v.string()),
     filename: v.optional(v.string()),
     replyTo: v.optional(v.id("messages")),
   },
-  handler: async (ctx, { conversationId, storageId, caption, filename, replyTo }): Promise<SendResult> => {
+  handler: async (ctx, { conversationId, storageId, caption, filename, replyTo, as }): Promise<SendResult> => {
     const me = await requireInboxAccess(ctx);
+    const c = await ctx.runQuery(internal.inbox.conversationForSend, { conversationId, scope: me.scope });
+    if (!c) throw userError(NOT_FOUND);
+    if (!c.windowOpen) throw userError("مرّت 24 ساعة على آخر رسالة من هذا الرقم؛ لا يمكن إرسال ملف، أرسل قالباً معتمداً");
     const info = await ctx.runQuery(internal.inbox.uploadInfo, { storageId });
     if (!info) throw userError("تعذّر رفع الملف؛ حاول مرة أخرى");
-    const drop = async (message: string): Promise<never> => {
-      await ctx.runMutation(internal.inbox.dropUpload, { storageId });
-      throw userError(message);
-    };
-    const kind = classifyUpload(info.contentType, info.size);
-    if (!kind.ok) return await drop(kind.reason);
-    const text = caption?.trim() || undefined;
-    if (text && text.length > MAX_CAPTION) return await drop(`الوصف أطول من ${MAX_CAPTION} حرفاً`);
-    const c = await ctx.runQuery(internal.inbox.conversationForSend, { conversationId, scope: me.scope });
-    if (!c) return await drop(NOT_FOUND);
-    if (!c.windowOpen) return await drop("مرّت 24 ساعة على آخر رسالة من هذا الرقم؛ لا يمكن إرسال ملف، أرسل قالباً معتمداً");
+    // A caller-supplied storage id is not proof of upload ownership. In
+    // particular, a mismatched voice/sticker flag must never delete the file.
+    const kind = classifyUpload(info.contentType, info.size, as);
+    if (!kind.ok) throw userError(kind.reason);
+    if (as) {
+      const file = await ctx.storage.get(storageId);
+      if (!file) throw userError("تعذّر تحميل الملف");
+      const issue = await specialMediaError(file, as);
+      if (issue) throw userError(issue);
+    }
+    const text = canCaption(kind.type) ? caption?.trim() || undefined : undefined;
+    if (text && text.length > MAX_CAPTION) throw userError(`الوصف أطول من ${MAX_CAPTION} حرفاً`);
     const result: SendResult = await ctx.runAction(internal.whatsapp.send.send, {
       to: c.phone,
       content: {
@@ -740,7 +766,7 @@ export const sendTemplate = action({
     if (!check.ok && t.purpose === "invitation" && me.role !== "admin") throw userError(INVITATION_CONFIRM_ADMIN_ONLY);
     return await ctx.runAction(internal.whatsapp.send.send, {
       to: c.phone,
-      content: { type: "template", templateId, greetingName: c.greetingName?.trim() || NEUTRAL_GREETING },
+      content: { type: "template", templateId, greetingName: c.greetingName?.trim() || (t.language.startsWith("en") ? "Guest" : NEUTRAL_GREETING) },
       sentByEmail: me.email,
       duplicateConfirmed: !check.ok && confirmDuplicate ? true : undefined,
       actorUserId: me.userId,

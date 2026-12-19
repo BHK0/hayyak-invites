@@ -4,6 +4,7 @@
 // message_template_quality_update, message_template_components_update, template_category_update,
 // phone_number_name_update, phone_number_quality_update, account_update, account_alerts,
 // business_capability_update).
+import { flowResponse } from "./flowResponse";
 import { digitsOnly } from "./phone";
 import { RSVP_CONFIRM, RSVP_DECLINE } from "./templates";
 import { stableHash } from "./hash";
@@ -12,6 +13,8 @@ export type InboundMessage = {
   waMessageId: string;
   phone: string; // digits, or "bsuid:<id>" when Meta hides the number
   profileName?: string;
+  userId?: string;
+  flow?: NonNullable<ReturnType<typeof flowResponse>>;
   at: number; // ms
   /** "reaction": `body` is the emoji ("" when the guest took it off) and `contextWaMessageId` the message it is on. */
   kind: "text" | "button" | "interactive" | "media" | "reaction" | "other";
@@ -36,6 +39,7 @@ export type StatusEvent = {
   status: string; // raw: sent, delivered, read, failed, played...
   at: number;
   recipient?: string;
+  recipientUserId?: string;
   errorCode?: string;
   errorTitle?: string;
   errorMessage?: string;
@@ -68,6 +72,8 @@ export type AccountEvent = {
 
 export type ParsedWebhook = {
   messages: InboundMessage[];
+  identities: { phone?: string; userId: string; previous?: string; at: number }[];
+  preferences: { phone: string; userId?: string; stopped: boolean; at: number }[];
   statuses: StatusEvent[];
   templateEvents: TemplateEvent[];
   accountEvents: AccountEvent[];
@@ -119,7 +125,8 @@ function parseInbound(m: Any, contacts: Any[], now: number): InboundMessage | nu
   const base = {
     waMessageId: id,
     phone,
-    profileName: str(contact?.profile?.name),
+    userId: bsuid ?? (fromDigits && digitsOnly(str(contact?.wa_id)) === fromDigits ? str(contact?.user_id) : undefined),
+    profileName: str(contact?.profile?.name) ?? str(contact?.profile?.username),
     at: metaTime(m.timestamp, now),
     contextWaMessageId: str(m.context?.id),
     forwarded: m.context?.forwarded === true || m.context?.frequently_forwarded === true ? true : undefined,
@@ -141,7 +148,10 @@ function parseInbound(m: Any, contacts: Any[], now: number): InboundMessage | nu
       if (reply) {
         return { ...base, kind: "interactive", body: str(reply.title) ?? "", buttonPayload: str(reply.id) };
       }
-      if (it.nfm_reply) return { ...base, kind: "interactive", body: "[رد على نموذج]" };
+      if (it.nfm_reply) {
+        const flow = flowResponse(it.nfm_reply.response_json);
+        return { ...base, kind: "interactive", body: flow?.body ?? "[رد على نموذج]", flow: flow ?? undefined };
+      }
       return { ...base, kind: "interactive", body: "[رد تفاعلي]" };
     }
     case "image":
@@ -209,6 +219,7 @@ function parseStatus(s: Any, now: number): StatusEvent | null {
     status: status.toLowerCase(),
     at: metaTime(s.timestamp, now),
     recipient: str(s.recipient_id),
+    recipientUserId: str(s.recipient_user_id),
     errorCode: str(err?.code),
     errorTitle: str(err?.title),
     errorMessage: str(err?.message),
@@ -304,7 +315,7 @@ export function scopeCheck(entryId: string | undefined, field: string, value: An
   // Every WhatsApp Business Account webhook names the account in entry.id.
   if (!ours.wabaId || entryId !== ours.wabaId) return "otherWaba";
   const phoneId = str(value?.metadata?.phone_number_id);
-  if (field === "messages") {
+  if (field === "messages" || field === "user_preferences") {
     if (!ours.phoneNumberId || phoneId !== ours.phoneNumberId) return "otherPhone";
     return null;
   }
@@ -318,7 +329,7 @@ export function scopeCheck(entryId: string | undefined, field: string, value: An
 }
 
 export function parseWebhook(body: unknown, ours: Ours, now: number = Date.now()): ParsedWebhook {
-  const out: ParsedWebhook = { messages: [], statuses: [], templateEvents: [], accountEvents: [], ignored: 0 };
+  const out: ParsedWebhook = { messages: [], identities: [], preferences: [], statuses: [], templateEvents: [], accountEvents: [], ignored: 0 };
   const root = (body ?? {}) as Any;
   const entries: Any[] = Array.isArray(root.entry) ? root.entry : [];
   for (const entry of entries) {
@@ -334,15 +345,33 @@ export function parseWebhook(body: unknown, ours: Ours, now: number = Date.now()
       }
       const eventKey = `${field}|${entryTimeRaw}|${stableHash(JSON.stringify(value))}`;
 
+      if (field === "user_preferences") {
+        for (const p of Array.isArray(value.user_preferences) ? value.user_preferences : []) {
+          if (p?.category !== "marketing_messages" || !["stop", "resume"].includes(p.value)) continue;
+          const userId = str(p.user_id);
+          const phone = digitsOnly(str(p.wa_id)) || (userId ? "bsuid:" + userId : "");
+          if (phone) out.preferences.push({ phone, userId, stopped: p.value === "stop", at: metaTime(p.timestamp, entryAt) });
+        }
+        out.accountEvents.push({ eventKey, field, at: entryAt, raw: rawJson(value), summary: "تحديث تفضيلات الرسائل التسويقية", severity: "info", handled: true });
+        continue;
+      }
       if (field === "messages") {
         const contacts: Any[] = Array.isArray(value.contacts) ? value.contacts : [];
         for (const m of Array.isArray(value.messages) ? value.messages : []) {
+          if (m?.type === "system" && ["user_changed_number", "user_changed_user_id"].includes(m.system?.type)) {
+            const userId = str(m.system.user_id);
+            if (userId) out.identities.push({ phone: digitsOnly(str(m.system.wa_id)) || undefined, userId, previous: str(m.system.previous_user_id), at: metaTime(m.timestamp, now) });
+            continue;
+          }
           const p = parseInbound(m, contacts, now);
           if (p) out.messages.push(p);
         }
         for (const s of Array.isArray(value.statuses) ? value.statuses : []) {
           const p = parseStatus(s, now);
-          if (p) out.statuses.push(p);
+          if (p) {
+            p.recipientUserId ??= str(contacts.find(c => p.recipient && c.wa_id === p.recipient)?.user_id);
+            out.statuses.push(p);
+          }
         }
         continue;
       }
