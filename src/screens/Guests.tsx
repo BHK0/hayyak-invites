@@ -575,7 +575,7 @@ function GuestSheet({
             {g.conversationId ? (
               <Link
                 to={`/inbox/${g.conversationId}`}
-                className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-pine-soft px-3.5 text-[14px] font-medium text-pine hover:bg-sunk"
+                className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-pine-soft px-3.5 text-[15px] font-semibold text-pine-ink ring-1 ring-pine/50 ring-inset hover:bg-sunk"
               >
                 <MessageCircle className="size-[18px]" aria-hidden />
                 فتح المحادثة
