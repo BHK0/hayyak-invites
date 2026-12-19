@@ -1,6 +1,6 @@
 # Backend API (for the frontend)
 
-Status: **deployed to dev** (`npx convex dev --once` clean). All names below are live in
+The current signatures are in
 `convex/_generated/api` as `api.<module>.<function>`. Shapes match `src/lib/types.ts` where
 that file already had them; extra fields are additive.
 
@@ -13,6 +13,37 @@ Conventions
   (a non-guest conversation may also be `bsuid:<id>` when Meta hides the number).
 - `(admin)` = admin only. Everything else = any allowed user (admin or member).
 - "query" = reactive (`useQuery`); "mutation" = `useMutation`; "action" = `useAction`.
+
+## WhatsApp Business messaging
+
+- Subscribe the WhatsApp Business Account webhook to `user_preferences` as well as `messages`.
+  Verified marketing stop and resume events apply in provider timestamp order. Error 131050
+  records a stop too. Restrictions follow signed BSUID links, including when a hidden sender
+  later provides their phone. The final dispatch check covers manual sends and retries.
+- The marketing route uses `/marketing_messages` with the template TTL policy. Other messages
+  use `/messages`. API acceptance produces `accepted` or `held`. Both prevent duplicates.
+  A delivery webhook moves the message and campaign recipient to `sent`, `delivered`,
+  `read` or `failed`. Only a confirmed send or a manual tick marks a guest as invited.
+- Guest `inviteDetails` supplies `date`, `time`, `table`, `partySize` and a private URL suffix
+  `linkCode`. Missing fields exclude the recipient. The reviewed personalization is checked
+  again at dispatch. Template names may be shared across Arabic and English variants.
+- Admins can edit eligible approved or paused templates, use image carousel cards and set
+  delivery TTLs. `templates.importFromManager` imports compatible templates and reports
+  the number skipped, including unsupported formats and remote media without local files.
+  Review the imported variable and button mappings before use.
+- `templates.publishRsvp({ confirmed: true })` publishes the bundled Arabic RSVP Flow on
+  explicit admin confirmation, reusing a published copy. A matching outbound Flow token
+  ties submitted answers to the correct guest. The latest valid response updates attendance
+  and the guest's `flowAnswers`. Test sends stay separate.
+- `campaigns.preview` and `campaigns.start` accept optional `scheduledAt` and `expiresAt`
+  in epoch milliseconds. Use `invitedNoAnswer` for a scheduled reminder. The worker skips
+  people who answered after review. The cutoff stops queued sends. A provider delivery
+  deadline is a separate template setting.
+- `whatsapp.graph.preflight` refreshes health, portfolio capacity and marketing onboarding.
+  `whatsapp.graph.templateReport({ templateId, days })` reads 7, 30 or 90 days by product
+  across all campaigns for the template. Read and click metrics expire after 7 days.
+  Peer benchmarks require access to the linked ad. When unavailable, a separately labeled
+  read-rate comparison uses two complete three-day periods if both have sufficient data.
 
 ## Synced copies: only what changed (`sync.*`)
 
@@ -65,7 +96,7 @@ Conventions
 
 - `campaigns.get` no longer carries the failed-row analysis: `retryableFailed`, `notRetryable`, `failedClosedNoResend` and
   `failedDuplicateBlocked` moved to the new query **`campaigns.failures({ id })`** (same shapes; `null` for an unknown
-  campaign). `campaigns.get` and `campaigns.list` still return `counts` (all nine statuses, `uncertain` always a number);
+  campaign). `campaigns.get` and `campaigns.list` still return `counts` (including `accepted` and `held`, `uncertain` always a number);
   `get` keeps `queued` / `uncertain`.
 - Live counts are stored in `campaignCounts` (one row per campaign), so a send's status updates never rewrite the campaign
   row. `campaigns.moveCountsOut` (internal, safe to re-run) gives every older campaign its row.
@@ -76,7 +107,19 @@ Conventions
 
 ## Replies, reactions and the answer by hand (chat)
 
-- `inbox.sendText({ conversationId, text, replyTo? })` and `inbox.sendMedia({ …, replyTo? })`: `replyTo` is the id of an earlier
+- `inbox.sendChat({ conversationId, chat, replyTo? })` accepts the discriminated union in [lib/chat.ts](./lib/chat.ts).
+  Locations, contacts, up to three reply buttons, a ten-choice list, HTTPS buttons, location and phone requests
+  and published WhatsApp Flows use the same 24-hour window, role checks, test mode and send lock as text.
+  A chat choice carries an id scoped to its outgoing message. It does not record a template RSVP.
+  For a Flow, use its published id and optional starting screen. The server supplies the message id as `flow_token`.
+- For a native voice note use `inbox.sendMedia` with `as: "voice"` and mono Ogg Opus. For WebP use `as: "sticker"`
+  (100 KB static or 500 KB animated). Neither takes a caption. Ordinary audio attachments remain audio.
+- `whatsapp.send.shareActivity({ messageId, typing })` marks an inbound message and its predecessors read on WhatsApp.
+  With `typing: true` it also signals typing for up to 25 seconds. Both options start off. Each signed-in user
+  controls them in the chat menu for this browser. `inbox.markRead` alone still only clears the app badge.
+- `whatsapp.send.setBlocked({ conversationId, block })` is admin-only. Blocking requires a message from the contact
+  in the last 24 hours. A successful per-contact response updates `blockedAt` and the audit log. Unblock before deleting.
+- `inbox.sendText({ conversationId, text, replyTo?, previewUrl? })` and `inbox.sendMedia({ …, replyTo? })`: `replyTo` is the id of an earlier
   message of the same conversation; WhatsApp shows it quoted to the guest. A message WhatsApp does not know (no id from
   Meta), or one of another conversation, is ignored: the text still goes out, without the quote.
 - `inbox.react({ messageId, emoji })` (any allowed role, in scope): one emoji on a message **the guest sent** (WhatsApp lets a
@@ -290,7 +333,7 @@ Status: **implemented and deployed to dev.** Dev has a made-up inbox account `in
 - NEW `templates.acknowledgeContentChange({ id })` (admin) → `null`.
 
 **Dashboard**
-- `dashboard.get` totals/byCategory add `invitationAccepted` (WhatsApp accepted the invitation; same as `sent`) and
+- `dashboard.get` totals/byCategory add `invitationAccepted` (legacy name for a confirmed send or manual invitation tick) and
   `invitationDelivered` (the latest invitation reached the phone: delivered or read). Prefer these two names in the UI.
 
 ## Round 3 changes (safety review) — READ FIRST
@@ -466,7 +509,7 @@ Meta's text otherwise).
   `Array<{ _id, phone, guestId?, guestName?, guestIsTest, guestRsvp?, profileName?, lastInboundAt?, lastMessageAt, lastPreview, unreadCount, windowOpen: boolean }>` (latest first, max 500)
 - `inbox.conversation` query `{ conversationId }` → the same fields for one conversation (+ raw doc fields) `| null`
 - `inbox.messages` query `{ conversationId, limit? }` → last `limit` (default 100, max 300), oldest first:
-  `Array<{ _id, direction: "in"|"out", kind: "text"|"template"|"button"|"interactive"|"media"|"other", body, buttons?: string[], buttonPayload?, status: "queued"|"dispatching"|"sent"|"delivered"|"read"|"failed"|"blocked"|"received"|"uncertain", errorCode?: string, errorMessage?, errorArabic?, sentByEmail?: string, sentByName?: string /* show this, never the email */, sendState?: string, pricingCategory?, billable?, campaignId?, templateId?, createdAt, statusAt? }>`
+  `Array<{ _id, direction: "in"|"out", kind: "text"|"template"|"button"|"interactive"|"media"|"other", body, buttons?: string[], buttonPayload?, status: "queued"|"dispatching"|"accepted"|"held"|"sent"|"delivered"|"read"|"failed"|"blocked"|"received"|"uncertain", errorCode?: string, errorMessage?, errorArabic?, sentByEmail?: string, sentByName?: string /* show this, never the email */, sendState?: string, pricingCategory?, billable?, campaignId?, templateId?, createdAt, statusAt? }>`
   (`sendState` = Meta's pacing state on send for paced templates: `accepted`, `held_for_quality_assessment`, `paused`).
 - `inbox.messageEvents` query `{ messageId }` → per-message timeline, oldest first:
   `Array<{ _id, status, source: "local"|"api"|"webhook", at /* Meta's time for webhooks */, receivedAt, errorCode?, errorTitle?, errorMessage?, errorDetails?, pricingCategory?, pricingModel?, pricingType?, billable?, conversationOriginType?, sendState? }>`
@@ -587,7 +630,7 @@ purpose `rsvp`) · E تم إرسال التذكير (purpose `reminder`) · F أ
 J الفئة · K الحالة · L الاسم في الرسالة · M ملاحظات. A, H and K are array formulas; the app writes B:G, I:J, L:M.
 
 - C keeps its earlier rules (`guests.invitationSentAt`, `lib/invitationMark.ts`).
-- D and E (`guests.rsvpSentAt` / `reminderSentAt`, `lib/sentMarks.ts`) are ticked when WhatsApp accepts a
+- D and E (`guests.rsvpSentAt` / `reminderSentAt`, `lib/sentMarks.ts`) are ticked when a WhatsApp webhook confirms a sent
   message of that type and unticked when WhatsApp later reports it failed and nothing else of the type
   reached the guest. A box ticked by hand in the sheet is taken over at the next mirror run as "sent by
   hand" (`…SentManually`) and is then only removed by unticking it in the sheet.

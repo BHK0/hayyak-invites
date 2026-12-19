@@ -1,5 +1,6 @@
 // Applies a verified webhook payload. Called by convex/http.ts only after the
 // X-Hub-Signature-256 check passed.
+import { canonicalPhone, linkIdentity, setPreference } from "../lib/identity";
 import { v } from "convex/values";
 import { internalMutation } from "../functions";
 import { internal } from "../_generated/api";
@@ -12,7 +13,7 @@ import { adjustCampaignCounts, audit, ensureSettings, markMirrorDirty, preview, 
 import { isInvitationMessage, syncPhoneTicks, syncTicksForStatus } from "../lib/ticks";
 import { isTestModeOn, testRecipientSet } from "../lib/sendGuard";
 import { refreshInvitationMark } from "../lib/invitationMark";
-import { refreshSentMarks } from "../lib/sentMarks";
+import { isSentPurpose, markAccepted, refreshSentMarks } from "../lib/sentMarks";
 import { applyTemplateStatus, blockForVerification } from "../lib/templateContent";
 
 export const ingest = internalMutation({
@@ -71,7 +72,19 @@ export async function applyWebhook(ctx: MutationCtx, json: unknown, opts: ApplyO
     wabaId: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID,
     displayPhoneNumber: needsDisplayPhone(json) ? (await readMetaPhone(ctx))?.displayPhoneNumber : undefined,
   });
-  for (const m of parsed.messages) await handleInbound(ctx, m, opts);
+  for (const change of parsed.identities) await linkIdentity(ctx, change.phone, change.userId, change.at, change.previous);
+  for (const pref of parsed.preferences) {
+    await linkIdentity(ctx, pref.phone, pref.userId, pref.at);
+    await setPreference(ctx, pref.phone, pref.stopped, pref.at);
+  }
+  for (const s of parsed.statuses) {
+    await linkIdentity(ctx, s.recipient, s.recipientUserId, s.at);
+    if (s.errorCode === "131050" && (s.recipient || s.recipientUserId)) await setPreference(ctx, s.recipient ?? "bsuid:" + s.recipientUserId, true, s.at);
+  }
+  for (const m of parsed.messages) {
+    await linkIdentity(ctx, m.phone, m.userId, m.at);
+    await handleInbound(ctx, { ...m, phone: await canonicalPhone(ctx, m.phone) }, opts);
+  }
   for (const s of parsed.statuses) await handleStatus(ctx, s);
   for (const t of parsed.templateEvents) await handleTemplateEvent(ctx, t);
   for (const e of parsed.accountEvents) await insertAccountEvent(ctx, e);
@@ -160,6 +173,7 @@ async function handleInbound(ctx: MutationCtx, m: InboundMessage, opts: ApplyOpt
     contextWaMessageId: m.contextWaMessageId,
     forwarded: m.forwarded,
     buttonPayload: m.buttonPayload,
+    flowAnswers: m.flow?.answers,
     media: m.media ? { ...m.media, state: m.media.waMediaId ? "pending" : "failed" } : undefined,
     location: m.location,
     contacts: m.contacts,
@@ -179,6 +193,7 @@ async function handleInbound(ctx: MutationCtx, m: InboundMessage, opts: ApplyOpt
 }
 
 async function handleRsvpPress(ctx: MutationCtx, guest: Doc<"guests">, m: InboundMessage, opts: ApplyOptions) {
+  if (m.buttonPayload?.startsWith("chat:")) return;
   // Fallback match on label text: buttons of the template the guest replied to, else all templates.
   let known: { text: string; action: "confirm" | "decline" | "none" }[] = [];
   let answeredTest = false;
@@ -187,12 +202,21 @@ async function handleRsvpPress(ctx: MutationCtx, guest: Doc<"guests">, m: Inboun
       .query("messages")
       .withIndex("by_waMessageId", (q) => q.eq("waMessageId", m.contextWaMessageId))
       .first();
+    if (original && await canonicalPhone(ctx, original.phone) !== guest.phone) return;
     if (original?.templateId) known = (await ctx.db.get(original.templateId))?.buttons ?? [];
     answeredTest = original?.isTest === true;
   }
-  if (known.length === 0) known = (await ctx.db.query("templates").collect()).flatMap((t) => t.buttons);
-  const rsvp = rsvpFromButton(m.buttonPayload, m.body, known);
-  if (!rsvp) return;
+  if (m.flow) {
+    // Only a completion tied to our outbound message may update the guest.
+    const id = m.flow.token && ctx.db.normalizeId("messages", m.flow.token);
+    const source = id ? await ctx.db.get(id) : null;
+    if (!source || !source.buttonTypes?.includes("FLOW") || await canonicalPhone(ctx, source.phone) !== guest.phone || source.direction !== "out" || !source.waMessageId ||
+        (m.contextWaMessageId && source.waMessageId !== m.contextWaMessageId)) return;
+    answeredTest = source.isTest === true;
+  }
+  if (!m.flow && known.length === 0) known = (await ctx.db.query("templates").collect()).flatMap((t) => t.buttons);
+  const rsvp = m.flow ? m.flow.rsvp : rsvpFromButton(m.buttonPayload, m.body, known);
+  if (!rsvp && !m.flow) return;
 
   const settings = await ensureSettings(ctx);
   // A REAL guest answering a test message (the button belongs to a test send, or test mode is on and this
@@ -201,6 +225,10 @@ async function handleRsvpPress(ctx: MutationCtx, guest: Doc<"guests">, m: Inboun
   const testPress =
     !guest.isTest &&
     (answeredTest || (isTestModeOn(settings.testMode) && testRecipientSet(process.env.WHATSAPP_TEST_RECIPIENT, settings.extraTestRecipients).includes(guest.phone)));
+  if (m.flow && !testPress && (guest.flowAnsweredAt ?? 0) <= m.at) {
+    await ctx.db.patch(guest._id, { flowAnswers: m.flow.answers, flowAnsweredAt: m.at, updatedAt: Date.now() });
+  }
+  if (!rsvp) return;
   const prevRsvp = testPress ? (guest.testRsvp ?? "none") : guest.rsvp;
   const prevAt = testPress ? guest.testRsvpAt : guest.rsvpAt;
 
@@ -249,7 +277,9 @@ async function handleStatus(ctx: MutationCtx, s: StatusEvent) {
     await ctx.db.patch(repeat._id, { repeats: (repeat.repeats ?? 0) + 1 });
     return;
   }
-  const { recipient: _recipient, ...eventFields } = s;
+  const { recipient: _recipient, recipientUserId: _userId, ...eventFields } = s;
+  if (msg && s.recipientUserId && !s.recipient) await linkIdentity(ctx, msg.phone, s.recipientUserId, s.at);
+  if (msg && s.errorCode === "131050") await setPreference(ctx, msg.phone, true, s.at);
   await ctx.db.insert("messageEvents", {
     ...eventFields,
     messageId: msg?._id,
@@ -279,14 +309,21 @@ async function handleStatus(ctx: MutationCtx, s: StatusEvent) {
     if (ns) await syncTicksForStatus(ctx, msg, ns, { guests: isInvitationMessage(msg) });
     // A real template message that failed (or one that turned out delivered after all): the guest's
     // "sent" mark for that message type and the sheet follow.
-    if (ns && msg.direction === "out" && msg.templateId && !msg.isTest && (ns === "failed" || msg.status === "failed")) {
+    if (ns && msg.direction === "out" && msg.templateId && !msg.isTest && (ns === "failed" || msg.status === "failed" || msg.status === "held" || msg.status === "accepted")) {
       const guest = msg.guestId
         ? await ctx.db.get(msg.guestId)
         : await ctx.db
             .query("guests")
             .withIndex("by_phone", (q) => q.eq("phone", msg.phone))
             .unique();
-      if (guest) {
+      if (guest && !guest.isTest && ns !== "failed" && msg.status !== "failed") {
+        if (msg.templatePurpose === "invitation" && guest.invitationSentAt === undefined) {
+          await ctx.db.patch(guest._id, { invitationSentAt: msg.dispatchAt ?? now, updatedAt: now });
+          await markMirrorDirty(ctx);
+        } else if (isSentPurpose(msg.templatePurpose) && await markAccepted(ctx, guest, msg.templatePurpose, now)) {
+          await markMirrorDirty(ctx);
+        }
+      } else if (guest) {
         const invitation = await refreshInvitationMark(ctx, guest, now);
         const later = await refreshSentMarks(ctx, guest, now);
         if (invitation || later) await markMirrorDirty(ctx);
@@ -302,6 +339,7 @@ async function handleStatus(ctx: MutationCtx, s: StatusEvent) {
     const rs = nextStatus(rec.status, incoming);
     if (rs) {
       const patch: Partial<Doc<"campaignRecipients">> = { status: rs, updatedAt: now };
+      if (rs !== "failed" && !rec.sentAt) patch.sentAt = s.at;
       if (rs === "delivered") patch.deliveredAt = s.at;
       if (rs === "read") patch.readAt = s.at;
       if (rs === "failed") {
@@ -320,7 +358,7 @@ async function findTemplate(ctx: MutationCtx, e: TemplateEvent) {
   if (e.templateId) {
     const all = await ctx.db.query("templates").collect();
     const byId = all.find((t) => t.metaTemplateId === e.templateId);
-    if (byId) return byId;
+    if (byId) return byId.editFrom ? null : byId;
   }
   if (e.name) {
     // A local draft that was never submitted from here is not touched by name.
@@ -329,8 +367,8 @@ async function findTemplate(ctx: MutationCtx, e: TemplateEvent) {
         .query("templates")
         .withIndex("by_name", (q) => q.eq("name", e.name!))
         .collect()
-    ).filter((t) => !(t.status === "draft" && !t.metaTemplateId));
-    return rows.find((t) => !e.language || t.language === e.language) ?? null;
+    ).filter((t) => !t.editFrom && !(t.status === "draft" && !t.metaTemplateId));
+    return e.language ? rows.find((t) => t.language === e.language) ?? null : rows.length === 1 ? rows[0] : null;
   }
   return null;
 }
@@ -419,7 +457,10 @@ async function handleTemplateEvent(ctx: MutationCtx, e: TemplateEvent) {
         },
         updatedAt: now,
       };
-      if (!impending && (e.next === "MARKETING" || e.next === "UTILITY")) patch.metaCategory = e.next;
+      if (!impending && (e.next === "MARKETING" || e.next === "UTILITY")) {
+        if (t.metaCategory !== e.next) patch.ttlSeconds = undefined;
+        patch.metaCategory = e.next;
+      }
       await ctx.db.patch(t._id, patch);
       await audit(ctx, "meta-webhook", "template.category", summary);
     }

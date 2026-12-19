@@ -2,8 +2,8 @@
 // Statuses only move forward: queued/sending < sent < delivered < read.
 // `failed` is applied unless the message already reached delivered/read.
 
-export type RecipientStatus = "queued" | "sending" | "sent" | "delivered" | "read" | "failed" | "blocked" | "uncertain";
-export type MessageStatus = "queued" | "dispatching" | "sent" | "delivered" | "read" | "failed" | "blocked" | "received" | "uncertain";
+export type RecipientStatus = "queued" | "sending" | "accepted" | "held" | "sent" | "delivered" | "read" | "failed" | "blocked" | "uncertain";
+export type MessageStatus = "queued" | "dispatching" | "accepted" | "held" | "sent" | "delivered" | "read" | "failed" | "blocked" | "received" | "uncertain";
 
 // uncertain/dispatching rank with queued: any webhook from Meta resolves them.
 const RANK: Record<string, number> = {
@@ -11,6 +11,8 @@ const RANK: Record<string, number> = {
   sending: 0,
   dispatching: 0,
   uncertain: 0,
+  accepted: 0,
+  held: 0,
   sent: 1,
   delivered: 2,
   read: 3,

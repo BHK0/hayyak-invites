@@ -41,10 +41,10 @@ export async function readMirrorState(ctx: QueryCtx) {
 }
 
 /** The mirror's bookkeeping row, created on first use (taking over the legacy values on the settings row). */
-export async function ensureMirrorState(ctx: MutationCtx): Promise<Doc<"mirrorState">> {
+export async function ensureMirrorState(ctx: MutationCtx, settings?: Doc<"settings">): Promise<Doc<"mirrorState">> {
   const existing = await readMirrorState(ctx);
   if (existing) return existing;
-  const s = await readSettings(ctx);
+  const s = settings ?? await readSettings(ctx);
   const id = await ctx.db.insert("mirrorState", {
     dirty: s?.mirrorDirty ?? false,
     lastAt: s?.lastMirrorAt,
@@ -57,7 +57,7 @@ export async function ensureMirrorState(ctx: MutationCtx): Promise<Doc<"mirrorSt
 /** Mark the sheet mirror dirty and schedule one coalesced run ~90s later (only when enabled). */
 export async function markMirrorDirty(ctx: MutationCtx) {
   const s = await ensureSettings(ctx);
-  const m = await ensureMirrorState(ctx);
+  const m = await ensureMirrorState(ctx, s);
   const now = Date.now();
   const patch: Partial<Doc<"mirrorState">> = {};
   if (!m.dirty) patch.dirty = true;
@@ -140,6 +140,8 @@ export type CampaignCounts = {
   total: number;
   queued: number;
   sending: number;
+  accepted: number;
+  held: number;
   sent: number;
   delivered: number;
   read: number;
@@ -147,7 +149,7 @@ export type CampaignCounts = {
   blocked: number;
   uncertain: number;
 };
-export const ZERO_COUNTS: CampaignCounts = { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 };
+export const ZERO_COUNTS: CampaignCounts = { total: 0, queued: 0, sending: 0, accepted: 0, held: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 };
 
 async function countsRow(ctx: QueryCtx, campaignId: Id<"campaigns">) {
   return await ctx.db

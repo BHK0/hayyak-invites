@@ -133,7 +133,7 @@
   --color-line-strong: #3a4a43;
   --color-ink: #e4ece8;
   --color-ink-2: #b6c4bd;
-  --color-muted: #8c9e96;
+  --color-muted: #a9bbb3;
 
   --color-pine: #34b48d;
   --color-pine-deep: #4cc79f;
@@ -282,6 +282,14 @@
   .field:focus {
     @apply border-pine outline-none ring-2 ring-pine/15;
   }
+  @media (max-width: 63.99rem) {
+    html {
+      scroll-padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
+    }
+    textarea.field {
+      resize: none;
+    }
+  }
   textarea.field {
     @apply py-3 leading-7;
   }
@@ -304,7 +312,7 @@
     @apply mb-1.5 block text-sm font-medium text-ink-2;
   }
   .hint {
-    @apply mt-1 text-[13px] leading-5 text-muted;
+    @apply mt-1 text-[15px] leading-6 text-ink-2;
   }
   .section-title {
     @apply text-base font-semibold text-ink;

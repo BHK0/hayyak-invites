@@ -1,8 +1,9 @@
 import { Link } from "react-router-dom";
-import { AlertTriangle, ChevronLeft, FileText, Loader2, OctagonAlert, Plus, RefreshCw } from "lucide-react";
+import { AlertTriangle, ChevronLeft, Download, FileText, Loader2, OctagonAlert, Plus, RefreshCw } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import { Badge, Button, EmptyState, ListSkeleton, PageHeader } from "../components/ui";
-import { useRun } from "../components/toast";
+import { useRun, useToast } from "../components/toast";
+import { toEditor } from "./TemplateParts";
 import { BodyWithName } from "../components/WaBubble";
 import { formatAgo, formatDate } from "../lib/format";
 import { TEMPLATE_STATUS_LABEL, TEMPLATE_STATUS_TONE, templateBlocked, templateTitle, type Tone } from "../lib/labels";
@@ -61,6 +62,7 @@ export function TemplateMeta({ t }: { t: Template }) {
         {TEMPLATE_STATUS_LABEL[t.status]}
       </Badge>
       <Badge tone="pine">{catLabel(effectiveCategory(t))}</Badge>
+      <Badge tone="wait">{t.language === "ar" ? "عربي" : t.language}</Badge>
       {q && t.status !== "draft" && <Badge tone={q.tone}>{q.label}</Badge>}
       {t.metaStatusRaw && META_RAW[t.metaStatusRaw] && <Badge tone="warn">{META_RAW[t.metaStatusRaw]}</Badge>}
     </div>
@@ -103,7 +105,8 @@ export function TemplatesScreen() {
   const b = useBackend();
   const { isAdmin } = useSession();
   const templates = b.useTemplates();
-  const { refresh } = b.useTemplateActions();
+  const { refresh, importFromManager } = b.useTemplateActions();
+  const toast = useToast();
   const { act, busy } = useRun();
   const lastSync = templates?.reduce((m, t) => Math.max(m, t.lastSyncedAt ?? 0), 0);
 
@@ -115,6 +118,13 @@ export function TemplatesScreen() {
         actions={
           isAdmin && (
             <>
+              <Button variant="secondary" size="sm" icon={<Download className="size-[18px]" />} aria-label="استيراد من مدير واتساب"
+                busy={busy === "import"} onClick={() => act("import", async () => {
+                  const result = await importFromManager();
+                  toast.ok(`استُورد ${result.imported} للمراجعة. تم تجاوز ${result.skipped} من القوالب الموجودة أو غير المتوافقة.`);
+                })}>
+                <span className="hidden sm:inline">استيراد من واتساب</span>
+              </Button>
               <Button
                 variant="secondary"
                 size="sm"
@@ -165,7 +175,7 @@ export function TemplatesScreen() {
                     <TemplateMeta t={t} />
                   </div>
                   <p className="line-clamp-2 text-sm leading-6 text-muted [overflow-wrap:anywhere]">
-                    <BodyWithName body={t.bodyText} />
+                    <BodyWithName body={toEditor(t.bodyText)} />
                   </p>
                   {t.status === "REJECTED" && t.rejectedReason && (
                     <p className="text-[13px] leading-5 text-no">سبب الرفض: {rejectReasonArabic(t.rejectedReason)}</p>

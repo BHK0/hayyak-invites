@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode, type RefObject } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowRight, ChevronDown, Lock, Send, Trash2, UserRound, X } from "lucide-react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { ArrowRight, ChevronDown, Lock, Plus, Send, Trash2, X } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import {
   Button,
@@ -16,14 +16,16 @@ import {
   useAutoGrow,
 } from "../components/ui";
 import { useRun } from "../components/toast";
-import { ChatBackdrop, COPY_CODE_LABEL, MessageText, NameChip, TemplateBubble } from "../components/WaBubble";
-import { cx, NAME_TOKEN } from "../lib/format";
+import { ChatBackdrop, COPY_CODE_LABEL, MessageText, TemplateBubble } from "../components/WaBubble";
+import { cx } from "../lib/format";
 // In the editor the variable is written as a readable token instead of {{1}}: «اسم الضيف». It is turned
 // back into {{1}} for saving, so the stored text and what WhatsApp gets are unchanged.
 import {
   BUTTON_TYPE_ICON,
   BUTTON_TYPE_LABEL,
   ButtonsEditor,
+  CardsEditor,
+  FIELD_TOKENS,
   buttonKind,
   buttonTarget,
   EDIT_TOKEN,
@@ -39,6 +41,7 @@ import type { ButtonAction, MetaCategory, Template, TemplateInput, TemplatePurpo
 import { BlockedLine, CategoryChangeNote, META_CATEGORY_LABEL, TemplateMeta, effectiveCategory, rejectReasonArabic } from "./Templates";
 
 const BLANK: TemplateInput = {
+  language: "ar",
   title: "",
   name: "",
   metaCategory: "MARKETING",
@@ -56,6 +59,7 @@ function autoName(purpose: TemplatePurpose) {
 
 export function TemplateEditor() {
   const { id } = useParams();
+  const [params] = useSearchParams();
   const { isAdmin } = useSession();
   const templates = useBackend().useTemplates();
   if (templates === undefined)
@@ -78,8 +82,10 @@ export function TemplateEditor() {
         }
       />
     );
-  const editable = isAdmin && (!t || t.status === "draft" || t.status === "REJECTED");
-  return editable ? <Editor key={t?._id ?? "new"} t={t} /> : <ReadOnlyTemplate t={t!} />;
+  const variant = templates.find((x) => x._id === params.get("variant"));
+  const editable = isAdmin && (!t || t.status === "draft" || t.status === "REJECTED" ||
+    (params.has("edit") && (t.status === "APPROVED" || t.status === "PAUSED")));
+  return editable ? <Editor key={t?._id ?? "new"} t={t} variant={variant} /> : <ReadOnlyTemplate t={t!} />;
 }
 
 function Header({ title, onDelete, action }: { title: string; onDelete?: () => void; action?: ReactNode }) {
@@ -108,13 +114,21 @@ function StatusBlock({ t }: { t: Template }) {
   const { acknowledgeContentChange, refresh } = useBackend().useTemplateActions();
   const { act, busy } = useRun();
   const [confirmButtons, setConfirmButtons] = useState(false);
+  const [purpose, setPurpose] = useState<TemplatePurpose>("invitation");
   const bp = t.buttonsPending;
   return (
     <div className="mb-4 space-y-2">
       <TemplateMeta t={t} />
-      {bp && (
+      {t.importReview && isAdmin && (
+        <Field label="غرض القالب المستورد" hint="راجع النص والغرض. يُستبدل المتغيّر الأول باسم الضيف.">
+          {(id) => <select id={id} className="field" value={purpose} onChange={(e) => setPurpose(e.target.value as TemplatePurpose)}>
+            {(Object.keys(PURPOSE_LABEL) as TemplatePurpose[]).map((p) => <option key={p} value={p}>{PURPOSE_LABEL[p]}</option>)}
+          </select>}
+        </Field>
+      )}
+      {bp && bp.reason !== "verify" && (
         <div role="alert" className="rounded-lg border border-no/30 bg-no-soft px-3 py-2.5 text-[14px] leading-6 text-no">
-          <p className="text-balance font-semibold">تغيّرت أزرار القالب؛ أكّد وظيفة كل زر قبل الإرسال</p>
+          <p className="text-balance font-semibold">أكّد وظيفة كل زر قبل الإرسال</p>
           {bp.reason === "unreadable" ? (
             <p className="mt-1 text-ink-2">
               تعذّرت قراءة الأزرار الجديدة من واتساب. حدّث حالة القوالب أولًا، ثم أكّد وظيفة كل زر.
@@ -135,23 +149,23 @@ function StatusBlock({ t }: { t: Template }) {
         </div>
       )}
       {bp && bp.reason === "changed" && (
-        <ButtonsSheet t={t} open={confirmButtons} onClose={() => setConfirmButtons(false)} />
+        <ButtonsSheet key={t.contentRevision} t={t} importPurpose={t.importReview ? purpose : undefined} open={confirmButtons} onClose={() => setConfirmButtons(false)} />
       )}
       {t.sendBlocked?.reason === "verifying" && (
         <BlockedLine t={t} className="rounded-lg bg-warn-soft px-3 py-2.5" />
       )}
       {t.contentChangePending && !bp && (
         <div className="rounded-lg bg-info-soft px-3 py-2.5 text-[14px] leading-6 text-info">
-          <p>اعتمدت واتساب نصًا يختلف قليلًا عمّا كُتب هنا، فصار نصها هو المعروض والمُرسل.</p>
+          <p>{t.importReview ? "أكّد غرض القالب والنص المستورد من مدير واتساب قبل استخدامه." : "اعتمدت واتساب نصًا يختلف قليلًا عمّا كُتب هنا، فصار نصها هو المعروض والمُرسل."}</p>
           {isAdmin && (
             <Button
               size="sm"
               variant="secondary"
               className="mt-2"
               busy={busy === "ack"}
-              onClick={() => act("ack", () => acknowledgeContentChange(t._id, t.contentRevision ?? 0), "تم")}
+              onClick={() => act("ack", () => acknowledgeContentChange(t._id, t.contentRevision ?? 0, undefined, t.importReview ? purpose : undefined), "تم")}
             >
-              علمت بذلك
+              {t.importReview ? "تأكيد القالب" : "علمت بذلك"}
             </Button>
           )}
         </div>
@@ -168,7 +182,7 @@ function StatusBlock({ t }: { t: Template }) {
 }
 
 /** Each new button label needs an explicit action; nothing is preselected and Save waits for all of them. */
-function ButtonsSheet({ t, open, onClose }: { t: Template; open: boolean; onClose: () => void }) {
+function ButtonsSheet({ t, open, onClose, importPurpose }: { t: Template; open: boolean; onClose: () => void; importPurpose?: TemplatePurpose }) {
   const { acknowledgeContentChange } = useBackend().useTemplateActions();
   const { run, busy } = useRun();
   const labels = t.buttonsPending?.labels ?? [];
@@ -195,6 +209,7 @@ function ButtonsSheet({ t, open, onClose }: { t: Template; open: boolean; onClos
                     t._id,
                     t.contentRevision ?? 0,
                     labels.map((text, i) => ({ text, action: actions[i]! })),
+                    importPurpose,
                   ),
                 "حُفظت وظائف الأزرار، ويمكن الإرسال بالقالب",
               )
@@ -287,12 +302,18 @@ function ReadOnlyTemplate({ t }: { t: Template }) {
 
       <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,360px)]">
         <div className="space-y-4">
-          <p className="flex items-start gap-2 text-[14px] leading-6 text-muted">
-            <Lock className="mt-1 size-4 shrink-0" aria-hidden />
-            {isAdmin
-              ? "أُرسل إلى واتساب، فلا يمكن تعديل نصه. لتغيير النص أنشئ قالبًا جديدًا."
-              : "للعرض فقط. تعديل القوالب للمشرف."}
-          </p>
+          {isAdmin ? (
+            <div className="flex flex-wrap items-center gap-3 text-sm font-semibold text-pine">
+              {!t.importReview && (t.status === "APPROVED" || t.status === "PAUSED") && (
+                <Link to="?edit" className="rounded-full bg-pine-soft px-4 py-3">تعديل القالب</Link>
+              )}
+              <Link to={`/templates/new?variant=${t._id}`} className="py-3 underline underline-offset-4">إضافة نسخة {t.language === "ar" ? "إنجليزية" : "عربية"}</Link>
+            </div>
+          ) : (
+            <p className="flex items-start gap-2 text-[14px] leading-6 text-muted">
+              <Lock className="mt-1 size-4 shrink-0" aria-hidden />للعرض فقط. تعديل القوالب للمشرف.
+            </p>
+          )}
           {t.header && (
             <section>
               <h2 className="section-title mb-2">أعلى الرسالة</h2>
@@ -302,7 +323,7 @@ function ReadOnlyTemplate({ t }: { t: Template }) {
           <section>
             <h2 className="section-title mb-2">نص الرسالة</h2>
             <div className="text-[16px] leading-8 text-ink [overflow-wrap:anywhere]">
-              <MessageText body={t.bodyText} />
+              <MessageText body={toEditor(t.bodyText)} />
             </div>
           </section>
           {t.footer && (
@@ -338,6 +359,10 @@ function ReadOnlyTemplate({ t }: { t: Template }) {
           )}
           <dl className="divide-y divide-line border-y border-line text-[14px]">
             <div className="flex justify-between gap-3 py-2.5">
+              <dt className="text-muted">مهلة التسليم</dt>
+              <dd>{t.ttlSeconds ? windowLabel(t.ttlSeconds) : "افتراضية"}</dd>
+            </div>
+            <div className="flex justify-between gap-3 py-2.5">
               <dt className="text-muted">الغرض</dt>
               <dd>{PURPOSE_LABEL[t.purpose]}</dd>
             </div>
@@ -367,7 +392,7 @@ function ReadOnlyTemplate({ t }: { t: Template }) {
 
 /* ---------------- Editor (drafts and rejected templates, admin only) ---------------- */
 
-function Editor({ t }: { t: Template | null }) {
+function Editor({ t, variant }: { t: Template | null; variant?: Template }) {
   const b = useBackend();
   const actions = b.useTemplateActions();
   const nav = useNavigate();
@@ -378,6 +403,9 @@ function Editor({ t }: { t: Template | null }) {
           id: t._id,
           title: t.title ?? "",
           name: t.name,
+          language: t.language,
+          cards: t.cards,
+          ttlSeconds: t.ttlSeconds,
           metaCategory: t.metaCategory,
           purpose: t.purpose,
           bodyText: t.bodyText,
@@ -386,10 +414,17 @@ function Editor({ t }: { t: Template | null }) {
           header: t.header,
           footer: t.footer,
         }
-      : BLANK,
+      : variant ? {
+          ...BLANK, name: variant.name, title: templateTitle(variant), purpose: variant.purpose, metaCategory: variant.metaCategory,
+          language: variant.language === "ar" ? "en" : "ar", exampleName: variant.language === "ar" ? "Ahmed" : BLANK.exampleName,
+        } : BLANK,
   );
   // what the header's file looks like (the stored file's link, or the one just picked)
   const [headerUrl, setHeaderUrl] = useState<string | null | undefined>(t?.headerUrl);
+  const [cardUrls, setCardUrls] = useState<(string | null)[]>(t?.cardUrls ?? []);
+  const published = !!t && (t.status !== "draft" || !!t.editFrom);
+  const approved = t?.status === "APPROVED" || t?.editFrom === "APPROVED";
+  const carousel = !!form.cards?.length;
   const [touched, setTouched] = useState(false);
   const [ask, setAsk] = useState<null | "submit" | "delete">(null);
   const body = useRef<HTMLTextAreaElement>(null);
@@ -402,19 +437,19 @@ function Editor({ t }: { t: Template | null }) {
     touched && form.buttons.some((x) => buttonKind(x) !== "COPY_CODE" && !x.text.trim()) ? "اكتب نص كل زر أو احذفه." : null;
   const nameErr = touched && !nameOk ? "حروف إنجليزية صغيرة وأرقام و _ فقط." : null;
   // the server's own rules (header, footer, every button kind): shown before anything is sent
-  const problems = validateTemplate({ ...form, name: form.name || "draft", language: "ar" }).filter((p) => !p.startsWith("اسم القالب"));
+  const problems = validateTemplate({ ...form, name: form.name || "draft", language: form.language ?? "ar" }).filter((p) => !p.startsWith("اسم القالب"));
   const valid = !!form.title?.trim() && !!form.bodyText.trim() && nameOk && problems.length === 0;
 
-  const insertName = () => {
+  const insertField = (token: string) => {
     const el = body.current;
     // the cursor positions are in the editor's text (with the readable token)
     const v = toEditor(form.bodyText);
     const start = el?.selectionStart ?? v.length;
     const end = el?.selectionEnd ?? v.length;
-    set("bodyText", fromEditor(v.slice(0, start) + EDIT_TOKEN + v.slice(end)));
+    set("bodyText", fromEditor(v.slice(0, start) + token + v.slice(end)));
     requestAnimationFrame(() => {
       el?.focus();
-      const pos = start + EDIT_TOKEN.length;
+      const pos = start + token.length;
       el?.setSelectionRange(pos, pos);
     });
   };
@@ -439,10 +474,9 @@ function Editor({ t }: { t: Template | null }) {
     }
   };
 
-  const nameCount = form.bodyText.split(NAME_TOKEN).length - 1;
   const preview = (
     <ChatBackdrop>
-      <TemplateBubble t={{ ...form, headerUrl }} name={form.exampleName || "اسم الضيف"} />
+      <TemplateBubble t={{ ...form, headerUrl, cardUrls }} name={form.exampleName || "اسم الضيف"} />
     </ChatBackdrop>
   );
 
@@ -458,6 +492,12 @@ function Editor({ t }: { t: Template | null }) {
         }
       />
       {t && <StatusBlock t={t} />}
+      {published && (
+        <p className="mb-4 rounded-xl bg-warn-soft px-4 py-3 text-sm leading-6 text-warn">
+          حفظ المسودة يوقف الإرسال بالقالب إلى أن يعتمد واتساب التعديل وتراجعه للحملات القائمة.
+          {approved && " يُسمح بتعديل واحد كل 24 ساعة وبحد أقصى 10 تعديلات خلال 30 يومًا."}
+        </p>
+      )}
 
       <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,360px)]">
         <div className="space-y-4">
@@ -474,16 +514,24 @@ function Editor({ t }: { t: Template | null }) {
                 />
               )}
             </Field>
+            <Field label="لغة الرسالة" hint={variant ? "تُحفظ الترجمة بنفس الاسم التقني وتُراجع بشكل مستقل." : "يمكن تقديم نسختين بالاسم التقني نفسه بلغتين مختلفتين."}>
+              {(id) => <select id={id} className="field" value={form.language} disabled={published} onChange={(e) => set("language", e.target.value)}>
+                <option value="ar">العربية</option>
+                <option value="en">English</option>
+                <option value="en_US">English (US)</option>
+                <option value="en_GB">English (UK)</option>
+              </select>}
+            </Field>
           </Panel>
 
-          <HeaderEditor
+          {!carousel && <HeaderEditor
             header={form.header}
             headerUrl={headerUrl}
             onChange={(h, url) => {
               set("header", h);
               if (url !== undefined) setHeaderUrl(url);
             }}
-          />
+          />}
 
           <Panel className="space-y-4 p-4">
             <Field label="نص الرسالة" error={bodyErr}>
@@ -496,20 +544,16 @@ function Editor({ t }: { t: Template | null }) {
                     onChange={(v) => set("bodyText", v)}
                     placeholder="السلام عليكم، يسعدنا دعوتكم…"
                   />
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <Button size="sm" variant="secondary" icon={<UserRound className="size-[18px] text-brass" />} onClick={insertName}>
-                      إدراج اسم الضيف
-                    </Button>
-                    <span className="text-[13px] text-muted">
-                      {nameCount === 0 ? (
-                        "لم يُدرج اسم الضيف بعد"
-                      ) : (
-                        <>
-                          المظلَّل يصير <NameChip /> عند كل ضيف
-                        </>
-                      )}
-                    </span>
+                  <p className="mt-3 text-[15px] font-medium text-ink-2">إدراج بيانات الضيف</p>
+                  <div className="mt-2 grid grid-cols-2 gap-2" role="group" aria-label="إدراج بيانات الضيف">
+                    {[{ token: "name", shown: EDIT_TOKEN, label: "اسم الضيف" }, ...FIELD_TOKENS].map(f => (
+                      <button type="button" key={f.token} onClick={() => insertField(f.shown)}
+                        aria-label={"إدراج " + f.label} className="flex min-h-11 items-center gap-2 rounded-xl bg-sunk px-3 text-start text-[15px] font-medium text-ink first:col-span-2 hover:bg-pine-soft">
+                        <Plus className="size-4 shrink-0 text-pine" aria-hidden />{f.label}
+                      </button>
+                    ))}
                   </div>
+                  <p className="mt-2 text-[15px] leading-6 text-ink-2">نعرض أمثلة هنا. عند الإرسال نستخدم تفاصيل دعوة كل ضيف.</p>
                 </>
               )}
             </Field>
@@ -518,19 +562,25 @@ function Editor({ t }: { t: Template | null }) {
             </Field>
           </Panel>
 
-          <FooterField value={form.footer} onChange={(v) => set("footer", v)} />
+          {!carousel && <FooterField value={form.footer} onChange={(v) => set("footer", v)} />}
+          {(carousel || (form.metaCategory === "MARKETING" && !form.header && !form.footer && !form.buttons.length)) && (
+            <CardsEditor cards={form.cards ?? []} urls={cardUrls} onChange={(cards, urls) => {
+              set("cards", cards.length ? cards : undefined);
+              setCardUrls(urls);
+            }} />
+          )}
 
           <div className="space-y-2 lg:hidden">
             <p className="section-title px-1">كما يراها الضيف</p>
             {preview}
           </div>
 
-          <ButtonsEditor buttons={form.buttons} category={form.metaCategory} onChange={(v) => set("buttons", v)} error={btnErr} />
+          {!carousel && <ButtonsEditor buttons={form.buttons} category={form.metaCategory} onChange={(v) => set("buttons", v)} error={btnErr} />}
 
           <Panel className="space-y-4 p-4">
             <Field label="الغرض">
               {(id) => (
-                <select id={id} className="field" value={form.purpose} onChange={(e) => set("purpose", e.target.value as TemplatePurpose)}>
+                <select id={id} className="field" value={form.purpose} disabled={published} onChange={(e) => set("purpose", e.target.value as TemplatePurpose)}>
                   {(Object.keys(PURPOSE_LABEL) as TemplatePurpose[]).map((p) => (
                     <option key={p} value={p}>
                       {PURPOSE_LABEL[p]}
@@ -541,17 +591,18 @@ function Editor({ t }: { t: Template | null }) {
             </Field>
             <div>
               <p className="label">الفئة لدى واتساب</p>
-              <Segmented<MetaCategory>
+              {approved || carousel ? <p className="text-sm">{META_CATEGORY_LABEL[form.metaCategory]}</p> : <Segmented<MetaCategory>
                 label="الفئة لدى واتساب"
                 value={form.metaCategory}
-                onChange={(v) => set("metaCategory", v)}
+                onChange={(v) => setForm((f) => ({ ...f, metaCategory: v, ttlSeconds: undefined }))}
                 options={[
                   { value: "MARKETING", label: "تسويقي" },
                   { value: "UTILITY", label: "خدمي" },
                 ]}
-              />
+              />}
               <p className="hint">قد تغيّر واتساب الفئة عند المراجعة، ويتغيّر معها السعر.</p>
             </div>
+            <DeliveryWindow key={form.metaCategory} category={form.metaCategory} value={form.ttlSeconds} onChange={v => set("ttlSeconds", v)} />
             <details className="group" open={!!nameErr}>
               <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1.5 text-[14px] font-medium text-pine underline decoration-dotted underline-offset-4 select-none [&::-webkit-details-marker]:hidden">
                 <ChevronDown className="size-4 transition-transform group-open:rotate-180" aria-hidden />
@@ -566,7 +617,7 @@ function Editor({ t }: { t: Template | null }) {
                       dir="ltr"
                       placeholder="hayyak_invitation"
                       value={form.name}
-                      disabled={!!t && t.status !== "draft"}
+                      disabled={published}
                       onChange={(e) => set("name", e.target.value.toLowerCase().replace(/\s+/g, "_"))}
                       autoComplete="off"
                       autoCapitalize="off"
@@ -614,7 +665,7 @@ function Editor({ t }: { t: Template | null }) {
         text={
           <>
             <p>يُحفظ القالب ثم يُرسل إلى واتساب. تستغرق المراجعة عادة من دقائق إلى ساعات، وتظهر النتيجة هنا.</p>
-            <p className="mt-2">لا يمكن تعديل النص بعد الإرسال.</p>
+            <p className="mt-2">يُوقف التعديل أثناء المراجعة.</p>
           </>
         }
         onConfirm={async () => {
@@ -648,19 +699,16 @@ function TokenTextarea({
   const mirror = useRef<HTMLDivElement>(null);
   const shown = toEditor(value);
   useAutoGrow(inputRef, shown, 520);
-  const parts = shown.split(EDIT_TOKEN);
+  const parts = shown.split(new RegExp("(" + [EDIT_TOKEN, ...FIELD_TOKENS.map(f => f.shown)].join("|") + ")", "g"));
   return (
     <div className="relative rounded-xl bg-surface">
       <div
         ref={mirror}
         aria-hidden
-        className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl border border-transparent px-3.5 py-3 text-[16px] leading-7 whitespace-pre-wrap text-transparent [overflow-wrap:break-word]"
+        className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl border border-transparent px-3.5 py-3 text-[17px] leading-9 [word-spacing:0.12em] whitespace-pre-wrap text-transparent [overflow-wrap:break-word]"
       >
         {parts.map((p, i) => (
-          <span key={i}>
-            {p}
-            {i < parts.length - 1 && <mark className="rounded bg-brass-soft text-transparent ring-1 ring-brass/50">{EDIT_TOKEN}</mark>}
-          </span>
+          i % 2 ? <mark key={i} className="rounded-sm bg-pine/15 text-transparent shadow-[inset_0_-2px_0_var(--color-pine)]">{p}</mark> : <span key={i}>{p}</span>
         ))}
         {"\n"}
       </div>
@@ -668,7 +716,7 @@ function TokenTextarea({
         id={id}
         ref={inputRef}
         rows={4}
-        className="field relative min-h-32 resize-none !bg-transparent [overflow-wrap:break-word]"
+        className="field relative min-h-32 resize-none !bg-transparent !text-[17px] !leading-9 [word-spacing:0.12em] [overflow-wrap:break-word]"
         value={shown}
         onChange={(e) => onChange(fromEditor(e.target.value))}
         onScroll={(e) => {
@@ -677,5 +725,38 @@ function TokenTextarea({
         placeholder={placeholder}
       />
     </div>
+  );
+}
+
+
+function windowLabel(seconds: number) {
+  if (seconds % 86400 === 0) return seconds === 86400 ? "يوم واحد" : seconds / 86400 + (seconds <= 864000 ? " أيام" : " يومًا");
+  if (seconds % 3600 === 0) return seconds === 3600 ? "ساعة واحدة" : seconds / 3600 + (seconds < 39600 ? " ساعات" : " ساعة");
+  if (seconds % 60 === 0) return seconds / 60 + " دقيقة";
+  return seconds + " ثانية";
+}
+
+function DeliveryWindow({ category, value, onChange }: { category: MetaCategory; value?: number; onChange(seconds?: number): void }) {
+  const marketing = category === "MARKETING";
+  const choices = marketing ? [43200, 86400, 259200, 604800, 2592000] : [30, 900, 3600, 21600, 43200];
+  const [custom, setCustom] = useState(value !== undefined && !choices.includes(value));
+  return (
+    <>
+      <Field label="مهلة تسليم واتساب" hint="بعد هذه المهلة يتوقف واتساب عن محاولة توصيل الرسالة.">
+        {id => <select id={id} className="field" value={custom ? "custom" : value ?? ""} onChange={e => {
+          const raw = e.target.value;
+          setCustom(raw === "custom");
+          onChange(raw === "custom" ? (value ?? choices[0]) : raw ? Number(raw) : undefined);
+        }}>
+          <option value="">مهلة واتساب الافتراضية</option>
+          {choices.map(n => <option key={n} value={n}>{windowLabel(n)}</option>)}
+          <option value="custom">مدة أخرى</option>
+        </select>}
+      </Field>
+      {custom && <Field label="المدة بالثواني" hint={marketing ? "من 12 ساعة إلى 30 يومًا." : "من 30 ثانية إلى 12 ساعة."}>
+        {id => <input id={id} className="field" type="number" inputMode="numeric" min={choices[0]} max={choices.at(-1)}
+          value={value ?? ""} onChange={e => onChange(e.target.value ? Number(e.target.value) : undefined)} />}
+      </Field>}
+    </>
   );
 }

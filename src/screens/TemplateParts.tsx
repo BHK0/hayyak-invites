@@ -1,20 +1,25 @@
 // The parts of a template around its body: the header (text, picture, video, PDF or place), the footer,
 // and every kind of button WhatsApp offers (quick reply, link, call, copy code).
 import { useRef, useState, type ReactNode } from "react";
-import { Copy, ExternalLink, FileText, ImageIcon, MapPin, Phone, Plus, Reply, Type, UserRound, Video, X } from "lucide-react";
+import { ChevronDown, Copy, ExternalLink, FileText, Form, ImageIcon, MapPin, Phone, Plus, Reply, Type, UserRound, Video, X } from "lucide-react";
 import { Button, Field, IconButton, Panel, Segmented, Spinner } from "../components/ui";
+import { ConfirmSheet } from "../components/ui";
+import { useRun } from "../components/toast";
 import { useBackend } from "../backend/context";
 import { sizeText } from "../components/MessageMedia";
 import { COPY_CODE_LABEL } from "../components/WaBubble";
 import { cx, NAME_TOKEN } from "../lib/format";
 import { BUTTON_ACTION_LABEL } from "../lib/labels";
-import { FOOTER_MAX, HEADER_MEDIA, HEADER_TEXT_MAX, MAX_BUTTONS, MAX_URL_BUTTONS } from "../../convex/lib/templates";
+import { FOOTER_MAX, HEADER_MEDIA, HEADER_TEXT_MAX, MAX_BUTTONS, MAX_URL_BUTTONS, INVITE_FIELDS, type TemplateCard } from "../../convex/lib/templates";
 import type { ButtonAction, ButtonType, HeaderFormat, MetaCategory, TemplateButton, TemplateHeader } from "../lib/types";
 
 /** The guest-name variable as the editor shows it (non-breaking space: the token never splits). */
 export const EDIT_TOKEN = "«اسم الضيف»";
-export const toEditor = (text: string) => text.split(NAME_TOKEN).join(EDIT_TOKEN);
-export const fromEditor = (text: string) => text.split(EDIT_TOKEN).join(NAME_TOKEN);
+export const FIELD_TOKENS = (["date", "time", "table", "partySize"] as const).map((key) => ({
+  token: `{{${key}}}`, label: INVITE_FIELDS[key], shown: `«${INVITE_FIELDS[key].replaceAll(" ", "\u00a0")}»`,
+}));
+export const toEditor = (text: string) => FIELD_TOKENS.reduce((s, t) => s.replaceAll(t.token, t.shown), text.replaceAll(NAME_TOKEN, EDIT_TOKEN));
+export const fromEditor = (text: string) => FIELD_TOKENS.reduce((s, t) => s.replaceAll(t.shown, t.token).replaceAll("«" + t.label + "»", t.token), text.replaceAll(EDIT_TOKEN, NAME_TOKEN).replaceAll("«اسم الضيف»", NAME_TOKEN));
 const chars = (s: string) => [...s].length;
 
 export const HEADER_LABEL: Record<HeaderFormat | "NONE", string> = {
@@ -28,12 +33,13 @@ export const HEADER_LABEL: Record<HeaderFormat | "NONE", string> = {
 const HEADER_ICON: Record<HeaderFormat, typeof Type> = { TEXT: Type, IMAGE: ImageIcon, VIDEO: Video, DOCUMENT: FileText, LOCATION: MapPin };
 
 export const BUTTON_TYPE_LABEL: Record<ButtonType, string> = {
+  FLOW: "نموذج واتساب",
   QUICK_REPLY: "رد سريع",
   URL: "فتح رابط",
   PHONE_NUMBER: "اتصال",
   COPY_CODE: "نسخ رمز",
 };
-export const BUTTON_TYPE_ICON: Record<ButtonType, typeof Reply> = { QUICK_REPLY: Reply, URL: ExternalLink, PHONE_NUMBER: Phone, COPY_CODE: Copy };
+export const BUTTON_TYPE_ICON: Record<ButtonType, typeof Reply> = { QUICK_REPLY: Reply, URL: ExternalLink, PHONE_NUMBER: Phone, COPY_CODE: Copy, FLOW: Form };
 export const buttonKind = (b: Pick<TemplateButton, "type">): ButtonType => b.type ?? "QUICK_REPLY";
 
 /** "24.7136, 46.6753", or a Google Maps link that carries the coordinates. Null when none can be read. */
@@ -327,7 +333,7 @@ export function FooterField({ value, onChange }: { value: string | undefined; on
 
 /* ---------------- Buttons ---------------- */
 
-const LIMIT: Record<ButtonType, number> = { QUICK_REPLY: MAX_BUTTONS, URL: MAX_URL_BUTTONS, PHONE_NUMBER: 1, COPY_CODE: 1 };
+const LIMIT: Record<ButtonType, number> = { QUICK_REPLY: MAX_BUTTONS, URL: MAX_URL_BUTTONS, PHONE_NUMBER: 1, COPY_CODE: 1, FLOW: 1 };
 
 /** Quick replies stay together at the top (WhatsApp's rule); the other kinds follow in the order added. */
 export function ButtonsEditor({
@@ -348,7 +354,7 @@ export function ButtonsEditor({
       const at = buttons.filter((b) => buttonKind(b) === "QUICK_REPLY").length;
       onChange([...buttons.slice(0, at), { text: "", action: "none" }, ...buttons.slice(at)]);
     } else {
-      onChange([...buttons, { text: "", action: "none", type }]);
+      onChange([...buttons, { text: "", action: "none", type, ...(type === "FLOW" ? { flowScreen: "RSVP" } : {}) }]);
     }
   };
   const put = (i: number, patch: Partial<TemplateButton>) => onChange(buttons.map((x, j) => (j === i ? { ...x, ...patch } : x)));
@@ -363,7 +369,7 @@ export function ButtonsEditor({
         const kind = buttonKind(btn);
         const Icon = BUTTON_TYPE_ICON[kind];
         return (
-          <div key={i} className="rounded-xl border border-line p-3">
+          <div key={i} className="border-t border-line pt-3">
             <div className="mb-2 flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink-2">
                 <Icon className="size-4 text-wa-link" aria-hidden />
@@ -374,13 +380,13 @@ export function ButtonsEditor({
               </IconButton>
             </div>
             {kind === "COPY_CODE" ? (
-              <Field label="الرمز الذي ينسخه الضيف" hint={`حروف إنجليزية وأرقام، حتى 15. نص الزر يكتبه واتساب: «${COPY_CODE_LABEL}».`}>
+              <Field label="الرمز الذي ينسخه الضيف" hint={`حروف إنجليزية وأرقام، حتى 20. نص الزر يكتبه واتساب «${COPY_CODE_LABEL}».`}>
                 {(id) => (
                   <input
                     id={id}
                     className="field uppercase"
                     dir="ltr"
-                    maxLength={15}
+                    maxLength={20}
                     placeholder="VIP2026"
                     value={btn.code ?? ""}
                     onChange={(e) => put(i, { code: e.target.value.replace(/[^A-Za-z0-9]/g, "") })}
@@ -423,6 +429,30 @@ export function ButtonsEditor({
                     spellCheck={false}
                   />
                 )}
+                {kind === "URL" && (
+                  <label className="flex min-h-11 items-center gap-2 text-sm text-ink-2">
+                    <input type="checkbox" className="size-4 accent-pine" checked={btn.url?.endsWith(NAME_TOKEN) ?? false}
+                      onChange={(e) => put(i, { url: e.target.checked ? (btn.url ?? "") + NAME_TOKEN : btn.url?.slice(0, -NAME_TOKEN.length) })} />
+                    أضف رمز كل ضيف من تفاصيل الدعوة إلى نهاية الرابط
+                  </label>
+                )}
+                {kind === "FLOW" && (
+                  <>
+                    <RsvpForm onUse={id => put(i, { flowId: id, flowScreen: "RSVP" })} />
+                    {btn.flowId && <p className="text-sm font-medium text-pine" role="status">النموذج المرتبط <bdi>{btn.flowId}</bdi></p>}
+                    <details className="group space-y-3 text-[15px] leading-6 text-ink-2">
+                      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between font-medium text-ink-2 [&::-webkit-details-marker]:hidden">ربط نموذج آخر وإعدادات متقدمة<ChevronDown aria-hidden className="size-5 group-open:rotate-180" /></summary>
+                      <Field label="معرّف النموذج المنشور" hint="انسخه من قسم النماذج (Flows) في مدير واتساب.">
+                        {(id) => <input id={id} className="field" dir="ltr" inputMode="numeric" placeholder="123456789012345" value={btn.flowId ?? ""} onChange={(e) => put(i, { flowId: e.target.value.trim() })} />}
+                      </Field>
+                      <Field label="معرّف شاشة البداية" hint="اتركه فارغًا لفتح أول شاشة.">
+                        {(id) => <input id={id} className="field" dir="ltr" placeholder="RSVP" value={btn.flowScreen ?? ""} onChange={(e) => put(i, { flowScreen: e.target.value.trim() })} />}
+                      </Field>
+                      <p>يُسجَّل الحضور تلقائيًا إذا كانت قيمة <bdi>rsvp</bdi> هي <bdi>confirmed</bdi> أو <bdi>declined</bdi>. يمكنك أيضًا إرجاع الحقول التالية.</p>
+                      <p dir="ltr">companions, names, transport, notes</p>
+                    </details>
+                  </>
+                )}
                 {kind === "PHONE_NUMBER" && (
                   <input
                     className="field"
@@ -443,18 +473,15 @@ export function ButtonsEditor({
       })}
       {error && <p className="text-[13px] text-no">{error}</p>}
       {!full && (
-        <div className="flex flex-wrap gap-1.5">
-          {(["QUICK_REPLY", "URL", "PHONE_NUMBER", "COPY_CODE"] as const).map((k) => {
+        <div className="grid grid-cols-2 gap-2" role="group" aria-label="إضافة زر">
+          {(["QUICK_REPLY", "URL", "PHONE_NUMBER", "COPY_CODE", "FLOW"] as const).map((k) => {
             const blocked = count(k) >= LIMIT[k] || (k === "COPY_CODE" && category !== "MARKETING");
             if (blocked) return null;
             const Icon = BUTTON_TYPE_ICON[k];
             return (
-              <Button key={k} size="sm" variant="ghost" icon={<Plus className="size-[18px]" />} onClick={() => add(k)}>
-                <span className="inline-flex items-center gap-1">
-                  <Icon className="size-4" aria-hidden />
-                  {BUTTON_TYPE_LABEL[k]}
-                </span>
-              </Button>
+              <button key={k} type="button" className="flex min-h-11 items-center gap-2 rounded-xl bg-sunk px-3 text-start text-sm font-medium text-ink hover:bg-pine-soft" onClick={() => add(k)}>
+                <Icon className="size-4 shrink-0 text-pine" aria-hidden />{BUTTON_TYPE_LABEL[k]}
+              </button>
             );
           })}
         </div>
@@ -502,10 +529,69 @@ export function HeaderSummary({ header }: { header: TemplateHeader }): ReactNode
 }
 
 /** What a button does, in a few words, for the read-only view and the confirm sheet. */
-export function buttonTarget(b: Pick<TemplateButton, "type" | "url" | "phone" | "code">): string | null {
+export function buttonTarget(b: Pick<TemplateButton, "type" | "url" | "phone" | "code" | "flowId" | "flowScreen">): string | null {
   const k = buttonKind(b);
   if (k === "URL") return b.url ?? null;
   if (k === "PHONE_NUMBER") return b.phone ?? null;
   if (k === "COPY_CODE") return b.code ?? null;
+  if (k === "FLOW") return [b.flowId, b.flowScreen].filter(Boolean).join(" · ");
   return null;
+}
+
+const blankCard = (): TemplateCard => ({ storageId: "", button: "", text: "", url: "" });
+export function CardsEditor({ cards, urls, onChange }: {
+  cards: TemplateCard[]; urls: (string | null)[]; onChange: (cards: TemplateCard[], urls: (string | null)[]) => void;
+}) {
+  const latest = useRef({ cards, urls });
+  latest.current = { cards, urls };
+  const update = (i: number, patch: Partial<TemplateCard>, url?: string | null) => {
+    const { cards, urls } = latest.current;
+    onChange(cards.map((c, n) => n === i ? { ...c, ...patch } : c), cards.map((_, n) => n === i && url !== undefined ? url : urls[n] ?? null));
+  };
+  return (
+    <Panel className="space-y-3 p-4">
+      <div className="flex items-center justify-between gap-2">
+        <p className="section-title">بطاقات الصور</p>
+        {cards.length ? <Button variant="ghost" size="sm" onClick={() => onChange([], [])}>إزالة البطاقات</Button> : null}
+      </div>
+      {cards.map((c, i) => (
+        <div key={i} className="space-y-2 rounded-xl border border-line p-3">
+          <div className="flex items-center justify-between">
+            <p className="label">بطاقة {i + 1}</p>
+            {cards.length > 2 && <IconButton label="حذف البطاقة" onClick={() => onChange(cards.filter((_, n) => n !== i), urls.filter((_, n) => n !== i))}><X className="size-4" /></IconButton>}
+          </div>
+          <MediaHeader header={{ format: "IMAGE", storageId: c.storageId }} url={urls[i]} onChange={(h, url) => update(i, { storageId: h.storageId }, url)} />
+          <input className="field" aria-label="نص البطاقة" placeholder="نص البطاقة" maxLength={160} value={c.text} onChange={(e) => update(i, { text: e.target.value })} />
+          <input className="field" aria-label="نص زر البطاقة" placeholder="نص الزر" maxLength={25} value={c.button} onChange={(e) => update(i, { button: e.target.value })} />
+          <input className="field" dir="ltr" type="url" aria-label="رابط البطاقة" placeholder="https://" value={c.url} onChange={(e) => update(i, { url: e.target.value.trim() })} />
+        </div>
+      ))}
+      {cards.length < 10 && (
+        <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() =>
+          cards.length ? onChange([...cards, blankCard()], [...urls, null]) : onChange([blankCard(), blankCard()], [null, null])}>
+          {cards.length ? "إضافة بطاقة" : "إضافة بطاقات متتابعة"}
+        </Button>
+      )}
+      <p className="hint">من بطاقتين إلى عشر بطاقات، لكل منها صورة ونص وزر رابط. يمرّر الضيف بينها أفقيًا.</p>
+    </Panel>
+  );
+}
+
+
+function RsvpForm({ onUse }: { onUse(id: string): void }) {
+  const { publishRsvp } = useBackend().useTemplateActions();
+  const { run } = useRun();
+  const [confirm, setConfirm] = useState(false);
+  return (
+    <div className="space-y-2 py-1">
+      <p className="text-[15px] leading-6 text-ink-2">يجمع نموذج حيّاك ردّ الضيف وعدد المرافقين وأسماءهم واحتياجهم للنقل.</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className="min-h-12 rounded-xl bg-pine px-4 text-[15px] font-semibold text-on-pine hover:bg-pine-deep" onClick={() => setConfirm(true)}>استخدام نموذج حيّاك</button>
+        <a className="inline-flex min-h-11 items-center rounded-xl px-3.5 text-[15px] font-medium text-ink-2 hover:bg-sunk" href="/hayyak-rsvp.json" download>تنزيل النموذج</a>
+      </div>
+      <ConfirmSheet open={confirm} onClose={() => setConfirm(false)} title="نشر نموذج الحضور في واتساب؟"
+        text="يتضمن النموذج الرد بالحضور أو الاعتذار، وعدد المرافقين وأسماءهم، والحاجة للنقل، والملاحظات. سنستخدم نموذج Hayyak RSVP v1 إن كان منشورًا، أو ننشر نسخة جديدة لا يمكن تعديلها بعد النشر. لن تُرسل أي رسالة للضيوف."
+        confirmLabel="نشر واستخدام النموذج" onConfirm={async () => onUse(await run("publish", publishRsvp))} />
+    </div>
+  );
 }

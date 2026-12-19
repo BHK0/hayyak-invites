@@ -128,7 +128,7 @@ describe("2. a running campaign never sends content nobody reviewed", () => {
     await admin.mutation(api.campaigns.resume, { campaignId: id });
     await t.action(internal.campaigns.work, { campaignId: id });
     expect(calls).toHaveLength(1);
-    expect((await rows(t, id))[0].status).toBe("sent");
+    expect((await rows(t, id))[0].status).toBe("accepted");
   });
 
   it("approval status lost after start pauses the campaign the same way", async () => {
@@ -272,7 +272,7 @@ describe("5. resend approvals and paused campaigns", () => {
     await t.action(internal.campaigns.work, { campaignId: id });
     expect(calls).toHaveLength(2);
     const done = (await rows(t, id))[0];
-    expect(done.status).toBe("sent");
+    expect(done.status).toBe("accepted");
     expect(done.resendWaiver).toBeUndefined();
   });
 
@@ -326,7 +326,7 @@ describe("6. why failed rows are not retryable", () => {
       return c;
     });
     const g = await admin.query(api.campaigns.failures, { id });
-    expect(g!.notRetryable).toEqual({ closedNoResend: 1, deliveryFailedAfterAccept: 1, guestChanged: 1, mayHaveArrived: 1, sentInOtherCampaign: 1, pendingInOtherCampaign: 0 });
+    expect(g!.notRetryable).toEqual({ closedNoResend: 1, restricted: 0, deliveryFailedAfterAccept: 1, guestChanged: 1, mayHaveArrived: 1, sentInOtherCampaign: 1, pendingInOtherCampaign: 0 });
     expect(g!.retryableFailed).toBe(1);
     const sum = Object.values(g!.notRetryable).reduce((a, b) => a + b, 0) + g!.retryableFailed;
     expect(sum).toBe(6);

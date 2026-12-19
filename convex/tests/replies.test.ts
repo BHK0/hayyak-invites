@@ -74,7 +74,7 @@ describe("quoted replies", () => {
     const w = await world(t);
     const calls = mockFetch([ACCEPTED("wamid.R1")]);
     const r = await w.admin.action(api.inbox.sendText, { conversationId: w.ids.c, text: "عائلي إن شاء الله", replyTo: w.ids.theirs });
-    expect(r.status).toBe("sent");
+    expect(r.status).toBe("accepted");
     expect(calls).toHaveLength(1);
     expect(calls[0].body).toMatchObject({ to: PHONE, type: "text", context: { message_id: "wamid.IN1" }, text: { body: "عائلي إن شاء الله" } });
     const rows = await w.admin.query(api.inbox.messages, { conversationId: w.ids.c });
@@ -122,7 +122,7 @@ describe("emoji reactions", () => {
     const w = await world(t);
     const calls = mockFetch([ACCEPTED("wamid.RX1"), ACCEPTED("wamid.RX2"), ACCEPTED("wamid.RX3")]);
     const r = await w.admin.action(api.inbox.react, { messageId: w.ids.theirs, emoji: "👍" });
-    expect(r.status).toBe("sent");
+    expect(r.status).toBe("accepted");
     expect(calls[0].body).toEqual({ messaging_product: "whatsapp", recipient_type: "individual", to: PHONE, type: "reaction", reaction: { message_id: "wamid.IN1", emoji: "👍" } });
     let rows = await w.admin.query(api.inbox.messages, { conversationId: w.ids.c });
     expect(rows).toHaveLength(2);
@@ -216,7 +216,7 @@ describe("emoji reactions", () => {
     const t = newT();
     const w = await world(t);
     const calls = mockFetch([ACCEPTED("wamid.RX1")]);
-    expect((await w.inbox.action(api.inbox.react, { messageId: w.ids.theirs, emoji: "👍" })).status).toBe("sent");
+    expect((await w.inbox.action(api.inbox.react, { messageId: w.ids.theirs, emoji: "👍" })).status).toBe("accepted");
     await expect(w.inbox.action(api.inbox.react, { messageId: w.ids.otherMsg, emoji: "👍" })).rejects.toThrow(NOT_FOUND);
     expect(calls).toHaveLength(1);
   });

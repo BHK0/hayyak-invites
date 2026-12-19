@@ -195,8 +195,8 @@ describe("parseWebhook: template and account fields", () => {
   });
 
   it("unknown fields are kept as unhandled, raw JSON included", () => {
-    const p = parseWebhook(accountChange("user_preferences", { foo: "bar" }), OURS, NOW);
-    expect(p.accountEvents[0]).toMatchObject({ field: "user_preferences", handled: false, raw: '{"foo":"bar"}' });
+    const p = parseWebhook(accountChange("future_unknown_field", { foo: "bar" }), OURS, NOW);
+    expect(p.accountEvents[0]).toMatchObject({ field: "future_unknown_field", handled: false, raw: '{"foo":"bar"}' });
   });
 
   it("ignores fields without metadata when the entry is another WABA", () => {

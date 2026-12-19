@@ -100,7 +100,7 @@ describe("2. stale recipient rows", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("an accepted invitation marks the guest of the row (by guestId)", async () => {
+  it("a confirmed send marks the guest of the row (by guestId)", async () => {
     const t = newT();
     await settingsRow(t, false);
     const { as: admin } = await signIn(t, ADMIN);
@@ -109,6 +109,10 @@ describe("2. stale recipient rows", () => {
     mockFetch([ACCEPTED("wamid.I1")]);
     const id = await start(admin, tpl);
     await t.action(internal.campaigns.work, { campaignId: id });
+    expect((await t.run(async (ctx) => ctx.db.get(g)))!.invitationSentAt).toBeUndefined();
+    await t.run(ctx => applyWebhook(ctx, { entry: [{ id: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID, changes: [{
+      field: "messages", value: { metadata: { phone_number_id: process.env.WHATSAPP_PHONE_NUMBER_ID }, statuses: [{id:"wamid.I1", status:"sent"}] }
+    }] }] }));
     expect((await t.run(async (ctx) => ctx.db.get(g)))!.invitationSentAt).toBeDefined();
   });
 });
@@ -294,7 +298,7 @@ describe("7. test bookkeeping comes from the stored campaign", () => {
     mockFetch([ACCEPTED("wamid.T42")]);
     const id = await start(admin, inv);
     await t.action(internal.campaigns.work, { campaignId: id });
-    expect((await rows(t, id))[0].status).toBe("sent");
+    expect((await rows(t, id))[0].status).toBe("accepted");
     expect((await t.run(async (ctx) => ctx.db.get(g)))!.invitationSentAt).toBeUndefined();
     await settingsRow(t, false);
     const p = await admin.query(api.campaigns.preview, { templateId: inv, audience: ALL });
@@ -381,10 +385,10 @@ describe("10. manual template sends follow the duplicate rule", () => {
     await guest(t, 1);
     const conv = await t.run(async (ctx) => ctx.db.insert("conversations", { phone: "966500000001", lastMessageAt: 1, lastPreview: "", unreadCount: 0 }));
     const calls = mockFetch([ACCEPTED("wamid.M1"), ACCEPTED("wamid.M2")]);
-    expect((await admin.action(api.inbox.sendTemplate, { conversationId: conv, templateId: tpl })).status).toBe("sent");
+    expect((await admin.action(api.inbox.sendTemplate, { conversationId: conv, templateId: tpl })).status).toBe("accepted");
     expect((await admin.query(api.campaigns.preview, { templateId: tpl, audience: ALL })).alreadySent).toBe(1);
     await expect(admin.action(api.inbox.sendTemplate, { conversationId: conv, templateId: tpl })).rejects.toThrow(DUPLICATE_TEMPLATE);
-    expect((await admin.action(api.inbox.sendTemplate, { conversationId: conv, templateId: tpl, confirmDuplicate: true })).status).toBe("sent");
+    expect((await admin.action(api.inbox.sendTemplate, { conversationId: conv, templateId: tpl, confirmDuplicate: true })).status).toBe("accepted");
     expect(calls).toHaveLength(2);
   });
 });

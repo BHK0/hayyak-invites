@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { AlertTriangle, ArrowRight, ChevronLeft, HelpCircle, Pause, Play, RotateCcw, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, ChevronLeft, HelpCircle, Pause, Play, RotateCcw, ShieldCheck, X } from "lucide-react";
 import { useBackend, useSession } from "../backend/context";
 import { Badge, Button, ConfirmSheet, EmptyState, ErrorNote, ListSkeleton, Panel, Segmented, Sheet, Spinner } from "../components/ui";
 import { errorText } from "../lib/errors";
@@ -14,6 +14,8 @@ import { CAMPAIGN_STATUS_LABEL, CAMPAIGN_STATUS_TONE, PIPELINE, PURPOSE_LABEL, R
 import { arabicError } from "../lib/metaErrors";
 import type { Campaign, PendingTemplate, Recipient, RecipientStatus } from "../lib/types";
 import { audienceText } from "./Send";
+import { campaignState, TimingSummary } from "./CampaignOptions";
+import { CampaignReport } from "./CampaignReport";
 
 export const RESEND_PHRASE = "إعادة الإرسال";
 
@@ -69,6 +71,7 @@ export function CampaignScreen() {
   const toast = useToast();
   const [askResend, setAskResend] = useState(false);
   const [askResume, setAskResume] = useState(false);
+  const [askCancel, setAskCancel] = useState(false);
   // the accept sheet shows (and sends back) the snapshot it was opened with, never a later one
   const [acceptSnap, setAcceptSnap] = useState<PendingTemplate | null>(null);
   const [changedAgain, setChangedAgain] = useState(false);
@@ -111,7 +114,8 @@ export function CampaignScreen() {
   const processed = k.total - k.queued - k.sending;
   const running = c.status === "running" || c.status === "queued";
   // only definite failures without a WhatsApp id can be retried; the button names that exact number
-  const retryable = c.retryableFailed ?? k.failed;
+  const closed = !!c.endReason || (!!c.expiresAt && c.expiresAt <= Date.now());
+  const retryable = closed ? 0 : c.retryableFailed ?? k.failed;
   // the server refuses to resume, retry or resend a real campaign while test mode is on
   const lockedByTestMode = !!settings?.testMode && !c.testMode;
   // one line per reason a failed row is not retried; with the retry count they add up to the failed tile
@@ -121,6 +125,7 @@ export function CampaignScreen() {
         [nr.closedNoResend, "أُغلقت دون إعادة إرسال"],
         [nr.sentInOtherCampaign, "سبق إرسالها في حملة أخرى"],
         [nr.mayHaveArrived, "ربما وصلت في محاولة سابقة"],
+        [nr.restricted ?? 0, "محظور أو أوقف الرسائل التسويقية"],
         [nr.guestChanged, "تغيّر رقم الضيف أو حُذف"],
         [nr.deliveryFailedAfterAccept, "قبلها واتساب ثم تعذّر توصيلها"],
         [nr.pendingInOtherCampaign ?? 0, "في قائمة الإرسال في حملة أخرى"],
@@ -174,7 +179,8 @@ export function CampaignScreen() {
       throw e;
     }
   };
-  const resumeLabel = `استئناف الإرسال (${k.queued} في الانتظار)`;
+  const future = !!c.scheduledAt && c.scheduledAt > Date.now();
+  const resumeLabel = future ? "استئناف الجدولة" : `استئناف الإرسال (${k.queued} في الانتظار)`;
   const resume = () => act("resume", () => actions.resume(c._id), "استُؤنف الإرسال");
   const retry = () =>
     run("retry", () => actions.retryFailed(c._id))
@@ -209,11 +215,12 @@ export function CampaignScreen() {
           <Panel className="p-4">
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone={CAMPAIGN_STATUS_TONE[c.status]} dot>
-                {CAMPAIGN_STATUS_LABEL[c.status]}
+                {campaignState(c, CAMPAIGN_STATUS_LABEL[c.status])}
               </Badge>
               {c.testMode && <Badge tone="brass">أُنشئت في وضع التجربة</Badge>}
               {c.status === "running" && <Spinner className="size-4" />}
             </div>
+            <TimingSummary timing={c} />
             <p className="mt-3 text-[20px] leading-8 font-semibold">
               تمت معالجة <span className="num">{processed}</span> من <span className="num">{k.total}</span>
             </p>
@@ -276,7 +283,7 @@ export function CampaignScreen() {
                 وضع التجربة مفعّل، فلا يمكن استئناف هذه الحملة الحقيقية ولا إعادة إرسال رسائلها. أوقف وضع التجربة أولًا من الإعدادات.
               </p>
             )}
-            {isAdmin && !lockedByTestMode && (running || c.status === "paused" || retryable > 0) && (
+            {isAdmin && !closed && (!lockedByTestMode || running) && (running || c.status === "paused" || retryable > 0) && (
               <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
                 {running ? (
                   <Button
@@ -312,9 +319,14 @@ export function CampaignScreen() {
                 )}
               </div>
             )}
+            {isAdmin && !closed && c.status !== "done" && k.queued > 0 && (
+              <Button variant="ghost" size="sm" className="mt-2 text-no" onClick={() => setAskCancel(true)}>
+                إلغاء الرسائل المنتظرة
+              </Button>
+            )}
             {showNotRetried && (
               // explains why the failed tile and the retry count differ
-              <div className="mt-3 text-[13px] leading-5 text-muted">
+              <div className="mt-3 text-[15px] leading-6 text-ink-2">
                 <p>{retryable > 0 ? "لا تُعاد مع البقية:" : "لا يُعاد إرسال الفاشلة:"}</p>
                 <ul className="mt-0.5 space-y-0.5">
                   {notRetriedLines.map(([n, why]) => (
@@ -334,12 +346,11 @@ export function CampaignScreen() {
                   <HelpCircle className="size-5" aria-hidden />
                 </span>
                 <div className="min-w-0 flex-1">
-                  <h2 id="uncertain-title" className="text-[16px] font-bold text-ink">
+                  <h2 id="uncertain-title" className="text-[17px] font-bold text-ink">
                     نتيجة الإرسال غير معروفة: <span className="num">{k.uncertain}</span>
                   </h2>
-                  <p className="mt-1 text-[14px] leading-6 text-ink-2">
-                    أُرسلت هذه الرسائل إلى واتساب لكن الرد لم يصلنا، فربما وصلت إلى الضيوف وربما لا. لا يعيد التطبيق إرسالها
-                    تلقائيًا حتى لا تصل مرتين. اسأل أحدهم إن أمكن، ثم اختر.
+                  <p className="mt-1 text-[15px] leading-6 text-ink-2">
+                    لم يصلنا ردّ واتساب. قد تكون الرسائل وصلت، لذلك لن نعيد إرسالها تلقائيًا. تحقّق مع الضيوف إن أمكن.
                   </p>
                 </div>
               </div>
@@ -347,7 +358,8 @@ export function CampaignScreen() {
                 <div className="mt-3 flex flex-col gap-2">
                   <Button
                     variant="secondary"
-                    className="w-full"
+                    className="w-full border-warn/50! text-[16px]! font-semibold!"
+                    icon={<ShieldCheck className="size-5 text-pine" aria-hidden />}
                     busy={busy === "noresend"}
                     onClick={() =>
                       run("noresend", () => actions.resolveUncertain({ campaignId: c._id }, "failed_no_resend"))
@@ -357,11 +369,15 @@ export function CampaignScreen() {
                   >
                     إغلاق دون إعادة إرسال ({messagesText(k.uncertain)})
                   </Button>
-                  {lockedByTestMode ? (
+                  {closed ? (
+                    <p className="text-[13px] leading-5 text-muted">انتهت الحملة، لا يمكن إعادة الإرسال.</p>
+                  ) : lockedByTestMode ? (
                     <p className="text-[13px] leading-5 text-muted">إعادة الإرسال غير متاحة ما دام وضع التجربة مفعّلًا.</p>
                   ) : (
-                    <Button variant="danger" className="w-full" onClick={() => setAskResend(true)}>
-                      أعد الإرسال مع احتمال التكرار ({messagesText(k.uncertain)})
+                    <Button variant="quiet" size="sm" className="w-full" disabled={busy === "noresend"} onClick={() => setAskResend(true)}>
+                      <span className="flex items-center gap-2 text-[15px] font-medium text-warn">
+                        <AlertTriangle className="size-4" aria-hidden />إعادة الإرسال مع احتمال التكرار
+                      </span>
                     </Button>
                   )}
                 </div>
@@ -371,29 +387,33 @@ export function CampaignScreen() {
             </section>
           )}
 
-          <div className="grid grid-cols-2 gap-2 min-[380px]:grid-cols-4" aria-label="الأعداد حسب الحالة">
-            {PIPELINE.map((s) => (
+          <section aria-label="الأعداد حسب الحالة">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="section-title">حالة الرسائل</h2>
+              <span className="text-[15px] font-medium text-pine-ink">وصلت أو قُرئت · {k.delivered + k.read} من {k.total}</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+            {PIPELINE.filter(s => k[s] > 0 || s === filter).map((s) => (
               <button
                 key={s}
                 type="button"
                 aria-pressed={filter === s}
                 onClick={() => setFilter(filter === s ? undefined : s)}
                 className={cx(
-                  "flex min-h-16 min-w-0 flex-col items-start justify-center rounded-xl border px-2 py-2 text-start transition-colors",
-                  filter === s ? "border-pine bg-pine-soft" : k[s] === 0 ? "border-line bg-paper hover:bg-surface" : "border-line bg-surface hover:border-line-strong",
+                  "flex min-h-14 min-w-0 flex-wrap items-center justify-between gap-1 rounded-xl border px-3 py-2 text-start transition-colors last:odd:col-span-full",
+                  filter === s ? "border-pine bg-pine-soft" : "border-line bg-surface hover:border-line-strong",
                 )}
               >
-                <span className="flex max-w-full items-center gap-1 text-[12px] leading-4 text-ink-2">
-                  <span className={cx("size-2 shrink-0 rounded-full", STATUS_BG[s])} aria-hidden />
+                <span className="flex max-w-full items-center gap-1.5 text-[16px] leading-6 font-semibold text-ink">
+                  <StateIcon state={s} className="size-5 shrink-0" />
                   <span>{RECIPIENT_STATUS_LABEL[s]}</span>
                 </span>
-                <span className="mt-1 flex items-center gap-1">
-                  <span className={cx("text-[19px] leading-6 font-bold tabular-nums", k[s] === 0 && "text-muted/60")}>{k[s]}</span>
-                  <StateIcon state={s} className="size-4" />
-                </span>
+                <span className={cx("text-xl font-bold tabular-nums", s === "failed" ? "text-no" : s === "uncertain" || s === "held" ? "text-warn" : "text-ink")}>{k[s]}</span>
               </button>
             ))}
-          </div>
+            </div>
+          </section>
+          {isAdmin && tpl && <CampaignReport key={c.templateId} templateId={c.templateId} marketing={tpl.metaCategory === "MARKETING"} />}
         </div>
 
         <section>
@@ -417,9 +437,12 @@ export function CampaignScreen() {
             <>
             {/* the same long explanation is shown once per group here, not repeated under every row */}
             {sharedNotes(recipients).map((g) => (
-              <div key={g.key} className="mb-2 flex items-start gap-2 rounded-lg bg-sunk px-3 py-2.5 text-[13px] leading-5 text-ink-2">
-                <StatePill state={g.status} label={`${RECIPIENT_STATUS_LABEL[g.status]} ${g.count}`} className="text-[12px]" />
-                <span className="min-w-0 pt-0.5">{g.text}</span>
+              <div key={g.key} className="mb-2 space-y-1 rounded-xl bg-sunk px-3.5 py-3 text-[15px] leading-6 text-ink-2">
+                <div className="flex items-center gap-2 font-semibold text-ink">
+                  <StateIcon state={g.status} className="size-[18px]" />
+                  {RECIPIENT_STATUS_LABEL[g.status]} · {messagesText(g.count)}
+                </div>
+                <p className="text-pretty">{g.text.replace(RECIPIENT_STATUS_LABEL[g.status] + ": ", "")}</p>
               </div>
             ))}
             <ul className="workspace-list">
@@ -429,7 +452,7 @@ export function CampaignScreen() {
                     {/* the number sits under the name, on the same edge */}
                     <span className="min-w-0 flex-1 text-start">
                       <span className="block text-[15px] leading-6 font-medium [overflow-wrap:anywhere]">{r.name}</span>
-                      <span className="block text-[13px] text-muted tabular-nums">{toLocalPhone(r.phone)}</span>
+                      <bdi dir="ltr" className="block text-end text-sm text-muted tabular-nums">{toLocalPhone(r.phone)}</bdi>
                     </span>
                     {r.closedUncertain ? (
                       <StatePill state="uncertain" label="النتيجة غير معروفة" />
@@ -536,11 +559,20 @@ export function CampaignScreen() {
         )}
       </Sheet>
       <ConfirmSheet
+        open={askCancel}
+        onClose={() => setAskCancel(false)}
+        title="إلغاء الرسائل المنتظرة؟"
+        danger
+        confirmLabel="إلغاء الإرسال"
+        text="لن تُرسل رسائل الحملة المتبقية، ولا يمكن استئنافها بعد الإلغاء. الرسائل التي أُرسلت إلى واتساب لا يمكن استرجاعها."
+        onConfirm={() => run("cancel", () => actions.cancel(c._id), "أُلغيت الرسائل المنتظرة")}
+      />
+      <ConfirmSheet
         open={askResume}
         onClose={() => setAskResume(false)}
-        title="استئناف الإرسال للضيوف؟"
+        title={future ? "استئناف الجدولة؟" : "استئناف الإرسال للضيوف؟"}
         confirmLabel={resumeLabel}
-        text={`تُرسل ${messagesText(k.queued)} في الانتظار إلى ضيوف حقيقيين. ما يصل إلى واتساب لا يُسترجع.`}
+        text={<><p>تُرسل {messagesText(k.queued)} في الانتظار إلى ضيوف حقيقيين. ما يصل إلى واتساب لا يُسترجع.</p><TimingSummary timing={c} /></>}
         onConfirm={() => run("resume", () => actions.resume(c._id), "استُؤنف الإرسال")}
       />
       <ConfirmSheet

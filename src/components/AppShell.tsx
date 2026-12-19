@@ -189,7 +189,7 @@ export function AppShell() {
               end={"end" in rest}
               className={({ isActive }) =>
                 cx(
-                  "relative flex min-h-16 flex-col items-center justify-center gap-1 text-[11px] leading-4 focus-visible:outline-offset-[-3px] sm:text-xs",
+                  "relative flex min-h-16 flex-col items-center justify-center gap-1 text-xs leading-5 font-medium focus-visible:outline-offset-[-3px] min-[360px]:text-[13px]",
                   isActive ? "font-semibold text-pine" : "text-muted",
                 )
               }

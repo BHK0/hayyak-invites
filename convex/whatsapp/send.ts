@@ -13,17 +13,21 @@
 //                  is running and (campaign sends) the recipient row is still this attempt's claim,
 //                  re-runs the duplicate rule, then marks the message `dispatching`. Anything else:
 //                  no fetch.
-//   record         stores Meta's answer: accepted -> sent; definite 4xx rejection -> failed;
+//   record         stores Meta's answer: accepted -> accepted/held until a webhook; definite 4xx rejection -> failed;
 //                  anything unclear (network, timeout, 5xx, 2xx without id) -> uncertain.
 import { isInvitationMessage, syncPhoneTicks } from "../lib/ticks";
 import { v } from "convex/values";
-import { internalAction } from "../_generated/server";
+import { action, internalAction, internalQuery } from "../_generated/server";
+import { requireAdmin, requireInboxAccess } from "../lib/access";
+import { audit } from "../lib/store";
+import { userError } from "../lib/errors";
+import { buildChatPayload, chatError, showChat, vChat } from "../lib/chat";
 import { internalMutation } from "../functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { checkRecipient, GUARD_REASONS, normalizeTestRecipient, testRecipientSet } from "../lib/sendGuard";
-import { digitsOnly, maskPhone } from "../lib/phone";
+import { digitsOnly, isBusinessId, maskPhone } from "../lib/phone";
 import {
   buildReactionSendPayload,
   buildTemplateSendPayload,
@@ -36,7 +40,11 @@ import {
 import { adjustCampaignCounts, ensureConversation, markMirrorDirty, preview, reactionPreview, recountCampaign, restorePreview, windowOpen } from "../lib/store";
 import { nextStatus, normalizeWebhookStatus } from "../lib/status";
 import { sendEligibility, waiverFor } from "../lib/eligibility";
-import { isSentPurpose, markAccepted } from "../lib/sentMarks";
+import { refreshSentMarks } from "../lib/sentMarks";
+import { refreshInvitationMark } from "../lib/invitationMark";
+import { linkIdentity, lookup, restrictions, setBlock, setPreference } from "../lib/identity";
+import { matchesAudience } from "../lib/audience";
+import { renderPlan } from "../lib/personalization";
 import { conversationInScope, grantForEmail } from "../lib/access";
 import { assigneeForEmail } from "../lib/assignees";
 import { errorArabic } from "../lib/metaErrors";
@@ -52,20 +60,21 @@ import {
   templateStillReviewed,
 } from "../lib/templateContent";
 import { vRsvp } from "../schema";
-import { buildMediaSendPayload, MEDIA_TYPE_LABEL, type OutMediaType } from "../lib/media";
+import { buildMediaSendPayload, canCaption, MEDIA_TYPE_LABEL, type OutMediaType } from "../lib/media";
 
 const GRAPH = "https://graph.facebook.com/v25.0";
 const MEDIA_MISSING = "الملف المرفق لم يعد موجوداً؛ أرفقه وأرسله من جديد";
 
 const vContent = v.union(
   // `replyTo`: the earlier message of this conversation the text (or file) answers; WhatsApp quotes it.
-  v.object({ type: v.literal("text"), text: v.string(), replyTo: v.optional(v.id("messages")) }),
+  v.object({ type: v.literal("text"), text: v.string(), previewUrl: v.optional(v.boolean()), replyTo: v.optional(v.id("messages")) }),
+  v.object({ type: v.literal("interactive"), chat: vChat, replyTo: v.optional(v.id("messages")) }),
   v.object({ type: v.literal("template"), templateId: v.id("templates"), greetingName: v.string() }),
   // A stored file (chat replies only). Like free text, it needs an open 24-hour window.
   v.object({
     type: v.literal("media"),
     storageId: v.id("_storage"),
-    mediaType: v.union(v.literal("image"), v.literal("video"), v.literal("audio"), v.literal("document")),
+    mediaType: v.union(v.literal("image"), v.literal("video"), v.literal("audio"), v.literal("document"), v.literal("voice"), v.literal("sticker")),
     mime: v.optional(v.string()),
     size: v.optional(v.number()),
     caption: v.optional(v.string()),
@@ -128,8 +137,12 @@ async function guestStillMatches(ctx: MutationCtx, r: Doc<"campaignRecipients">)
   return g && g.phone === r.phone ? g : null;
 }
 
+function acceptanceState(raw?: string) {
+  return raw === "held_for_quality_assessment" || raw === "paused" ? "held" as const : "accepted" as const;
+}
+
 export const vSendResult = v.object({
-  status: v.union(v.literal("sent"), v.literal("failed"), v.literal("blocked"), v.literal("uncertain")),
+  status: v.union(v.literal("accepted"), v.literal("held"), v.literal("sent"), v.literal("failed"), v.literal("blocked"), v.literal("uncertain")),
   messageId: v.optional(v.id("messages")),
   waMessageId: v.optional(v.string()),
   errorCode: v.optional(v.string()),
@@ -161,7 +174,6 @@ async function readTestMode(ctx: MutationCtx): Promise<{ raw: unknown; error: bo
 
 function guardFor(testMode: { raw: unknown; error: boolean; extras: unknown }, recipient: string) {
   if (testMode.error) return { allowed: false as const, reason: GUARD_REASONS.settingsError };
-  if (recipient.startsWith("bsuid:")) return { allowed: false as const, reason: GUARD_REASONS.badRecipient };
   return checkRecipient({ testMode: testMode.raw, recipient, testRecipient: process.env.WHATSAPP_TEST_RECIPIENT, extraTestRecipients: testMode.extras });
 }
 
@@ -230,7 +242,7 @@ export const prepare = internalMutation({
   args: vSendArgs,
   handler: async (ctx, args) => {
     const now = Date.now();
-    const to = digitsOnly(args.to);
+    const to = args.to.startsWith("bsuid:") ? args.to : digitsOnly(args.to);
     const convPhone = args.to.startsWith("bsuid:") || !to ? args.to : to;
     const refusedEarly = (code: string, message: string) => ({ ok: false as const, result: { status: "blocked" as const, errorCode: code, errorMessage: message } });
 
@@ -284,7 +296,9 @@ export const prepare = internalMutation({
     // Test bookkeeping comes from stored state, never from the caller: the campaign row's testMode,
     // a single test send, or test mode being on right now (then only the test number is reachable).
     const isTest = campaign ? campaign.testMode : !!args.isTestSend || testMode.raw !== false;
-    const guestNow = recipient ? await guestStillMatches(ctx, recipient) : null;
+    const guestNow = recipient ? await guestStillMatches(ctx, recipient) :
+      await ctx.db.query("guests").withIndex("by_phone", q => q.eq("phone", convPhone)).unique();
+    let personalizationHash: string | undefined;
 
     let body = "";
     let buttons: string[] | undefined;
@@ -296,9 +310,16 @@ export const prepare = internalMutation({
       body = args.content.text;
       if (!body.trim()) problem = { code: "empty", message: "الرسالة فارغة", status: "failed" };
     } else if (args.content.type === "media") {
-      const caption = args.content.mediaType === "audio" ? "" : (args.content.caption?.trim() ?? "");
+      const caption = canCaption(args.content.mediaType) ? (args.content.caption?.trim() ?? "") : "";
       const label = MEDIA_TYPE_LABEL[args.content.mediaType];
       body = caption ? `${label} ${caption}` : label;
+    } else if (args.content.type === "interactive") {
+      const invalid = chatError(args.content.chat);
+      if (invalid) return refusedEarly("invalid_chat", invalid);
+      const { body: summary, buttons: labels, ...card } = showChat(args.content.chat);
+      body = summary;
+      buttons = labels;
+      shown = card;
     } else if (args.content.type === "reaction") {
       body = args.content.emoji;
     } else {
@@ -306,7 +327,10 @@ export const prepare = internalMutation({
       if (!templateDoc) {
         problem = { code: "no_template", message: "القالب غير موجود", status: "failed" };
       } else {
-        body = renderBody(templateDoc.bodyText, args.content.greetingName);
+        const plan = renderPlan(templateDoc, args.content.greetingName, guestNow, !!args.isTestSend);
+        body = plan.body;
+        personalizationHash = plan.hash;
+        if (plan.missing.length) problem = { code: "missing_details", message: "بيانات ناقصة: " + plan.missing.join("، "), status: "blocked" };
         buttons = templateDoc.buttons.length ? templateDoc.buttons.map((b) => b.text) : undefined;
         shown = templateShown(templateDoc, args.content.greetingName, body);
         if (templateDoc.status !== "APPROVED") {
@@ -341,6 +365,8 @@ export const prepare = internalMutation({
       phone: convPhone,
       direction: "out",
       kind: args.content.type,
+      chat: args.content.type === "interactive" ? args.content.chat : undefined,
+      previewUrl: args.content.type === "text" ? args.content.previewUrl : undefined,
       body,
       buttons,
       // a reply to a message WhatsApp no longer knows simply goes out without the quote
@@ -352,7 +378,7 @@ export const prepare = internalMutation({
               mime: args.content.mime,
               size: args.content.size,
               filename: args.content.filename,
-              caption: args.content.mediaType === "audio" ? undefined : args.content.caption?.trim() || undefined,
+              caption: canCaption(args.content.mediaType) ? args.content.caption?.trim() || undefined : undefined,
               storageId: args.content.storageId,
               state: "done" as const,
             }
@@ -367,7 +393,9 @@ export const prepare = internalMutation({
       isTest,
       duplicateConfirmed: args.duplicateConfirmed || undefined,
       templatePurpose: templateDoc?.purpose,
-      guestId: recipient ? recipient.guestId : ((await ctx.db.query("guests").withIndex("by_phone", (q) => q.eq("phone", convPhone)).unique())?._id ?? undefined),
+      guestId: recipient?.guestId ?? guestNow?._id,
+      personalizationHash,
+      sampleData: args.isTestSend || undefined,
       actorUserId: args.actorUserId,
       autoReplyFor: args.autoReplyFor,
       templateId: templateDoc?._id,
@@ -408,7 +436,7 @@ export const prepare = internalMutation({
       return { ok: false as const, result: { status: status as "blocked" | "failed", messageId, errorCode, errorMessage } };
     }
     // No payload here: it is built at dispatch from the template as it is then.
-    return { ok: true as const, messageId, to };
+    return { ok: true as const, messageId, to, cards: templateDoc?.cards?.length ? templateDoc._id : undefined };
   },
 });
 
@@ -418,7 +446,7 @@ export const beginDispatch = internalMutation({
   handler: async (
     ctx,
     { messageId, to },
-  ): Promise<{ ok: true; payload: Record<string, unknown> } | { ok: false; code: string; message: string }> => {
+  ): Promise<{ ok: true; payload: Record<string, unknown>; endpoint: "messages" | "marketing_messages"; target: string } | { ok: false; code: string; message: string }> => {
     const now = Date.now();
     const msg = await ctx.db.get(messageId);
     if (!msg || msg.direction !== "out") return { ok: false, code: "attempt_mismatch", message: "message not found" };
@@ -447,7 +475,7 @@ export const beginDispatch = internalMutation({
     };
 
     // The payload's recipient must be the message's recipient.
-    if (digitsOnly(to) !== msg.phone) return await refuse("blocked", GUARD_REASONS.badRecipient, "blocked");
+    if (to !== msg.phone) return await refuse("blocked", GUARD_REASONS.badRecipient, "blocked");
     // Fresh test mode + guard.
     const guard = guardFor(await readTestMode(ctx), msg.phone);
     if (!guard.allowed) return await refuse("blocked", guard.reason, "blocked");
@@ -475,13 +503,16 @@ export const beginDispatch = internalMutation({
     let mediaLink: string | null = null;
     if (msg.kind === "media") {
       const type = msg.media?.type;
-      if (!msg.media?.storageId || (type !== "image" && type !== "video" && type !== "audio" && type !== "document")) {
+      if (!msg.media?.storageId || !type) {
         return await refuse("media_missing", MEDIA_MISSING, "blocked");
       }
       mediaLink = await ctx.storage.getUrl(msg.media.storageId);
       if (!mediaLink) return await refuse("media_missing", MEDIA_MISSING, "blocked");
     }
     if (msg.kind === "reaction" && !msg.contextWaMessageId) return await refuse("reaction_target", REACTION_TARGET, "blocked");
+    if (msg.kind === "interactive" && (!msg.chat || chatError(msg.chat))) {
+      return await refuse("invalid_chat", "تعذّر التحقق من محتوى الرسالة", "blocked");
+    }
 
     const tpl = msg.templateId ? await ctx.db.get(msg.templateId) : null;
     let guest: Doc<"guests"> | null = null;
@@ -494,6 +525,10 @@ export const beginDispatch = internalMutation({
       }
       guest = await guestStillMatches(ctx, recipient!);
       if (!guest) return await refuse("guest_changed", GUEST_CHANGED, "blocked");
+      if (campaign.expiresAt !== undefined && campaign.expiresAt <= now)
+        return await refuse("expired", "انتهت مهلة إرسال الحملة", "blocked");
+      if (!campaign.testMode && (guest.isTest || (campaign.audience.kind !== "failed" && !matchesAudience(guest, campaign.audience))))
+        return await refuse("audience_changed", "لم يعد الضيف ضمن الفئة المختارة", "blocked");
     } else {
       guest = await ctx.db
         .query("guests")
@@ -534,6 +569,19 @@ export const beginDispatch = internalMutation({
       if (!el.ok) return await refuse(el.code, errorArabic(el.code)!, "blocked");
     }
 
+    const marketing = tpl?.metaCategory === "MARKETING";
+    const restricted = await restrictions(ctx, msg.phone, marketing, conv);
+    if (restricted) return await refuse(restricted, restricted === "marketing_stopped" ? "أوقف الضيف الرسائل التسويقية" :
+      restricted === "identity_changed" ? "تغيّر معرّف المحادثة، افتح المحادثة الحالية" : "هذا المستخدم محظور", "blocked");
+    const target = (await lookup(ctx, msg.phone))?.target ?? msg.phone;
+    if (target !== msg.phone && (msg.isTest || !isBusinessId(target))) return await refuse("blocked", GUARD_REASONS.badRecipient, "blocked");
+    const plan = tpl ? renderPlan(tpl, msg.greetingName ?? "", guest, msg.sampleData) : undefined;
+    if (plan && (plan.missing.length || plan.hash !== msg.personalizationHash ||
+      (recipient?.personalizationHash && recipient.personalizationHash !== plan.hash) ||
+      (recipient && guest && (guest.greetingName?.trim() || guest.name) !== recipient.renderedName))) {
+      return await refuse("guest_changed", "تغيّرت بيانات الدعوة بعد المعاينة، أنشئ معاينة جديدة", "blocked");
+    }
+    if (tpl?.cards?.some(card => !card.mediaId)) return await refuse("media_missing", MEDIA_MISSING, "blocked");
     // A template's header file goes by a link to our stored copy too.
     let headerLink: string | undefined;
     if (msg.kind === "template" && isMediaHeader(tpl?.header)) {
@@ -543,6 +591,9 @@ export const beginDispatch = internalMutation({
     // Stamp the attempt record at dispatch (kept even if the template is deleted later).
     await ctx.db.patch(messageId, {
       status: "dispatching",
+      // Dispatch-only input is no longer needed once the gate has run.
+      preparedContentHash: undefined, personalizationHash: undefined,
+      greetingName: undefined, sampleData: undefined,
       dispatchAt: now,
       statusAt: now,
       templatePurpose: tpl?.purpose ?? msg.templatePurpose,
@@ -558,7 +609,7 @@ export const beginDispatch = internalMutation({
     // and their confirmed actions). Nothing prepared earlier is trusted for it.
     const payload =
       msg.kind === "template"
-        ? buildTemplateSendPayload(tpl!, msg.phone, msg.greetingName ?? "", headerLink)
+        ? buildTemplateSendPayload(tpl!, msg.phone, msg.greetingName ?? "", headerLink, { guest: plan?.data, flowToken: messageId })
         : msg.kind === "media"
           ? buildMediaSendPayload(
               msg.phone,
@@ -567,8 +618,17 @@ export const beginDispatch = internalMutation({
             )
           : msg.kind === "reaction"
             ? buildReactionSendPayload(msg.phone, msg.contextWaMessageId!, msg.body)
-            : buildTextSendPayload(msg.phone, msg.body, msg.contextWaMessageId);
-    return { ok: true, payload };
+            : msg.kind === "interactive"
+              ? buildChatPayload(msg.phone, msg.chat!, messageId, msg.contextWaMessageId)
+              : buildTextSendPayload(msg.phone, msg.body, msg.contextWaMessageId, msg.previewUrl);
+    if (isBusinessId(target)) {
+      delete payload.to;
+      payload.recipient = target.slice(6);
+    }
+    // Meta performs any permitted fallback, never submit the same message twice. A
+    // marketing TTL requires MM delivery and must not silently lose its deadline.
+    if (marketing) payload.product_policy = tpl?.ttlSeconds ? "STRICT" : "CLOUD_API_FALLBACK";
+    return { ok: true, payload, target, endpoint: marketing ? "marketing_messages" : "messages" };
   },
 });
 
@@ -577,6 +637,7 @@ export const record = internalMutation({
   args: {
     messageId: v.id("messages"),
     isTestSend: v.optional(v.boolean()),
+    userId: v.optional(v.string()),
     outcome: v.union(v.literal("accepted"), v.literal("rejected"), v.literal("uncertain")),
     waMessageId: v.optional(v.string()),
     sendState: v.optional(v.string()),
@@ -587,9 +648,12 @@ export const record = internalMutation({
     const now = Date.now();
     const msg = await ctx.db.get(a.messageId);
     if (!msg) return;
+    if (a.userId) await linkIdentity(ctx, msg.phone, a.userId, now);
+    if (a.errorCode === "131050") await setPreference(ctx, msg.phone, true, now);
+    const pending = acceptanceState(a.sendState);
     if (a.outcome === "accepted") {
       await ctx.db.patch(a.messageId, {
-        status: "sent",
+        status: pending,
         waMessageId: a.waMessageId,
         sendState: a.sendState,
         errorCode: undefined,
@@ -618,7 +682,7 @@ export const record = internalMutation({
     if (r && claimHolds(r, msg.attemptId, msg._id)) {
       const patch: Partial<Doc<"campaignRecipients">> =
         a.outcome === "accepted"
-          ? { status: "sent", waMessageId: a.waMessageId, sentAt: now, errorCode: undefined, errorMessage: undefined, updatedAt: now }
+          ? { status: pending, waMessageId: a.waMessageId, errorCode: undefined, errorMessage: undefined, updatedAt: now }
           : a.outcome === "rejected"
             ? { status: "failed", errorCode: a.errorCode, errorMessage: a.errorMessage, failedAt: now, updatedAt: now }
             : { status: "uncertain", errorCode: a.errorCode, errorMessage: a.errorMessage, updatedAt: now };
@@ -626,28 +690,7 @@ export const record = internalMutation({
       row = { ...r, ...patch };
     }
 
-    // Invitation accepted => mark the guest. Never for test sends (stored on the message from the
-    // campaign row / test send / test mode at prepare time). Campaign sends use the row's guestId.
-    if (a.outcome === "accepted" && !msg.isTest && !a.isTestSend && msg.templateId) {
-      // The purpose as stamped at dispatch (the template itself is not read again).
-      const purpose = msg.templatePurpose ?? (await ctx.db.get(msg.templateId))?.purpose;
-      if (purpose === "invitation" || isSentPurpose(purpose)) {
-        const guest = r
-          ? await ctx.db.get(r.guestId)
-          : await ctx.db
-              .query("guests")
-              .withIndex("by_phone", (q) => q.eq("phone", msg.phone))
-              .unique();
-        if (isSentPurpose(purpose)) {
-          // The two later message types have their own marks (sheet columns of their own).
-          if (guest && (await markAccepted(ctx, guest, purpose, now)) && !guest.isTest) await markMirrorDirty(ctx);
-        } else if (guest && guest.invitationSentAt === undefined) {
-          await ctx.db.patch(guest._id, { invitationSentAt: now, updatedAt: now });
-          if (!guest.isTest) await markMirrorDirty(ctx);
-        }
-      }
-    }
-
+    let advanced = false;
     // Status webhooks that raced ahead of this result: attach and apply them now.
     if (a.outcome === "accepted" && a.waMessageId) {
       const early = await ctx.db
@@ -660,12 +703,17 @@ export const record = internalMutation({
         if (!incoming) continue;
         const m = (await ctx.db.get(a.messageId))!;
         const ns = nextStatus(m.status, incoming);
+        if (ns) advanced = true;
         if (ns) await ctx.db.patch(a.messageId, { status: ns, statusAt: e.at, errorCode: e.errorCode ?? m.errorCode, errorMessage: e.errorMessage ?? m.errorMessage });
-        if (row) {
+        if (row && row.messageId === msg._id && row.waMessageId === a.waMessageId) {
           const rr = row;
           const rs = nextStatus(rr.status, incoming);
           if (rs) {
-            const patch = { status: rs, updatedAt: now, errorCode: e.errorCode ?? rr.errorCode, errorMessage: e.errorMessage ?? rr.errorMessage };
+            const patch = { status: rs, updatedAt: now,
+              sentAt: rs === "failed" ? rr.sentAt : rr.sentAt ?? e.at,
+              deliveredAt: rs === "delivered" ? e.at : rr.deliveredAt,
+              readAt: rs === "read" ? e.at : rr.readAt,
+              failedAt: rs === "failed" ? e.at : rr.failedAt, errorCode: e.errorCode ?? rr.errorCode, errorMessage: e.errorMessage ?? rr.errorMessage };
             await ctx.db.patch(rr._id, patch);
             row = { ...rr, ...patch };
           }
@@ -673,6 +721,17 @@ export const record = internalMutation({
       }
     }
 
+    if (advanced && msg.templateId && !msg.isTest && !a.isTestSend && msg.guestId && a.outcome === "accepted") {
+      const current = await ctx.db.get(msg._id);
+      if (current && ["sent", "delivered", "read", "failed"].includes(current.status)) {
+        const guest = await ctx.db.get(msg.guestId);
+        if (guest) {
+          const first = await refreshInvitationMark(ctx, guest, now);
+          const later = await refreshSentMarks(ctx, guest, now);
+          if (first || later) await markMirrorDirty(ctx);
+        }
+      }
+    }
     await syncPhoneTicks(ctx, msg.phone, { guests: isInvitationMessage(msg) });
     // The campaign's counts move with this one row (re-reading every row per send was the cost).
     if (r && recipientStatusBefore && row) {
@@ -680,6 +739,122 @@ export const record = internalMutation({
     } else if (msg.campaignId) {
       await recountCampaign(ctx, msg.campaignId);
     }
+  },
+});
+
+// Operations that never send message content. The only status we can post is
+// "read", on a known inbound WhatsApp message. Neither accepts a caller-supplied
+// phone, WhatsApp ID or payload. Both observe the same current test-mode guard.
+type ChatOperation = { messageId: string; typing: boolean } | { phone: string; block: boolean };
+
+async function applyChatOperation(op: ChatOperation) {
+  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  const token = process.env.WHATSAPP_ACCESS_TOKEN;
+  if (!phoneNumberId || !token) throw userError("لم تُضبط بيانات الاتصال بواتساب");
+  const signal = "messageId" in op;
+  const endpoint = signal ? "messages" : "block_users";
+  const payload = signal
+    ? { status: "read", message_id: op.messageId, ...(op.typing ? { typing_indicator: { type: "text" } } : {}) }
+    : { block_users: [op.phone.startsWith("bsuid:") ? { user_id: op.phone.slice(6) } : { user: "+" + op.phone }] };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const response = await fetch(`${GRAPH}/${phoneNumberId}/${endpoint}`, {
+      method: signal || op.block ? "POST" : "DELETE",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ messaging_product: "whatsapp", ...payload }),
+      signal: controller.signal,
+    });
+    const json = await response.json() as {
+      success?: boolean;
+      block_users?: { added_users?: { input: string }[]; removed_users?: { input: string }[] };
+    };
+    if (!response.ok) return false;
+    if (signal) return json.success === true;
+    // Meta may return failed_users even on a successful HTTP response.
+    const users = op.block ? json.block_users?.added_users : json.block_users?.removed_users;
+    const expected = op.phone.replace(/^bsuid:/, "");
+    return !!users?.some((u) => u.input?.replace(/^\+/, "") === expected);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const activityArgs = { messageId: v.id("messages"), typing: v.boolean() };
+export const activityTarget = internalQuery({
+  args: activityArgs,
+  handler: async (ctx, { messageId, typing }) => {
+    const me = await requireInboxAccess(ctx);
+    const message = await ctx.db.get(messageId);
+    if (!message?.waMessageId || message.direction !== "in" || message.kind === "reaction") return null;
+    const scoped = await conversationInScope(ctx, await ctx.db.get(message.conversationId), me.scope);
+    if (!scoped || scoped.conv.phone !== message.phone || await restrictions(ctx, message.phone, false, scoped.conv)) return null;
+    const settings = await ctx.db.query("settings").first();
+    const mode = { raw: settings?.testMode, extras: settings?.extraTestRecipients, error: false };
+    if (!guardFor(mode, message.phone).allowed) return null;
+    const target = (await lookup(ctx, message.phone))?.target;
+    if (target && !guardFor(mode, target).allowed) return null;
+    if (Date.now() - message.createdAt >= 30 * 86400_000 || (typing && !windowOpen(scoped.conv.lastInboundAt, Date.now()))) return null;
+    return message.waMessageId;
+  },
+});
+
+export const shareActivity = action({
+  args: activityArgs,
+  handler: async (ctx, args): Promise<boolean> => {
+    await requireInboxAccess(ctx);
+    const target = await ctx.runQuery(internal.whatsapp.send.activityTarget, args);
+    if (!target) return false;
+    return await applyChatOperation({ messageId: target, typing: args.typing });
+  },
+});
+
+const blockArgs = { conversationId: v.id("conversations"), block: v.boolean() };
+export const beginBlock = internalMutation({
+  args: blockArgs,
+  handler: async (ctx, { conversationId, block }) => {
+    await requireAdmin(ctx);
+    const c = await ctx.db.get(conversationId);
+    if (!c) throw userError("المحادثة غير موجودة");
+    const now = Date.now();
+    if (c.blockPendingAt && c.blockPendingAt > now - 60_000) throw userError("يجري تعديل الحظر الآن");
+    if (!!c.blockedAt === block) return null;
+    if (block && !windowOpen(c.lastInboundAt, now)) throw userError("لا يمكن الحظر إلا خلال 24 ساعة من آخر رسالة واردة");
+    const guard = guardFor(await readTestMode(ctx), c.phone);
+    if (!guard.allowed) throw userError(guard.reason);
+    await ctx.db.patch(c._id, { blockPendingAt: now });
+    const target = (await lookup(ctx, c.phone))?.target ?? c.phone;
+    if (target !== c.phone && !(guardFor(await readTestMode(ctx), target)).allowed) throw userError(GUARD_REASONS.badRecipient);
+    return { phone: c.phone, at: now, target };
+  },
+});
+
+export const finishBlock = internalMutation({
+  args: { ...blockArgs, at: v.number(), phone: v.string(), email: v.string(), applied: v.boolean() },
+  handler: async (ctx, { conversationId, block, at, phone, email, applied }) => {
+    const c = await ctx.db.get(conversationId);
+    if (!c || c.blockPendingAt !== at || c.phone !== phone) throw userError(PHONE_CHANGED);
+    await ctx.db.patch(conversationId, { blockPendingAt: undefined, ...(applied ? { blockedAt: block ? Date.now() : undefined } : {}) });
+    if (applied) await setBlock(ctx, phone, block);
+    if (applied) await audit(ctx, email, block ? "conversation.block" : "conversation.unblock", maskPhone(phone));
+  },
+});
+
+export const setBlocked = action({
+  args: blockArgs,
+  handler: async (ctx, args): Promise<void> => {
+    const me = await requireAdmin(ctx);
+    const claim = await ctx.runMutation(internal.whatsapp.send.beginBlock, args);
+    if (!claim) return;
+    let applied = false;
+    try {
+      applied = await applyChatOperation({ phone: claim.target, block: args.block });
+    } finally {
+      await ctx.runMutation(internal.whatsapp.send.finishBlock, { ...args, phone: claim.phone, at: claim.at, email: me.email, applied });
+    }
+    if (!applied) throw userError("لم يؤكّد واتساب تغيير الحظر؛ تحقّق من حالة جهة الاتصال في واتساب");
   },
 });
 
@@ -704,11 +879,20 @@ export const send = internalAction({
       return { status: "failed", messageId, errorCode: "config", errorMessage: errorArabic("config") };
     }
 
+    if (prepared.cards) {
+      try {
+        await ctx.runAction(internal.templates.ensureCardMedia, { id: prepared.cards });
+      } catch {
+        await ctx.runMutation(internal.whatsapp.send.record, { messageId, outcome: "rejected", errorCode: "media_missing", errorMessage: MEDIA_MISSING });
+        return { status: "failed", messageId, errorCode: "media_missing", errorMessage: MEDIA_MISSING };
+      }
+    }
     // The atomic gate. No fetch unless it says yes.
     const gate = await ctx.runMutation(internal.whatsapp.send.beginDispatch, { messageId, to });
     if (!gate.ok) return { status: "blocked", messageId, errorCode: gate.code, errorMessage: gate.message };
     const payload = gate.payload;
-    if ((payload as { to?: unknown }).to !== to) {
+    if (isBusinessId(gate.target) ? (payload.to !== undefined || payload.recipient !== gate.target.slice(6))
+      : (gate.target !== to || payload.to !== to || payload.recipient !== undefined)) {
       // Cannot happen (the gate checked the number); fail closed without calling Meta.
       await ctx.runMutation(internal.whatsapp.send.record, { messageId, isTestSend: args.isTestSend, outcome: "rejected", errorCode: "blocked", errorMessage: GUARD_REASONS.badRecipient });
       return { status: "blocked", messageId, errorCode: "blocked", errorMessage: GUARD_REASONS.badRecipient };
@@ -718,7 +902,7 @@ export const send = internalAction({
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 20_000);
-      const res = await fetch(`${GRAPH}/${phoneNumberId}/messages`, {
+      const res = await fetch(`${GRAPH}/${phoneNumberId}/${gate.endpoint}`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -739,8 +923,8 @@ export const send = internalAction({
     }
 
     if (outcome.outcome === "accepted") {
-      await ctx.runMutation(internal.whatsapp.send.record, { messageId, isTestSend: args.isTestSend, outcome: "accepted", waMessageId: outcome.waMessageId, sendState: outcome.sendState });
-      return { status: "sent", messageId, waMessageId: outcome.waMessageId };
+      await ctx.runMutation(internal.whatsapp.send.record, { messageId, isTestSend: args.isTestSend, outcome: "accepted", waMessageId: outcome.waMessageId, sendState: outcome.sendState, userId: outcome.userId });
+      return { status: acceptanceState(outcome.sendState), messageId, waMessageId: outcome.waMessageId };
     }
     await ctx.runMutation(internal.whatsapp.send.record, { messageId, isTestSend: args.isTestSend, outcome: outcome.outcome, errorCode: outcome.code, errorMessage: outcome.message });
     console.warn(`send: ${outcome.outcome} ${outcome.code} to ${maskPhone(to)}`);

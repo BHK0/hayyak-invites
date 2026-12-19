@@ -13,6 +13,7 @@ import { clearSigningOut, markSigningOut } from "../backend/authIntent";
 import { SIGNED_OUT_TEXT } from "../lib/errors";
 import { CATEGORIES } from "../lib/categories";
 import { renderBody, toLocalPhone, windowOpen } from "../lib/format";
+import { personalize } from "../../convex/lib/templates";
 import { classifyUpload } from "../../convex/lib/media";
 import { audienceCategories } from "../../convex/lib/audience";
 import { quoteOf } from "../components/MessageActions";
@@ -160,6 +161,8 @@ export function createMockBackend(params: URLSearchParams): Backend {
         return gs.filter((g) => !g.invitationSentAt);
       case "noAnswer":
         return gs.filter((g) => g.rsvp === "none");
+      case "invitedNoAnswer":
+        return gs.filter((g) => g.invitationSentAt !== undefined && g.rsvp === "none");
       case "confirmed":
         return gs.filter((g) => g.rsvp === "confirmed");
       case "declined":
@@ -179,9 +182,43 @@ export function createMockBackend(params: URLSearchParams): Backend {
   const recount = (id: string) => {
     const c = db.campaigns.find((x) => x._id === id)!;
     const rs = db.recipients[id] ?? [];
-    const n = { total: rs.length, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 };
+    const n = { total: rs.length, queued: 0, sending: 0, accepted: 0, held: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 };
     rs.forEach((r) => n[r.status]++);
     c.counts = n;
+  };
+  const finishQueue = (id: string, reason: "expired" | "cancelled") => {
+    const c = db.campaigns.find((x) => x._id === id);
+    if (!c || c.status === "done") return;
+    for (const row of db.recipients[id]) {
+      if (row.status !== "queued") continue;
+      row.status = "blocked";
+      row.errorArabic = reason === "expired" ? "انتهت مهلة الإرسال" : "ألغى المشرف الإرسال";
+    }
+    c.endReason = reason;
+    c.status = "done";
+    recount(id);
+    bump();
+  };
+  const runCampaign = (id: string) => {
+    const c = db.campaigns.find((x) => x._id === id);
+    if (!c || c.status === "done") return;
+    if (c.expiresAt && c.expiresAt <= Date.now()) return finishQueue(id, "expired");
+    if (c.status === "paused" || (c.scheduledAt && c.scheduledAt > Date.now())) {
+      setTimeout(() => runCampaign(id), 1200);
+      return;
+    }
+    c.status = "running";
+    const next = db.recipients[id].find(r => r.status === "queued");
+    if (!next) c.status = "done";
+    else {
+      const keep = c.testMode || audienceGuests(c.audience).some(g => g._id === next.guestId);
+      next.status = keep ? "sent" : "blocked";
+      if (!keep) next.errorArabic = "لم يعد الضيف ضمن المجموعة المختارة";
+      next.updatedAt = Date.now();
+      recount(id);
+      setTimeout(() => runCampaign(id), 1200);
+    }
+    bump();
   };
   const log = (action: string, detail?: string) =>
     db.audit.unshift({ _id: `a${Date.now()}`, at: Date.now(), actorEmail: me.status === "signedIn" ? me.email : "", action, detail });
@@ -306,19 +343,22 @@ export function createMockBackend(params: URLSearchParams): Backend {
 
     useTemplates: () => useDerived(() => [...db.templates], []),
     useTemplateActions: () => ({
+      publishRsvp: async () => "1000000000001",
+      importFromManager: async () => ({ imported: 0, skipped: 0 }),
       save: async (input) => {
         await wait();
         requireAdmin();
         if (!/^[a-z0-9_]+$/.test(input.name)) fail("اسم القالب بالإنجليزية الصغيرة والأرقام و _ فقط.");
         const headerUrl = input.header?.storageId ? (mockFiles.get(input.header.storageId) ?? db.templates.find((x) => x._id === input.id)?.headerUrl) : null;
+        const cardUrls = input.cards?.map((c) => mockFiles.get(c.storageId) ?? null);
         if (input.id) {
           const t = db.templates.find((x) => x._id === input.id)!;
-          Object.assign(t, input, { headerUrl });
+          Object.assign(t, input, { headerUrl, cardUrls, editFrom: t.status === "draft" ? t.editFrom : t.status, status: "draft" });
           bump();
           return t._id;
         }
         const _id = `t${Date.now()}`;
-        db.templates.push({ ...input, headerUrl, _id, language: "ar", status: "draft" });
+        db.templates.push({ ...input, headerUrl, cardUrls, _id, language: input.language ?? "ar", status: "draft" });
         bump();
         return _id;
       },
@@ -340,6 +380,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
         requireAdmin();
         const t = db.templates.find((x) => x._id === id)!;
         t.status = "PENDING";
+        t.editFrom = undefined;
         t.lastSyncedAt = Date.now();
         log("template.submit", t.name);
         bump();
@@ -372,6 +413,16 @@ export function createMockBackend(params: URLSearchParams): Backend {
         [id, status],
       ),
     useCampaignActions: () => ({
+      cancel: async (id) => { requireAdmin(); finishQueue(id, "cancelled"); },
+      report: async () => {
+        requireAdmin();
+        return {
+          currency: "SAR", missing: [],
+          days: [{ date: Date.now(), product: "CLOUD_API", sent: 45, delivered: 42, read: 29, spent: 6.72,
+            clicks: [{ type: "quick_reply_button", label: "تأكيد الحضور", count: 18 }] }],
+          benchmarks: { readRate: 69, readBenchmark: 73, clickRate: 21, clickBenchmark: 15 },
+        };
+      },
       preview: async (templateId, audience) => {
         await wait(500);
         requireAdmin();
@@ -381,21 +432,23 @@ export function createMockBackend(params: URLSearchParams): Backend {
         const list = limited ? db.guests.filter((g) => g.isTest) : gs;
         return {
           previewToken: `p${Date.now()}`,
+          health: { status: "AVAILABLE", blocked: false, limit: 2000, estimatedRemaining: 1930, marketing: "ONBOARDED" },
           count: list.length,
           audienceCount: gs.length,
           alreadySent: limited ? 0 : Math.min(3, gs.length),
           skippedInvitedAlready: !limited && t.purpose === "invitation" ? 2 : 0,
           testModeLimited: limited,
-          samples: list.slice(0, 3).map((g) => ({
+          samples: list.map((g) => ({
             name: g.name,
             phone: g.phone,
-            body: renderBody(t.bodyText, g.greetingName ?? g.name),
+            body: personalize(t, g.greetingName ?? g.name, g).body,
+            urls: personalize(t, g.greetingName ?? g.name, g).urls,
             headerText: t.header?.format === "TEXT" && t.header.text ? renderBody(t.header.text, g.greetingName ?? g.name) : undefined,
           })),
           buttons: t.buttons.map((b) => b.text),
         };
       },
-      start: async (templateId, audience, previewToken) => {
+      start: async (templateId, audience, previewToken, timing) => {
         await wait(600);
         requireAdmin();
         if (!previewToken) fail("اعرض المعاينة أولًا.");
@@ -416,31 +469,16 @@ export function createMockBackend(params: URLSearchParams): Backend {
           templateTitle: t.title,
           purpose: t.purpose,
           audience,
-          status: "running",
-          counts: { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 },
+          ...timing,
+          status: timing?.scheduledAt ? "queued" : "running",
+          counts: { total: 0, queued: 0, sending: 0, accepted: 0, held: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 },
           createdBy: me.status === "signedIn" ? me.email : "",
           createdAt: Date.now(),
           testMode: db.settings.testMode,
         });
         recount(_id);
         bump();
-        // simulate the worker
-        const tick = () => {
-          const c = db.campaigns.find((x) => x._id === _id)!;
-          if (c.status !== "running") return;
-          const next = db.recipients[_id].find((r) => r.status === "queued");
-          if (!next) {
-            c.status = "done";
-            bump();
-            return;
-          }
-          next.status = "sent";
-          next.updatedAt = Date.now();
-          recount(_id);
-          bump();
-          setTimeout(tick, 1200);
-        };
-        setTimeout(tick, 1200);
+        setTimeout(() => runCampaign(_id), 1200);
         return _id;
       },
       pause: async (id) => {
@@ -469,7 +507,7 @@ export function createMockBackend(params: URLSearchParams): Backend {
         await wait(200);
         const c = db.campaigns.find((x) => x._id === id)!;
         if (c.templateChangePending) fail("تغيّر القالب بعد المراجعة؛ راجعه واقبل التغيير أولاً");
-        c.status = db.recipients[id].some((r) => r.status === "queued") ? "running" : "done";
+        c.status = c.scheduledAt && c.scheduledAt > Date.now() ? "queued" : db.recipients[id].some((r) => r.status === "queued") ? "running" : "done";
         c.pausedReason = undefined;
         bump();
       },
@@ -635,11 +673,35 @@ export function createMockBackend(params: URLSearchParams): Backend {
         log("guest.rsvp", rsvp);
         bump();
       },
-      sendMedia: async (id, file, caption, replyTo) => {
+      shareActivity: async () => true,
+      setBlocked: async (id, block) => {
+        requireAdmin();
+        const c = db.conversations.find((x) => x._id === id)!;
+        c.blockedAt = block ? Date.now() : undefined;
+        bump();
+      },
+      sendChat: async (id, chat, replyTo) => {
+        const { showChat } = await import("../../convex/lib/chat");
+        const c = db.conversations.find((x) => x._id === id)!;
+        if (!windowOpen(c.lastInboundAt, Date.now())) fail("انتهت نافذة الرد.");
+        const card = showChat(chat);
+        db.messages[id].push({
+          _id: `m${Date.now()}`, direction: "out", kind: "interactive", ...card,
+          listLabel: chat.kind === "list" ? chat.label : undefined,
+          linkUrl: chat.kind === "url" ? chat.url : undefined,
+          quoted: quotedIn(id, replyTo), status: "sent", sentByName: "عبدالرحمن", createdAt: Date.now(),
+        });
+        c.lastMessageAt = Date.now();
+        c.lastPreview = card.body;
+        reactedLine.delete(id);
+        bump();
+        return { status: "sent" };
+      },
+      sendMedia: async (id, file, caption, replyTo, as) => {
         await wait(500);
         const c = db.conversations.find((x) => x._id === id)!;
         if (!windowOpen(c.lastInboundAt, Date.now())) fail("انتهت نافذة الـ 24 ساعة. أرسل قالبًا معتمدًا بدلًا من ذلك.");
-        const kind = classifyUpload(file.type, file.size);
+        const kind = classifyUpload(file.type, file.size, as);
         if (!kind.ok) return fail(kind.reason);
         db.messages[id].push({
           _id: `m${Date.now()}`,
@@ -717,7 +779,8 @@ export function createMockBackend(params: URLSearchParams): Backend {
           _id: `m${Date.now()}`,
           direction: "out",
           kind: "template",
-          body: renderBody(t.bodyText, g?.greetingName ?? g?.name ?? ""),
+          body: personalize(t, g?.greetingName?.trim() || g?.name || (t.language.startsWith("en") ? "Guest" : "ضيفنا الكريم"), g).body,
+          buttonTypes: t.buttons.map((button) => button.type ?? "QUICK_REPLY"),
           buttons: t.buttons.map((b) => b.text),
           status: blocked ? "blocked" : "sent",
           errorArabic: blocked ? "محجوبة: وضع التجربة مفعّل، والرسائل لا تُرسل إلا إلى رقم التجربة." : undefined,

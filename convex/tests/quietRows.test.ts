@@ -96,7 +96,7 @@ describe("quiet rows", () => {
       };
       return [await mk(g1, "966500000001"), await mk(g2, "966500000002")];
     });
-    expect((await admin.query(api.campaigns.get, { id: a }))!.counts).toMatchObject({ ...legacy, uncertain: 0 });
+    expect((await admin.query(api.campaigns.get, { id: a }))!.counts).toMatchObject({ ...legacy, accepted: 0, held: 0, uncertain: 0 });
 
     await t.mutation(internal.campaigns.moveCountsOut, {});
     await t.mutation(internal.campaigns.moveCountsOut, {}); // safe to re-run
@@ -104,7 +104,7 @@ describe("quiet rows", () => {
     expect(rows.map((r) => r.campaignId).sort()).toEqual([a, b].sort());
     for (const id of [a, b]) {
       expect((await t.run(async (ctx) => ctx.db.get(id)))!.counts).toBeUndefined();
-      expect((await admin.query(api.campaigns.get, { id }))!.counts).toEqual({ ...legacy, uncertain: 0 });
+      expect((await admin.query(api.campaigns.get, { id }))!.counts).toEqual({ ...legacy, accepted: 0, held: 0, uncertain: 0 });
     }
   });
 

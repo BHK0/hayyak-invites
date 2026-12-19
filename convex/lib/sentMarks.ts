@@ -2,7 +2,7 @@
 // the sheet as «تم إرسال التأكيد» and «تم إرسال التذكير». The invitation keeps its own mark and its
 // own rules (invitationMark.ts, column «تم الإرسال»); nothing here touches it.
 //
-// A mark is set when WhatsApp accepts a message of that type for the guest. If WhatsApp later reports
+// A mark is set when WhatsApp confirms sending a message of that type for the guest. If WhatsApp later reports
 // the message as failed and no other real message of the type reached (or may have reached) the guest,
 // the mark is cleared, so the sheet shows who still needs it. A mark ticked by hand in the sheet
 // (`…SentManually`) belongs to the sheet: the app never clears it, only an untick in the sheet does.
@@ -25,7 +25,7 @@ export function isSentPurpose(p: string | undefined): p is SentPurpose {
   return p === "rsvp" || p === "reminder";
 }
 
-const COUNTS = new Set(["dispatching", "uncertain", "sent", "delivered", "read"]);
+const COUNTS = new Set(["sent", "delivered", "read"]);
 
 /** WhatsApp accepted a real message of this type for the guest. Returns true when the mark changed. */
 export async function markAccepted(ctx: MutationCtx, guest: Doc<"guests">, purpose: SentPurpose, now: number): Promise<boolean> {

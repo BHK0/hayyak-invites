@@ -29,7 +29,7 @@ async function startCampaign(t: T, admin: Awaited<ReturnType<typeof signIn>>["as
 }
 
 describe("campaign outcomes (live mode, fetch mocked)", () => {
-  it("accepted -> sent, 5xx and 2xx-without-id -> uncertain, 4xx with error -> failed; retry and resolve", async () => {
+  it("accepted awaits webhook, 5xx and 2xx-without-id -> uncertain, 4xx with error -> failed; retry and resolve", async () => {
     const t = newT();
     await settingsRow(t, false);
     const { as: admin } = await signIn(t, ADMIN);
@@ -47,13 +47,13 @@ describe("campaign outcomes (live mode, fetch mocked)", () => {
     expect(calls).toHaveLength(4);
     expect(calls.map((c) => (c.body as { to: string }).to)).toEqual(["966500000001", "966500000002", "966500000003", "966500000004"]);
     const rows = await recipients(t, id);
-    expect(rows.map((r) => r.status)).toEqual(["sent", "uncertain", "failed", "uncertain"]);
+    expect(rows.map((r) => r.status)).toEqual(["accepted", "uncertain", "failed", "uncertain"]);
     const msgs = await t.run(async (ctx) => (await ctx.db.query("messages").collect()).map((m) => m.status).sort());
-    expect(msgs).toEqual(["failed", "sent", "uncertain", "uncertain"]);
+    expect(msgs).toEqual(["accepted", "failed", "uncertain", "uncertain"]);
 
     // retryFailed: only the definite failure.
     expect(await admin.mutation(api.campaigns.retryFailed, { campaignId: id })).toEqual({ requeued: 1, skippedDuplicates: 0 });
-    expect((await recipients(t, id)).map((r) => r.status)).toEqual(["sent", "uncertain", "queued", "uncertain"]);
+    expect((await recipients(t, id)).map((r) => r.status)).toEqual(["accepted", "uncertain", "queued", "uncertain"]);
 
     // resolveUncertain: resend needs the phrase; failed_no_resend is never retried.
     await expect(admin.mutation(api.campaigns.resolveUncertain, { recipientId: rows[1]._id, as: "resend" })).rejects.toThrow(RESEND_PHRASE);
@@ -61,7 +61,7 @@ describe("campaign outcomes (live mode, fetch mocked)", () => {
     await admin.mutation(api.campaigns.resolveUncertain, { recipientId: rows[3]._id, as: "resend", confirmPhrase: RESEND_PHRASE });
     const after = await recipients(t, id);
     expect(after.map((r) => [r.status, r.noResend ?? false])).toEqual([
-      ["sent", false],
+      ["accepted", false],
       ["failed", true],
       ["queued", false],
       ["queued", false],

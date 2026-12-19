@@ -56,6 +56,8 @@ export const STATE_LABEL = {
   queued: "في الانتظار",
   sending: "جارٍ الإرسال",
   dispatching: "جارٍ الإرسال",
+  accepted: "قَبِلها واتساب",
+  held: "قيد المراجعة",
   sent: "أُرسلت",
   delivered: "وصلت",
   read: "قُرئت",
@@ -68,11 +70,13 @@ export type DeliveryState = keyof typeof STATE_LABEL;
 export const RECIPIENT_STATUS_LABEL: Record<RecipientStatus, string> = STATE_LABEL;
 
 /** Pipeline order, then the problems. The same order drives counters and the bar. */
-export const PIPELINE: RecipientStatus[] = ["queued", "sending", "sent", "delivered", "read", "failed", "blocked", "uncertain"];
+export const PIPELINE: RecipientStatus[] = ["queued", "sending", "accepted", "held", "sent", "delivered", "read", "failed", "blocked", "uncertain"];
 /** Background class per status; counters' dots and bar segments both use it. */
 export const STATUS_BG: Record<RecipientStatus, string> = {
   queued: "bg-st-queued",
   sending: "bg-st-sending",
+  accepted: "bg-st-sending",
+  held: "bg-st-uncertain",
   sent: "bg-st-sent",
   delivered: "bg-st-delivered",
   read: "bg-st-read",
@@ -83,6 +87,8 @@ export const STATUS_BG: Record<RecipientStatus, string> = {
 export const RECIPIENT_STATUS_TONE: Record<RecipientStatus, Tone> = {
   queued: "wait",
   sending: "wait",
+  accepted: "wait",
+  held: "warn",
   sent: "info",
   delivered: "info",
   read: "info",
@@ -109,6 +115,7 @@ export const AUDIENCE_LABEL: Record<AudienceKind, string> = {
   category: "فئات محددة",
   notSent: "لم تصلهم الدعوة بعد",
   noAnswer: "لم يردّوا بعد",
+  invitedNoAnswer: "تذكير من أُرسلت لهم الدعوة ولم يردّوا",
   confirmed: "أكّدوا الحضور",
   declined: "اعتذروا",
   test: "أرقام التجربة",

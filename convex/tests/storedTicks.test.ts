@@ -41,7 +41,7 @@ async function expectConsistent(t: T, campaignId: Id<"campaigns">) {
     }
     const campaign = { counts: (await ctx.db.query("campaignCounts").withIndex("by_campaign", (q) => q.eq("campaignId", campaignId)).unique())!.counts };
     const recipients = (await ctx.db.query("campaignRecipients").collect()).filter((r) => r.campaignId === campaignId);
-    const counts: Record<string, number> = { total: recipients.length, queued: 0, sending: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 };
+    const counts: Record<string, number> = { total: recipients.length, queued: 0, sending: 0, accepted: 0, held: 0, sent: 0, delivered: 0, read: 0, failed: 0, blocked: 0, uncertain: 0 };
     for (const r of recipients) counts[r.status]++;
     expect({ uncertain: 0, ...campaign.counts }).toEqual(counts);
   });
@@ -62,7 +62,7 @@ describe("stored ticks", () => {
 
     const recipients = await t.run(async (ctx) => (await ctx.db.query("campaignRecipients").collect()).filter((r) => r.campaignId === id));
     const wamid = (phone: string) => recipients.find((r) => r.phone === phone)!.waMessageId!;
-    expect(recipients.map((r) => r.status)).toEqual(["sent", "sent", "sent"]);
+    expect(recipients.map((r) => r.status)).toEqual(["accepted", "accepted", "accepted"]);
 
     const ts = Math.floor(Date.now() / 1000) + 60;
     for (const [phone, s, at] of [

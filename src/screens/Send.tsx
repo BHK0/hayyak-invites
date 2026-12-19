@@ -7,11 +7,12 @@ import { useRun, useToast } from "../components/toast";
 import { ChatBackdrop, TemplateBubble, WaBubble } from "../components/WaBubble";
 import { CATEGORIES } from "../lib/categories";
 import { cx, formatStamp, toLocalPhone } from "../lib/format";
-import { guestsText } from "../lib/arabic";
+import { guestsText, messagesText } from "../lib/arabic";
 import { errorText } from "../lib/errors";
 import { AUDIENCE_LABEL, CAMPAIGN_STATUS_LABEL, CAMPAIGN_STATUS_TONE, templateBlocked, templateBlockedReason, templateTitle } from "../lib/labels";
 import { BodyWithName } from "../components/WaBubble";
 import { campaignTitle } from "./Campaign";
+import { campaignState, CampaignCheck, CampaignHealth, parseTimes, TimingPicker, TimingSummary, type TimeInputs } from "./CampaignOptions";
 import { audienceCategories } from "../../convex/lib/audience";
 import type { Audience, AudienceKind, Campaign, CampaignPreview, Dashboard, Template } from "../lib/types";
 
@@ -120,10 +121,37 @@ function audienceCount(d: Dashboard | undefined, a: Audience): number | undefine
   }
 }
 
+/** Select one guest at a time so navigating hundreds of personalised cards takes one tap. */
+function GuestPreview({ preview, template }: { preview: CampaignPreview; template?: Template }) {
+  const [index, setIndex] = useState(0);
+  const samples = preview.samples;
+  const shown = samples[index] ?? samples[0];
+  return (
+    <div className="space-y-2">
+      <Field label="الرسالة كما ستصل للضيف">
+        {id => (
+          <select id={id} className="field" value={index} onChange={event => setIndex(Number(event.target.value))}>
+            {samples.map((s, i) => <option key={s.phone} value={i}>{s.name} · {toLocalPhone(s.phone)}</option>)}
+          </select>
+        )}
+      </Field>
+      <ChatBackdrop>
+        <div className="min-w-0" aria-live="polite">
+          {template ? <TemplateBubble t={template} body={shown.body} header={shown.headerText} /> :
+            <WaBubble body={shown.body} buttons={preview.buttons} />}
+          {shown.urls?.map((url, j) => <bdi key={j} className="mt-2 block rounded-lg bg-surface px-3 py-2 text-sm text-ink-2 [overflow-wrap:anywhere]" dir="ltr">{url}</bdi>)}
+        </div>
+      </ChatBackdrop>
+    </div>
+  );
+}
+
 function Wizard() {
   const b = useBackend();
   const templates = b.useTemplates();
   const dash = b.useDashboard();
+  const unanswered = b.useGuests({ rsvp: "none" });
+  const invitedNoAnswer = unanswered?.filter(g => !g.isTest && g.invitationSentAt !== undefined).length;
   const settings = b.useSettings();
   const actions = b.useCampaignActions();
   const nav = useNavigate();
@@ -140,6 +168,9 @@ function Wizard() {
   const [preview, setPreview] = useState<CampaignPreview | null>(null);
   const [checked, setChecked] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [times, setTimes] = useState<TimeInputs>({ start: null, end: null });
+  const { timing, error: timingError } = parseTimes(times);
+  const reminder = audience.kind === "invitedNoAnswer" || audience.kind === "noAnswer" || !!audience.onlyNoAnswer;
   const [staleNote, setStaleNote] = useState(false);
   const stepTop = useRef<HTMLDivElement>(null);
   const previousStep = useRef(step);
@@ -186,7 +217,7 @@ function Wizard() {
     if (!keepNote) setStaleNote(false);
     setStep(2);
     try {
-      setPreview(await run("preview", () => actions.preview(templateId, audience)));
+      setPreview(await run("preview", () => actions.preview(templateId, audience, timing)));
     } catch {
       setStep(1);
     }
@@ -243,7 +274,7 @@ function Wizard() {
                   {unavailable.map(({ template, blocker }) => (
                     <li key={template._id} className="py-3">
                       <Link to={`/templates/${template._id}`} className="font-semibold text-ink hover:text-pine hover:underline">
-                        {templateTitle(template)}
+                        {templateTitle(template)} · {template.language === "ar" ? "العربية" : "English"}
                       </Link>
                       <p className={cx("mt-1 text-sm leading-6", blocker.tone === "warn" ? "text-warn" : "text-no")}>
                         {blocker.text}
@@ -284,7 +315,10 @@ function Wizard() {
             {(Object.keys(AUDIENCE_LABEL) as AudienceKind[]).filter((k) => k !== "test" && !testMode).map((k) => {
               const a: Audience =
                 k === "category" ? categoryAudience(cats, who) : k === "failed" ? { kind: k, campaignId: audience.campaignId } : { kind: k };
-              const n = audienceCount(dash, a);
+              const n = k === "invitedNoAnswer" ? invitedNoAnswer : audienceCount(dash, a);
+              // Across campaigns a guest can have multiple failures. Count failed messages here.
+              const failed = a.campaignId ? withFailed.find(c => c._id === a.campaignId)?.counts.failed : failedTotal;
+              const count = n !== undefined ? guestsText(n) : k === "failed" && campaigns && failed !== undefined ? messagesText(failed) : undefined;
               const sel = audience.kind === k;
               return (
                 <div key={k} className={cx("rounded-xl border transition-colors", sel ? "border-pine bg-pine-soft/50" : "border-line")}>
@@ -297,10 +331,8 @@ function Wizard() {
                   >
                     <Radio on={sel} />
                     <span className="flex-1 text-[15px] font-medium">{AUDIENCE_LABEL[k]}</span>
-                    {n !== undefined && (
-                      <span className="text-[13px] text-muted">
-                        <span className="num">{n}</span> ضيفًا
-                      </span>
+                    {count && (
+                      <span className="shrink-0 text-[15px] font-medium text-ink-2 tabular-nums">{count}</span>
                     )}
                   </button>
                   {k === "failed" && sel && (
@@ -341,13 +373,16 @@ function Wizard() {
               .
             </p>
           ) : (
-            <p className="hint">من وصلته رسالة بنفس القالب من قبل يُتخطّى تلقائيًا، فلا تصله مرتين.</p>
+            <p className="text-[15px] leading-6 font-medium text-ink-2">نستبعد تلقائيًا من سبق إرسال هذا القالب إليه لتجنّب التكرار.</p>
           )}
+          <TimingPicker value={times} onChange={setTimes} reminder={reminder} />
           <div className="flex justify-between gap-2 pt-2">
             <Button variant="secondary" onClick={() => setStep(0)}>
               السابق
             </Button>
-            <Button disabled={!selectedAvailable || needsCategory} onClick={() => loadPreview()}>معاينة</Button>
+            <Button className="flex-1 sm:max-w-60" disabled={!selectedAvailable || needsCategory || !!timingError} onClick={() => loadPreview()}>
+              معاينة <ChevronLeft className="size-5" aria-hidden />
+            </Button>
           </div>
         </div>
       )}
@@ -357,7 +392,7 @@ function Wizard() {
           {preview === null ? (
             <div className="flex flex-col items-center gap-3 py-12 text-[14px] text-muted">
               <Spinner className="size-6" />
-              نحسب المستلمين…
+              نراجع المستلمين وحالة واتساب…
             </div>
           ) : (
             <div className="mx-auto max-w-xl space-y-4">
@@ -369,7 +404,8 @@ function Wizard() {
                 )}
               </div>
               <div className="rounded-xl bg-paper px-4 py-3">
-                <p className="text-base font-semibold text-ink">{tpl ? templateTitle(tpl) : "القالب"}</p>
+                <p className="text-base font-semibold text-ink">{tpl ? templateTitle(tpl) + (tpl.language === "ar" ? " · العربية" : " · English") : "القالب"}</p>
+                <TimingSummary timing={timing} />
                 {preview.testModeLimited || settings?.testMode ? (
                   <div className="mt-1 flex items-start gap-2 text-sm text-warn">
                     <FlaskConical className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -381,13 +417,16 @@ function Wizard() {
                     </p>
                   </div>
                 ) : (
-                  <p className="mt-1 flex flex-wrap items-baseline gap-x-2 text-sm text-muted">
-                    المستلمون: {audienceText(audience, campaigns)}
-                    <strong className="text-ink">{guestsText(preview.count)}</strong>
-                  </p>
+                  <div className="my-2 border-t border-line pt-2">
+                    <p className="flex flex-wrap items-baseline justify-between gap-x-2 text-base font-medium">
+                      المستلمون
+                      <strong className="text-xl text-pine-ink">{guestsText(preview.count)}</strong>
+                    </p>
+                    <p className="text-[15px] leading-6 text-ink-2">{audienceText(audience, campaigns)}</p>
+                  </div>
                 )}
                 {!preview.testModeLimited && audience.kind === "category" && whoOf(audience) !== "all" && leftOutIn(dash, cats, whoOf(audience)) > 0 && (
-                  <p className="text-[14px] text-muted">
+                  <p className="text-[15px] leading-6 text-ink-2">
                     {whoOf(audience) === "noAnswer" ? (
                       <>
                         استثنينا <span className="num">{leftOutIn(dash, cats, "noAnswer")}</span> ممن ردّوا من قبل (أكّدوا أو اعتذروا).
@@ -399,48 +438,36 @@ function Wizard() {
                     )}
                   </p>
                 )}
+                {!!preview.stopped && <p className="text-sm text-muted">استبعدنا {guestsText(preview.stopped)} أوقفوا الرسائل التسويقية.</p>}
+                {!!preview.blocked && <p className="text-sm text-muted">استبعدنا {guestsText(preview.blocked)} بسبب الحظر أو تغيّر المعرّف.</p>}
+                {!!preview.incomplete?.length && (
+                  <details className="rounded-xl bg-warn-soft p-3 text-sm text-warn">
+                    <summary className="cursor-pointer font-semibold">استبعدنا {guestsText(preview.incomplete.length)} لنقص بيانات الدعوة</summary>
+                    <ul className="mt-2 max-h-48 overflow-y-auto">{preview.incomplete.map(g => (
+                      <li key={g.phone}>{g.name} · <bdi>{toLocalPhone(g.phone)}</bdi> — {g.missing.join("، ")}</li>
+                    ))}</ul>
+                  </details>
+                )}
                 {preview.alreadySent > 0 && (
-                  <p className="text-[14px] text-muted">تُخطّينا {guestsText(preview.alreadySent)} وصلتهم هذه الرسالة من قبل.</p>
+                  <p className="text-[15px] leading-6 text-ink-2">استبعدنا {guestsText(preview.alreadySent)} لسبق إرسال هذه الرسالة.</p>
                 )}
                 {(preview.skippedInvitedAlready ?? 0) > 0 && (
-                  <p className="text-[14px] text-muted">
-                    وتُخطّينا {guestsText(preview.skippedInvitedAlready!)} وصلتهم الدعوة بقالب آخر.
+                  <p className="text-[15px] leading-6 text-ink-2">
+                    استبعدنا {guestsText(preview.skippedInvitedAlready!)} لسبق إرسال الدعوة بقالب آخر.
                   </p>
                 )}
               </div>
+              <CampaignHealth preview={preview} marketing={tpl?.metaCategory === "MARKETING"} />
               {preview.samples.length > 0 ? (
-                <div>
-                  <p className="section-title mb-2">نماذج كما ستصل</p>
-                  <ChatBackdrop>
-                    <div className="flex snap-x gap-3 overflow-x-auto pb-1">
-                      {preview.samples.map((s, i) => (
-                        <div key={i} className={cx("min-w-0 shrink-0 snap-start", preview.samples.length === 1 ? "w-full" : "w-[min(100%,17rem)]")}>
-                          <p className="mb-1.5 truncate text-[12px] text-ink-2">
-                            {s.name} <span className="num text-muted">{toLocalPhone(s.phone)}</span>
-                          </p>
-                          {tpl ? (
-                            <TemplateBubble t={tpl} body={s.body} header={s.headerText} />
-                          ) : (
-                            <WaBubble body={s.body} buttons={preview.buttons} />
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </ChatBackdrop>
-                </div>
+                <GuestPreview preview={preview} template={tpl} />
               ) : (
                 <p className="text-[15px] text-muted">لا يوجد من يستحق هذه الرسالة في هذه المجموعة.</p>
               )}
-              {preview.count > 0 && (
+              {preview.count > 0 && !preview.health?.blocked && (
                 <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border border-line px-3.5 py-3">
-                  <input
-                    type="checkbox"
-                    className="mt-1 size-5 shrink-0 accent-[var(--color-pine)]"
-                    checked={checked}
-                    onChange={(e) => setChecked(e.target.checked)}
-                  />
+                  <CampaignCheck checked={checked} onChange={setChecked} />
                   <span className="text-[15px] leading-6">
-                    راجعت النص والمستلمين، وأريد الإرسال الآن.
+                    {timing.scheduledAt ? "راجعت النص والمستلمين وموعد الإرسال." : "راجعت النص والمستلمين، وأريد الإرسال الآن."}
                     {staleNote && !checked && (
                       // the reason is repeated right where the organiser looks to tick the box again
                       <span className="mt-1 block text-[13px] leading-5 font-medium text-info">
@@ -454,7 +481,7 @@ function Wizard() {
                 <Button variant="secondary" size="lg" onClick={() => setStep(1)}>
                   السابق
                 </Button>
-                {preview.count > 0 && (
+                {preview.count > 0 && !preview.health?.blocked && (
                   <div className="flex flex-col gap-1 sm:items-end">
                     <Button
                       size="lg"
@@ -463,7 +490,7 @@ function Wizard() {
                       icon={<SendIcon className="size-[18px] -scale-x-100" />}
                       onClick={() => setConfirm(true)}
                     >
-                      {sendLabel(preview)}
+                      {sendLabel(preview, timing.scheduledAt)}
                     </Button>
                     {!checked && <p className="text-center text-[13px] text-muted sm:text-end">ضع علامة المراجعة أعلاه أولًا.</p>}
                   </div>
@@ -478,8 +505,8 @@ function Wizard() {
         <ConfirmSheet
           open={confirm}
           onClose={() => setConfirm(false)}
-          title="بدء الإرسال؟"
-          confirmLabel={sendLabel(preview)}
+          title={timing.scheduledAt ? "جدولة الإرسال؟" : "بدء الإرسال؟"}
+          confirmLabel={sendLabel(preview, timing.scheduledAt)}
           text={
             <>
               <p>
@@ -487,13 +514,15 @@ function Wizard() {
                 <strong className="text-ink">{preview.testModeLimited ? "أرقام التجربة" : guestsText(preview.count)}</strong> على دفعات.
                 يمكنك إيقافها مؤقتًا في أي وقت، لكن ما وصل إلى واتساب لا يُسترجع.
               </p>
+              <TimingSummary timing={timing} />
+              {reminder && !preview.testModeLimited && <p>سنتخطّى تلقائيًا من يردّ قبل دوره.</p>}
               {preview.testModeLimited && <p className="mt-2 font-medium text-brass-ink">وضع التجربة مفعّل: تذهب إلى أرقام التجربة فقط.</p>}
             </>
           }
           onConfirm={async () => {
             try {
-              const id = await actions.start(templateId, audience, preview.previewToken);
-              toast.ok("بدأ الإرسال");
+              const id = await actions.start(templateId, audience, preview.previewToken, timing);
+              toast.ok(timing.scheduledAt ? "جُدولت الحملة" : "بدأ الإرسال");
               nav(`/send/${id}`);
             } catch (e) {
               if (/المعاينة/.test(errorText(e))) {
@@ -645,7 +674,8 @@ function Tick({ on }: { on: boolean }) {
 }
 
 /** The final button's words, with correct Arabic number agreement. */
-function sendLabel(p: CampaignPreview): string {
+function sendLabel(p: CampaignPreview, scheduledAt?: number): string {
+  if (scheduledAt) return p.testModeLimited ? "جدولة تجربة" : `جدولة الإرسال إلى ${guestsText(p.count)}`;
   return p.testModeLimited ? "إرسال إلى أرقام التجربة" : `إرسال إلى ${guestsText(p.count)}`;
 }
 
@@ -673,7 +703,7 @@ function TemplateOption({ t, selected, onSelect }: { t: Template; selected: bool
         <Radio on={selected} />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-[15px] font-semibold">{templateTitle(t)}</span>
+        <span className="block text-[15px] font-semibold">{templateTitle(t)} · {t.language === "ar" ? "العربية" : "English"}</span>
         <span className="mt-0.5 line-clamp-2 text-[14px] leading-7 text-ink-2">
           <BodyWithName body={t.bodyText} />
         </span>
@@ -694,6 +724,8 @@ export function CampaignProgress({ c }: { c: Campaign }) {
       <span className="whitespace-nowrap">
         أُرسلت <span className="font-semibold text-ink tabular-nums">{done}</span> من <span className="tabular-nums">{c.counts.total}</span>
       </span>
+      {c.counts.accepted > 0 && <span>بانتظار الإرسال {c.counts.accepted}</span>}
+      {c.counts.held > 0 && <span className="text-warn">قيد المراجعة {c.counts.held}</span>}
       {c.counts.failed > 0 && (
         <span className="whitespace-nowrap text-no">
           فشلت <span className="tabular-nums">{c.counts.failed}</span>
@@ -712,7 +744,7 @@ function PastCampaigns() {
   const campaigns = useBackend().useCampaigns();
   return (
     <section className="mt-8">
-      <h2 className="section-title mb-2">الحملات السابقة</h2>
+      <h2 className="section-title mb-2">الحملات</h2>
       {campaigns === undefined ? (
         <ListSkeleton rows={2} />
       ) : campaigns.length === 0 ? (
@@ -734,13 +766,13 @@ function PastCampaigns() {
                   </span>
                   <span className="mt-1 flex flex-wrap items-center gap-2">
                     <Badge tone={CAMPAIGN_STATUS_TONE[c.status]} dot>
-                      {CAMPAIGN_STATUS_LABEL[c.status]}
+                      {campaignState(c, CAMPAIGN_STATUS_LABEL[c.status])}
                     </Badge>
                     {c.testMode && <Badge tone="brass">تجربة</Badge>}
                     <CampaignProgress c={c} />
                   </span>
                 </span>
-                <span className="max-w-[25%] shrink-0 text-xs text-muted">{formatStamp(c.createdAt)}</span>
+                <span className="max-w-[25%] shrink-0 text-xs text-muted">{formatStamp(c.status === "queued" ? c.scheduledAt ?? c.createdAt : c.createdAt)}</span>
                 <ChevronLeft className="size-5 shrink-0 text-muted" aria-hidden />
               </Link>
             </li>
@@ -780,7 +812,7 @@ function TestSendSheet({ open, onClose }: { open: boolean; onClose: () => void }
             try {
               const r = await run("test", () => testSend(tpl._id, name.trim()));
               report(r, "أُرسلت الرسالة التجريبية");
-              if (r.status === "sent") onClose();
+              if (r.status === "sent" || r.status === "held" || r.status === "accepted") onClose();
             } catch {
               /* toast shown */
             }
@@ -810,7 +842,7 @@ function TestSendSheet({ open, onClose }: { open: boolean; onClose: () => void }
                 <select id={id} className="field" value={tpl?._id} onChange={(e) => setTemplateId(e.target.value)}>
                   {approved.map((t) => (
                     <option key={t._id} value={t._id} disabled={!!templateBlockedReason(t)}>
-                      {templateTitle(t)}
+                      {templateTitle(t)} · {t.language === "ar" ? "العربية" : "English"}
                       {templateBlockedReason(t) ? ` (غير متاح الآن: ${templateBlockedReason(t)})` : ""}
                     </option>
                   ))}

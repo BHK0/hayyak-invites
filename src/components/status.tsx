@@ -11,6 +11,8 @@ export function StateIcon({ state, className }: { state: DeliveryState; classNam
   switch (state) {
     case "none":
       return <Mail className={cx(c, "text-muted")} aria-hidden />;
+    case "accepted":
+    case "held":
     case "queued":
     case "sending":
     case "dispatching":
@@ -36,6 +38,8 @@ export const STATE_PILL: Record<DeliveryState, string> = {
   queued: "bg-wait-soft text-wait",
   sending: "bg-wait-soft text-wait",
   dispatching: "bg-wait-soft text-wait",
+  accepted: "bg-wait-soft text-wait",
+  held: "bg-warn-soft text-warn",
   sent: "bg-wait-soft text-ink-2",
   delivered: "bg-info-soft text-info",
   read: "bg-read-soft text-read-ink font-semibold",

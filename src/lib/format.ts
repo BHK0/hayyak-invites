@@ -1,5 +1,6 @@
 /** 9665XXXXXXXX -> 05XXXXXXXX (falls back to the digits as they are). */
 export function toLocalPhone(intl: string): string {
+  if (intl.startsWith("bsuid:")) return "رقم مخفي";
   const d = intl.replace(/\D/g, "");
   if (d.startsWith("966") && d.length === 12) return "0" + d.slice(3);
   return d;

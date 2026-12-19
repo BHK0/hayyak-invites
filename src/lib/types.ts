@@ -1,5 +1,6 @@
 // UI-side types. They follow the contract; the Convex adapter in
 // src/backend/convexBackend.tsx maps the server's shapes onto these.
+import type { InviteDetails, TemplateCard } from "../../convex/lib/templates";
 
 /** admin: everything; member: helper; inbox: only the conversations of the guests its owner looks after. */
 export type Role = "admin" | "member" | "inbox";
@@ -21,6 +22,9 @@ export type Me =
   | { status: "signedOut" };
 
 export interface Guest {
+  flowAnswers?: string;
+  flowAnsweredAt?: number;
+  inviteDetails?: InviteDetails;
   _id: string;
   name: string;
   phone: string; // 9665XXXXXXXX
@@ -52,6 +56,7 @@ export interface GuestCounts {
 }
 
 export interface GuestInput {
+  inviteDetails?: InviteDetails;
   /** owner, or null for none */
   assigneeId?: string | null;
   name: string;
@@ -86,8 +91,10 @@ export type TemplatePurpose = "invitation" | "rsvp" | "reminder" | "custom";
 export type TemplateStatus = "draft" | "PENDING" | "APPROVED" | "REJECTED" | "PAUSED" | "DISABLED";
 export type MetaCategory = "MARKETING" | "UTILITY";
 
-export type ButtonType = "QUICK_REPLY" | "URL" | "PHONE_NUMBER" | "COPY_CODE";
+export type ButtonType = "QUICK_REPLY" | "URL" | "PHONE_NUMBER" | "COPY_CODE" | "FLOW";
 export interface TemplateButton {
+  flowId?: string;
+  flowScreen?: string;
   text: string;
   /** only a quick reply records an answer; every other kind is "none" */
   action: ButtonAction;
@@ -117,6 +124,11 @@ export interface TemplateHeader {
 }
 
 export interface Template {
+  importReview?: boolean;
+  ttlSeconds?: number;
+  cards?: TemplateCard[];
+  cardUrls?: (string | null)[];
+  editFrom?: "APPROVED" | "PAUSED" | "REJECTED";
   _id: string;
   /** Arabic title shown to the organiser. */
   title?: string;
@@ -151,7 +163,7 @@ export interface Template {
   buttonsPending?: {
     labels: string[] | null;
     /** the same buttons with their kinds and targets */
-    buttons?: { type: ButtonType; text: string; url?: string; phone?: string; code?: string }[];
+    buttons?: (Omit<TemplateButton, "action"> & { type: ButtonType })[];
     reason: "changed" | "unreadable" | "verify";
   } | null;
   /** any non-null reason: the template cannot be sent right now (campaign, manual or test) */
@@ -161,6 +173,9 @@ export interface Template {
 export type SendBlockedReason = "buttons_changed" | "buttons_unreadable" | "verifying" | "content_ack";
 
 export interface TemplateInput {
+  language?: string;
+  ttlSeconds?: number;
+  cards?: TemplateCard[];
   id?: string;
   title?: string;
   name: string;
@@ -173,7 +188,7 @@ export interface TemplateInput {
   footer?: string;
 }
 
-export type AudienceKind = "all" | "category" | "notSent" | "noAnswer" | "confirmed" | "declined" | "test" | "failed";
+export type AudienceKind = "all" | "category" | "notSent" | "noAnswer" | "invitedNoAnswer" | "confirmed" | "declined" | "test" | "failed";
 export interface Audience {
   kind: AudienceKind;
   /** kind "category", older campaigns: the one category */
@@ -192,6 +207,8 @@ export type CampaignStatus = "queued" | "running" | "paused" | "done";
 export type RecipientStatus =
   | "queued"
   | "sending"
+  | "accepted"
+  | "held"
   | "sent"
   | "delivered"
   | "read"
@@ -203,6 +220,8 @@ export interface RecipientCounts {
   total: number;
   queued: number;
   sending: number;
+  held: number;
+  accepted: number;
   sent: number;
   delivered: number;
   read: number;
@@ -212,7 +231,13 @@ export interface RecipientCounts {
   uncertain: number;
 }
 
-export interface Campaign {
+export interface CampaignTiming {
+  scheduledAt?: number;
+  expiresAt?: number;
+}
+
+export interface Campaign extends CampaignTiming {
+  endReason?: "expired" | "cancelled";
   _id: string;
   templateId: string;
   templateName: string;
@@ -230,6 +255,7 @@ export interface Campaign {
     closedNoResend: number;
     sentInOtherCampaign: number;
     mayHaveArrived: number;
+    restricted?: number;
     guestChanged: number;
     deliveryFailedAfterAccept: number;
     /** another campaign has it queued or in progress */
@@ -279,12 +305,24 @@ export interface Recipient {
 }
 
 export interface CampaignPreview {
+  health?: {
+    blocked: boolean;
+    status?: string;
+    sipOnly?: boolean;
+    marketing?: string;
+    limit?: number;
+    unlimited?: boolean;
+    estimatedRemaining?: number;
+  };
   count: number;
   /** How many real guests the audience has (differs from count in test mode). */
   audienceCount?: number;
   alreadySent: number;
   testModeLimited: boolean;
-  samples: Array<{ name: string; phone: string; body: string; headerText?: string }>;
+  samples: Array<{ name: string; phone: string; body: string; headerText?: string; urls?: string[] }>;
+  stopped?: number;
+  blocked?: number;
+  incomplete?: { name: string; phone: string; missing: string[] }[];
   buttons: string[];
   /** Invitations only: guests skipped because an invitation already reached them. */
   skippedInvitedAlready?: number;
@@ -293,6 +331,8 @@ export interface CampaignPreview {
 }
 
 export interface Conversation {
+  guestGreetingName?: string;
+  blockedAt?: number;
   _id: string;
   phone: string;
   guestId?: string;
@@ -337,6 +377,8 @@ export interface InboxFilters {
 export type MessageStatus =
   | "queued"
   | "dispatching"
+  | "accepted"
+  | "held"
   | "sent"
   | "delivered"
   | "read"
@@ -386,6 +428,8 @@ export interface Message {
   /** WhatsApp knows this message, so it can be answered and (a guest's message) reacted to */
   onWhatsApp?: boolean;
   buttons?: string[];
+  listLabel?: string;
+  linkUrl?: string;
   /** template sends: the kind of each button (absent = all quick replies) */
   buttonTypes?: ButtonType[];
   /** template sends: the header's text line and the footer */
@@ -493,6 +537,8 @@ export type MessageEventStatus =
   | "api_accepted"
   | "api_error"
   | "api_uncertain"
+  | "accepted"
+  | "held"
   | "sent"
   | "delivered"
   | "read"
@@ -513,7 +559,7 @@ export interface MessageEvent {
 
 /** What any single send (test send, reply, template to one person) returns. */
 export interface SendOutcome {
-  status: "sent" | "failed" | "blocked" | "uncertain";
+  status: "accepted" | "held" | "sent" | "failed" | "blocked" | "uncertain";
   errorCode?: string | number;
   errorArabic?: string;
   errorMessage?: string;

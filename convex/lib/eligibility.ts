@@ -24,11 +24,13 @@ export type PriorSend = "none" | "pending" | "maybe" | "sent";
 export type Stage = "plan" | "dispatch";
 export type DuplicateReason = "sent" | "pending" | "uncertain" | "other_invitation";
 
-const HANDED_OVER = new Set(["dispatching", "uncertain", "sent", "delivered", "read"]);
+const HANDED_OVER = new Set(["dispatching", "uncertain", "held", "accepted", "sent", "delivered", "read"]);
 
 /** How one attempt (outbound message) counts. Pure. */
 export function messageCountsAs(m: Pick<Doc<"messages">, "status" | "waMessageId">): PriorSend {
   switch (m.status) {
+    case "accepted":
+    case "held":
     case "sent":
     case "delivered":
     case "read":
@@ -58,6 +60,8 @@ export function rowCountsAs(
   messageStatus?: string,
 ): PriorSend {
   switch (r.status) {
+    case "accepted":
+    case "held":
     case "sent":
     case "delivered":
     case "read":
@@ -181,7 +185,10 @@ export async function priorSend(
 
   // Attempts: by phone, and for invitations also by guest.
   const waived = new Set(args.waiveMessageIds ?? []);
-  for (const m of await attemptsFor(ctx, args.phone, args.template, args.guest)) {
+  const attempts = await attemptsFor(ctx, args.phone, args.template, args.guest);
+  const aliases = await ctx.db.query("whatsappIdentities").withIndex("by_history", q => q.eq("historyFor", args.phone)).collect();
+  for (const alias of aliases) attempts.push(...await attemptsFor(ctx, alias.key, args.template, null));
+  for (const m of attempts) {
     if (m._id === args.excludeMessageId || waived.has(m._id)) continue;
     if (m.direction !== "out" || !m.templateId || m.isTest) continue;
     // Rows from before the isTest flag: the campaign says whether it was a test.

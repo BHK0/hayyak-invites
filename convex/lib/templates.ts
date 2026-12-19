@@ -3,8 +3,12 @@
 //       https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/components
 
 export type ButtonAction = "confirm" | "decline" | "none";
-export type ButtonType = "QUICK_REPLY" | "URL" | "PHONE_NUMBER" | "COPY_CODE";
-export type TemplateButton = { text: string; action: ButtonAction; type?: ButtonType; url?: string; phone?: string; code?: string };
+export type ButtonType = "QUICK_REPLY" | "URL" | "PHONE_NUMBER" | "COPY_CODE" | "FLOW";
+export type TemplateButton = { text: string; action: ButtonAction; type?: ButtonType; url?: string; phone?: string; code?: string; flowId?: string; flowScreen?: string };
+export type TemplateCard = { text: string; button: string; url: string; storageId: string; mediaId?: string; uploadedAt?: number };
+export const INVITE_FIELDS = { date: "تاريخ المناسبة", time: "وقت المناسبة", table: "رقم الطاولة", partySize: "عدد المدعوين", linkCode: "رمز رابط الدعوة" };
+export type InviteDetails = Partial<Record<keyof typeof INVITE_FIELDS, string>>;
+export type InviteGuest = { inviteDetails?: InviteDetails } | null;
 export type HeaderFormat = "TEXT" | "IMAGE" | "VIDEO" | "DOCUMENT" | "LOCATION";
 export type TemplateLocation = { latitude: number; longitude: number; name?: string; address?: string };
 export type TemplateHeader = {
@@ -25,11 +29,57 @@ export type TemplateLike = {
   buttons: TemplateButton[];
   header?: TemplateHeader;
   footer?: string;
+  cards?: TemplateCard[];
+  ttlSeconds?: number;
 };
 
 export const RSVP_CONFIRM = "RSVP_CONFIRM";
 export const RSVP_DECLINE = "RSVP_DECLINE";
 export const NAME_PLACEHOLDER = "{{1}}";
+
+export function exampleGuest(t: { language?: string }): InviteGuest {
+  return { inviteDetails: {
+    date: t.language?.startsWith("en") ? "24 December" : "24 ديسمبر",
+    time: t.language?.startsWith("en") ? "8 pm" : "8 مساءً",
+    table: "12", partySize: "3", linkCode: "example123",
+  } };
+}
+
+// Local tokens are descriptive. The order of first appearance determines Meta's consecutive parameters.
+const tokenPattern = /\{\{(1|date|time|table|partySize)\}\}/g;
+function orderedKeys(text: string) {
+  return [...new Set(Array.from(text.matchAll(tokenPattern), (m) => m[1] as "1" | keyof InviteDetails))];
+}
+export function positionalBody(text: string) {
+  const keys = orderedKeys(text);
+  return text.replace(tokenPattern, (_, key) => `{{${keys.indexOf(key) + 1}}}`);
+}
+/** Never infer the meaning of a parameter added by a remote edit. */
+export function restoreBody(text: string, previous: string): string | null {
+  const keys = orderedKeys(previous);
+  if (!keys.length && text.includes(NAME_PLACEHOLDER)) keys.push("1");
+  const restored = text.replace(/\{\{([1-9]\d*)\}\}/g, (_, n) => `{{${keys[Number(n) - 1] ?? "unknown"}}}`);
+  if (/[{}]/.test(restored.replace(tokenPattern, "")) || positionalBody(restored) !== text) return null;
+  return restored;
+}
+
+export function personalize(t: Pick<TemplateLike, "bodyText" | "buttons" | "header">, greetingName: string, guest?: InviteGuest) {
+  const keys = orderedKeys(t.bodyText);
+  const missing = new Set<string>();
+  const values = keys.map((key) => {
+    const value = key === "1" ? greetingName : guest?.inviteDetails?.[key]?.trim() ?? "";
+    if (!value.trim()) missing.add(key === "1" ? "اسم الضيف" : INVITE_FIELDS[key]);
+    return value;
+  });
+  if (usesName(t.header?.text ?? "") && !greetingName.trim()) missing.add("اسم الضيف");
+  const body = t.bodyText.replace(tokenPattern, (token, key) => values[keys.indexOf(key)] || token);
+  const dynamic = t.buttons.some((b) => b.type === "URL" && b.url?.endsWith(NAME_PLACEHOLDER));
+  const urlSuffix = dynamic ? guest?.inviteDetails?.linkCode?.trim() ?? "" : "";
+  if (dynamic && !urlSuffix) missing.add(INVITE_FIELDS.linkCode);
+  const urls = t.buttons.flatMap((b) => b.type === "URL" && b.url ? [b.url.replace(NAME_PLACEHOLDER, urlSuffix || NAME_PLACEHOLDER)] : []);
+  if (urls.some((url) => url.length > 2000)) missing.add("رابط لا يتجاوز 2000 حرف");
+  return { body, values, urlSuffix, urls, missing: [...missing] };
+}
 
 /** Meta's limits (templates/components). */
 export const MAX_BUTTONS = 10;
@@ -61,6 +111,10 @@ export function cleanButton(b: TemplateButton): TemplateButton {
   if (type === "URL") out.url = (b.url ?? "").trim();
   if (type === "PHONE_NUMBER") out.phone = normalizeButtonPhone(b.phone ?? "");
   if (type === "COPY_CODE") out.code = (b.code ?? "").trim();
+  if (type === "FLOW") {
+    out.flowId = b.flowId?.trim();
+    out.flowScreen = b.flowScreen?.trim() || undefined;
+  }
   return out;
 }
 
@@ -87,17 +141,23 @@ export function validateTemplate(t: TemplateLike): string[] {
   const body = t.bodyText;
   if (!body.trim()) errors.push("نص الرسالة فارغ");
   if (body.length > 1024) errors.push("نص الرسالة أطول من 1024 حرفاً");
-  const vars = body.match(/\{\{[^}]*\}\}/g) ?? [];
-  if (vars.some((x) => x !== NAME_PLACEHOLDER)) {
-    errors.push("المتغيّر الوحيد المسموح هو اسم الضيف");
+  if (/[{}]/.test(body.replace(tokenPattern, ""))) errors.push("اختر متغيّرات الرسالة من قائمة الإدراج");
+  if (/^\{\{|\}\}$/.test(body.trim())) errors.push("لا يمكن أن يبدأ النص أو ينتهي بمتغيّر");
+  if (/\}\}\s*\{\{/.test(body)) errors.push("افصل بين المتغيّرات بنص");
+  if ((usesName(body) || usesName(t.header?.text ?? "")) && !t.exampleName.trim()) errors.push("اكتب اسماً مثالاً لاسم الضيف");
+  if (!["ar", "en", "en_US", "en_GB"].includes(t.language)) errors.push("لغة القالب غير مدعومة");
+  if (t.ttlSeconds !== undefined) {
+    const [min, max] = t.metaCategory === "MARKETING" ? [43200, 2592000] : [30, 43200];
+    if (!Number.isInteger(t.ttlSeconds) || t.ttlSeconds < min || t.ttlSeconds > max) errors.push(`مدة التسليم بين ${min} و${max} ثانية`);
   }
-  if (vars.length > 0) {
-    const trimmed = body.trim();
-    if (trimmed.startsWith(NAME_PLACEHOLDER) || trimmed.endsWith(NAME_PLACEHOLDER)) {
-      errors.push("لا يمكن أن يبدأ النص أو ينتهي باسم الضيف (شرط من واتساب)");
+  if (t.cards?.length) {
+    if (t.metaCategory !== "MARKETING" || t.header || t.footer || t.buttons.length) errors.push("البطاقات لقالب تسويقي بنص فقط، دون عنوان أو تذييل أو أزرار خارج البطاقات");
+    if (t.cards.length < 2 || t.cards.length > 10) errors.push("أضف من بطاقتين إلى عشر بطاقات");
+    for (const card of t.cards) {
+      if (!card.storageId || !card.text.trim() || !card.button.trim() || !/^https:\/\/[^\s/]+\.[^\s]+$/i.test(card.url)) errors.push("أكمل الصورة والنص والزر والرابط لكل بطاقة");
+      if (chars(card.text) > 160 || chars(card.button) > 25 || card.url.length > 2000 || /[{}]/.test(card.text + card.button + card.url)) errors.push("لكل بطاقة 160 حرفًا للنص و25 للزر ورابط ثابت بلا متغيّرات");
     }
   }
-  if ((vars.length > 0 || usesName(t.header?.text ?? "")) && !t.exampleName.trim()) errors.push("اكتب اسماً مثالاً لاسم الضيف");
 
   errors.push(...validateHeader(t.header));
 
@@ -113,6 +173,7 @@ export function validateTemplate(t: TemplateLike): string[] {
   if (count("URL") > MAX_URL_BUTTONS) errors.push("الحد الأقصى زرّا رابط");
   if (count("PHONE_NUMBER") > 1) errors.push("زر اتصال واحد فقط");
   if (count("COPY_CODE") > 1) errors.push("زر نسخ رمز واحد فقط");
+  if (count("FLOW") > 1) errors.push("زر نموذج واحد فقط");
   if (count("COPY_CODE") > 0 && t.metaCategory !== "MARKETING") errors.push("زر نسخ الرمز للقوالب التسويقية فقط (شرط من واتساب)");
   // Meta keeps the quick replies together: never a quick reply between two other buttons.
   const quick = kinds.flatMap((k, i) => (k === "QUICK_REPLY" ? [i] : []));
@@ -122,7 +183,7 @@ export function validateTemplate(t: TemplateLike): string[] {
     if (type === "COPY_CODE") {
       const code = (b.code ?? "").trim();
       if (!code) errors.push("اكتب الرمز الذي ينسخه الضيف");
-      else if (!/^[A-Za-z0-9]{1,15}$/.test(code)) errors.push("الرمز حروف إنجليزية وأرقام فقط، حتى 15");
+      else if (!/^[A-Za-z0-9]{1,20}$/.test(code)) errors.push("الرمز حروف إنجليزية وأرقام فقط، حتى 20");
       return;
     }
     if (!b.text.trim()) errors.push("نص الزر فارغ");
@@ -132,7 +193,11 @@ export function validateTemplate(t: TemplateLike): string[] {
       const url = (b.url ?? "").trim();
       if (!/^https?:\/\/[^\s/]+\.[^\s]+$/i.test(url)) errors.push(`رابط الزر "${b.text}" غير صحيح؛ يبدأ بـ https://`);
       else if (url.length > 2000) errors.push("الرابط أطول من 2000 حرف");
-      else if (url.includes("{{")) errors.push("الرابط ثابت بلا متغيّرات");
+      else if (/[{}]/.test(url) && !/^https:\/\/[^\s/{}]+\/[^\s{}]*\{\{1\}\}$/i.test(url)) errors.push("ضع رمز رابط الدعوة مرة واحدة في نهاية رابط آمن بعد اسم النطاق");
+    }
+    if (type === "FLOW") {
+      if (!/^\d{1,32}$/.test(b.flowId ?? "")) errors.push("اكتب معرّف نموذج واتساب المنشور");
+      if (b.flowScreen && !/^[A-Za-z_]{1,80}$/.test(b.flowScreen)) errors.push("معرّف الشاشة حروف إنجليزية وشرطة سفلية فقط");
     }
     if (type === "PHONE_NUMBER") {
       const digits = (b.phone ?? "").replace(/\D/g, "");
@@ -183,7 +248,7 @@ export function renderBody(bodyText: string, greetingName: string): string {
 }
 
 /** POST /{waba-id}/message_templates body. A media header needs Meta's upload handle of its example file. */
-export function buildCreatePayload(t: TemplateLike, opts: { headerHandle?: string } = {}): Record<string, unknown> {
+export function buildCreatePayload(t: TemplateLike, opts: { headerHandle?: string; cardHandles?: string[] } = {}): Record<string, unknown> {
   const components: Record<string, unknown>[] = [];
   const h = t.header;
   if (h?.format === "TEXT") {
@@ -196,8 +261,9 @@ export function buildCreatePayload(t: TemplateLike, opts: { headerHandle?: strin
   } else if (h?.format === "LOCATION") {
     components.push({ type: "HEADER", format: "LOCATION" });
   }
-  const body: Record<string, unknown> = { type: "BODY", text: t.bodyText };
-  if (usesName(t.bodyText)) body.example = { body_text: [[t.exampleName]] };
+  const body: Record<string, unknown> = { type: "BODY", text: positionalBody(t.bodyText) };
+  const sample = personalize(t, t.exampleName, exampleGuest(t));
+  if (sample.values.length) body.example = { body_text: [sample.values] };
   components.push(body);
   if (t.footer?.trim()) components.push({ type: "FOOTER", text: t.footer.trim() });
   if (t.buttons.length > 0) {
@@ -205,14 +271,27 @@ export function buildCreatePayload(t: TemplateLike, opts: { headerHandle?: strin
       type: "BUTTONS",
       buttons: t.buttons.map((b) => {
         const type = buttonType(b);
-        if (type === "URL") return { type, text: b.text, url: b.url };
+        if (type === "URL") return { type, text: b.text, url: b.url, ...(b.url?.endsWith(NAME_PLACEHOLDER) ? { example: [b.url.replace(NAME_PLACEHOLDER, sample.urlSuffix)] } : {}) };
+        if (type === "FLOW") return { type, text: b.text, flow_id: b.flowId, ...(b.flowScreen ? { flow_action: "navigate", navigate_screen: b.flowScreen } : {}) };
         if (type === "PHONE_NUMBER") return { type, text: b.text, phone_number: b.phone };
         if (type === "COPY_CODE") return { type, example: b.code };
         return { type: "QUICK_REPLY", text: b.text };
       }),
     });
   }
+  if (t.cards?.length) {
+    components.push({ type: "CAROUSEL", cards: t.cards.map((c, i) => {
+      const handle = opts.cardHandles?.[i];
+      if (!handle) throw new Error("missing carousel image handle");
+      return { components: [
+        { type: "HEADER", format: "IMAGE", example: { header_handle: [handle] } },
+        { type: "BODY", text: c.text },
+        { type: "BUTTONS", buttons: [{ type: "URL", text: c.button, url: c.url }] },
+      ] };
+    }) });
+  }
   return {
+    ...(t.ttlSeconds === undefined ? {} : { message_send_ttl_seconds: t.ttlSeconds }),
     name: t.name,
     language: t.language,
     category: t.metaCategory,
@@ -223,10 +302,11 @@ export function buildCreatePayload(t: TemplateLike, opts: { headerHandle?: strin
 
 /** Request body for sending a template message (used only by whatsapp/send.ts). `headerLink` = our stored header file. */
 export function buildTemplateSendPayload(
-  t: Pick<TemplateLike, "name" | "language" | "bodyText" | "buttons" | "header">,
+  t: Pick<TemplateLike, "name" | "language" | "bodyText" | "buttons" | "header" | "cards">,
   to: string,
   greetingName: string,
   headerLink?: string,
+  opts: { guest?: InviteGuest; flowToken?: string } = {},
 ): Record<string, unknown> {
   const components: Record<string, unknown>[] = [];
   const h = t.header;
@@ -245,8 +325,10 @@ export function buildTemplateSendPayload(
     if (l.address) location.address = l.address;
     components.push({ type: "header", parameters: [{ type: "location", location }] });
   }
-  if (usesName(t.bodyText)) {
-    components.push({ type: "body", parameters: [{ type: "text", text: greetingName }] });
+  const personal = personalize(t, greetingName, opts.guest);
+  if (personal.missing.length) throw new Error(`بيانات ناقصة: ${personal.missing.join("، ")}`);
+  if (personal.values.length) {
+    components.push({ type: "body", parameters: personal.values.map((text) => ({ type: "text", text })) });
   }
   t.buttons.forEach((b, i) => {
     const type = buttonType(b);
@@ -257,6 +339,11 @@ export function buildTemplateSendPayload(
         index: String(i),
         parameters: [{ type: "payload", payload: payloadForButton(b.action, i) }],
       });
+    } else if (type === "URL" && b.url?.endsWith(NAME_PLACEHOLDER)) {
+      components.push({ type: "button", sub_type: "url", index: String(i), parameters: [{ type: "text", text: personal.urlSuffix }] });
+    } else if (type === "FLOW") {
+      if (!opts.flowToken) throw new Error("Flow token missing");
+      components.push({ type: "button", sub_type: "flow", index: String(i), parameters: [{ type: "action", action: { flow_token: opts.flowToken } }] });
     } else if (type === "COPY_CODE") {
       components.push({
         type: "button",
@@ -267,6 +354,12 @@ export function buildTemplateSendPayload(
     }
     // A static URL or a phone button takes no parameters.
   });
+  if (t.cards?.length) {
+    components.push({ type: "carousel", cards: t.cards.map((c, card_index) => {
+      if (!c.mediaId) throw new Error("missing carousel image ID");
+      return { card_index, components: [{ type: "header", parameters: [{ type: "image", image: { id: c.mediaId } }] }] };
+    }) });
+  }
   return {
     messaging_product: "whatsapp",
     recipient_type: "individual",
@@ -276,7 +369,7 @@ export function buildTemplateSendPayload(
   };
 }
 
-export function buildTextSendPayload(to: string, text: string, replyTo?: string): Record<string, unknown> {
+export function buildTextSendPayload(to: string, text: string, replyTo?: string, previewUrl = false): Record<string, unknown> {
   return {
     messaging_product: "whatsapp",
     recipient_type: "individual",
@@ -284,7 +377,7 @@ export function buildTextSendPayload(to: string, text: string, replyTo?: string)
     // a reply: WhatsApp shows the quoted message above the text
     ...(replyTo ? { context: { message_id: replyTo } } : {}),
     type: "text",
-    text: { preview_url: false, body: text },
+    text: { preview_url: previewUrl && /https?:\/\/\S+/i.test(text), body: text },
   };
 }
 

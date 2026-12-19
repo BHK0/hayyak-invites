@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
-import { Copy, ExternalLink, FileText, ImageIcon, List, MapPin, Phone, Play, Reply } from "lucide-react";
+import { Copy, ExternalLink, FileText, Form, ImageIcon, List, MapPin, Phone, Play, Reply } from "lucide-react";
 import { cx, NAME_TOKEN } from "../lib/format";
 import type { ButtonType, Template, TemplateHeader } from "../lib/types";
+import { exampleGuest, personalize } from "../../convex/lib/templates";
 
 /** Body text with the guest-name variable shown as a highlighted name (or a chip when no name is given). */
 export function BodyWithName({ body, name }: { body: string; name?: string }) {
@@ -12,7 +13,7 @@ export function BodyWithName({ body, name }: { body: string; name?: string }) {
     if (i < parts.length - 1)
       out.push(
         name ? (
-          <mark key={`n${i}`} className="rounded bg-brass-soft px-0.5 whitespace-nowrap text-inherit">
+          <mark key={`n${i}`} className="bg-transparent whitespace-nowrap font-semibold text-inherit">
             {name}
           </mark>
         ) : (
@@ -70,7 +71,7 @@ export function BubbleTail({ side, className }: { side: "in" | "out"; className?
   );
 }
 
-const BUTTON_ICON: Record<ButtonType, typeof Reply> = { QUICK_REPLY: Reply, URL: ExternalLink, PHONE_NUMBER: Phone, COPY_CODE: Copy };
+const BUTTON_ICON: Record<ButtonType, typeof Reply> = { QUICK_REPLY: Reply, URL: ExternalLink, PHONE_NUMBER: Phone, COPY_CODE: Copy, FLOW: Form };
 /** WhatsApp writes the copy-code button's label itself. */
 export const COPY_CODE_LABEL = "نسخ الرمز";
 
@@ -81,9 +82,9 @@ export const COPY_CODE_LABEL = "نسخ الرمز";
 export function BubbleButtons({ buttons, types, muted }: { buttons: string[]; types?: ButtonType[]; muted?: boolean }) {
   const rows = buttons.map((text, i) => ({ text, type: types?.[i] ?? "QUICK_REPLY" }));
   const shown = rows.length > 3 ? rows.slice(0, 2) : rows;
-  const row = "flex min-h-10 items-center justify-center gap-1.5 border-t border-wa-rule px-3 text-[15px] font-medium text-wa-link select-none";
+  const row = "flex min-h-11 items-center justify-center gap-1.5 border-t border-wa-rule px-2 text-[15px] font-medium text-wa-link select-none";
   return (
-    <span className={cx("clear-both -mx-[9px] -mb-2 block pt-2", muted && "opacity-50 grayscale")}>
+    <span className={cx("clear-both -mb-1 block pt-2", muted && "opacity-50 grayscale")}>
       {shown.map((b, i) => {
         const Icon = BUTTON_ICON[b.type];
         return (
@@ -141,7 +142,9 @@ function HeaderPart({ h, name }: { h: BubbleHeader; name?: string }) {
   const box = "-mx-1.5 -mt-0.5 mb-1.5 block overflow-hidden rounded-md";
   if (h.format === "IMAGE") {
     return h.url ? (
-      <img src={h.url} alt="صورة العنوان" className={cx(box, "max-h-[260px] w-[calc(100%+12px)] bg-wa-tint object-cover")} />
+      <span className={box}>
+        <img src={h.url} alt="صورة العنوان" className="block max-h-[260px] w-full bg-wa-tint object-cover" />
+      </span>
     ) : (
       <span className={cx(box, "flex h-36 items-center justify-center bg-wa-tint text-wa-2")}>
         <ImageIcon className="size-9" strokeWidth={1.5} aria-label="صورة" />
@@ -195,7 +198,7 @@ export function WaBubble({
   time?: string;
   className?: string;
 }) {
-  const stamp = <span className="float-left mt-[7px] mr-3 -mb-[3px] text-[11px] leading-[15px] text-wa-2">{time}</span>;
+  const stamp = <span className="float-left mt-[7px] mr-3 -mb-[3px] text-xs leading-4 font-medium text-wa-ink-2">{time}</span>;
   return (
     <div className={cx("wa max-w-[19rem] pr-2", className)}>
       <div className="relative flow-root rounded-lg rounded-tr-none bg-bubble-in px-[9px] pt-1.5 pb-2 shadow-[0_1px_0.5px_rgba(11,20,26,0.13)]">
@@ -211,7 +214,7 @@ export function WaBubble({
           )}
         </div>
         {footer && (
-          <span className="mt-0.5 block text-[13px] leading-[18px] text-wa-2 [overflow-wrap:anywhere]">
+          <span className="mt-1 block text-sm leading-5 text-wa-ink-2 [overflow-wrap:anywhere]">
             {footer}
             {stamp}
           </span>
@@ -230,7 +233,7 @@ export function TemplateBubble({
   header,
   className,
 }: {
-  t: Pick<Template, "bodyText" | "buttons" | "header" | "headerUrl" | "footer">;
+  t: Pick<Template, "bodyText" | "buttons" | "header" | "headerUrl" | "footer" | "cards" | "cardUrls"> & { language?: string };
   name?: string;
   /** the body already filled in for one guest */
   body?: string;
@@ -239,15 +242,29 @@ export function TemplateBubble({
   className?: string;
 }) {
   return (
+    <>
     <WaBubble
       className={className}
-      body={body ?? t.bodyText}
+      body={body ?? personalize(t, NAME_TOKEN, exampleGuest(t)).body}
       name={name}
       header={t.header && { ...t.header, url: t.headerUrl, ...(header !== undefined && t.header.format === "TEXT" ? { text: header } : {}) }}
       footer={t.footer}
       buttons={t.buttons.map((x) => x.text)}
       buttonTypes={t.buttons.map((x) => x.type ?? "QUICK_REPLY")}
     />
+    {!!t.cards?.length && (
+      <div className="mt-2 flex snap-x gap-2 overflow-x-auto pb-1 pe-2">
+        {t.cards.map((c, i) => (
+          <div key={i} className="w-[82%] max-w-64 shrink-0 snap-start overflow-hidden rounded-lg bg-bubble-in text-sm text-wa-ink">
+            {t.cardUrls?.[i] ? <img className="aspect-[1.9] w-full object-cover" src={t.cardUrls[i]!} alt={c.text} /> :
+              <div className="grid aspect-[1.9] place-items-center bg-sunk"><ImageIcon className="size-6 text-muted" /></div>}
+            <p className="p-2 [overflow-wrap:anywhere]">{c.text || "نص البطاقة"}</p>
+            <div className="truncate border-t border-wa-rule p-2 text-center text-wa-link">{c.button || "فتح الرابط"}</div>
+          </div>
+        ))}
+      </div>
+    )}
+    </>
   );
 }
 
