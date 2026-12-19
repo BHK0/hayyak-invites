@@ -571,7 +571,7 @@ function GuestSheet({
         )}
 
         {g && (
-          <div className="flex flex-wrap gap-2 border-t border-line pt-4">
+          <div className="flex flex-wrap gap-2 border-t border-line pt-4 pb-2">
             {g.conversationId ? (
               <Link
                 to={`/inbox/${g.conversationId}`}

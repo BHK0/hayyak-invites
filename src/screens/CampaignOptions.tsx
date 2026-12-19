@@ -96,9 +96,8 @@ export function TimingSummary({ timing }: { timing: CampaignTiming }) {
   if (!timing.scheduledAt && !timing.expiresAt) return null;
   return (
     <div className="my-2 space-y-1 text-[15px] leading-6 text-ink-2">
-      {timing.scheduledAt && <p>موعد الإرسال · <bdi dir="rtl" className="text-[17px] font-semibold text-ink">{riyadh.format(timing.scheduledAt)}</bdi></p>}
-      {timing.expiresAt && <p>نهاية المهلة · <bdi dir="rtl" className="text-[17px] font-semibold text-ink">{riyadh.format(timing.expiresAt)}</bdi></p>}
-      <p className="text-base font-semibold text-ink">بتوقيت الرياض</p>
+      {timing.scheduledAt && <p>موعد الإرسال بتوقيت الرياض<bdi dir="rtl" className="block text-lg font-semibold text-ink">{riyadh.format(timing.scheduledAt)}</bdi></p>}
+      {timing.expiresAt && <p>نهاية المهلة بتوقيت الرياض<bdi dir="rtl" className="block text-lg font-semibold text-ink">{riyadh.format(timing.expiresAt)}</bdi></p>}
     </div>
   );
 }
@@ -122,7 +121,7 @@ export function CampaignHealth({ preview, marketing }: { preview: CampaignPrevie
             <span>{h.estimatedRemaining !== undefined
               ? <>المتبقي تقديريًا <strong className="num text-ink">{h.estimatedRemaining.toLocaleString("en")}</strong> من </>
               : "حدّ المحفظة خلال 24 ساعة "}
-              <strong className="num text-ink">{h.limit.toLocaleString("en")}</strong>
+              <strong className="num text-ink">{h.limit.toLocaleString("en")}</strong> مستلم
             </span>
             <ChevronDown className="size-4 shrink-0 group-open:rotate-180" aria-hidden />
           </summary>
